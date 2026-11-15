@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PD 分离中的 KV 交接：从握手到释放，以及它怎样失败 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details open><summary>05 数据传输</summary>
+<a href="index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="pd-handoff.html" aria-current="page">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">05 数据传输 · 专注 KV Cache 存储</div>
+<article>
+
+<section id="learner-content">
+<h1 id="pd-handoff">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</h1>
+
+<p>一条请求在预填充与解码分离（prefill/decode disaggregation，下文简称 PD 分离）的集群里有两个落脚点：预填充实例（下文称 P）读完整个 prompt、算出这段前缀的 KV Cache 并生成第一个输出 token；解码实例（下文称 D）拿着这份 KV Cache 继续自回归生成。中间那一步——<strong>把 KV 从 P 的显存交到 D 的显存</strong>——就是本页的主题。它看起来只是一次数据搬运，但真正决定成败的是它两侧的控制面：谁先分配目的内存、谁发起传输、源块能被持有多久、对端多久没响应就算死了、以及“传过去的状态是否完整到可以直接拿来算”。</p>
+
+<p>本页定位：字节怎么走、搬运有哪几个时刻、D2H（device to host，设备内存到主机内存）这一段怎么记账、“搬还是重算”的盈亏模型，都在<a href="transport-and-lifetime.html">远端 KV 的搬运与就绪</a>里讲过，本页只引用它的结论和参数，不重复推导；三条完成边界与注册内存、RDMA、GDR 这些共同基础见<a href="index.html">本主题入口</a>；集群层面的故障、网络与路由全景见<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra</a>；SGLang 自己的 PD 资源预留策略与收益条件见<a href="../03-kv-cache/implementations/sglang/tiered-cache.html#8-pd-分离">HiCache 分层缓存与 PD 分离 §8</a>。本页的所有算术都基于文中写明的前提，<strong>没有 GPU、网络或 RDMA 实测，也没有源码全量核对</strong>；引用的论文数字属于论文自己的模型、硬件与负载，引用的社区报告属于报告者在特定版本上的观测。</p>
+
+<h2 id="1-why-split">1. 先回答：为什么要把两个阶段拆开</h2>
+
+<h3 id="1-1-goodput">1.1 混部的两种耦合，以及 goodput 这个指标</h3>
+<p>预填充和解码混在同一张卡上跑，会同时带来两种耦合。第一是<strong>执行干扰</strong>：一个预填充步通常比一个解码步长得多，被批在一起时解码步要等它，于是每输出 token 时间（time per output token，TPOT）被拉长；反过来把解码步混进来也会抬高首 token 时间（time to first token，TTFT）。DistServe 论文指出，即使把两类任务分开调度，它们仍会争抢资源：等待执行的解码任务会因为正在跑的预填充而排队更久，反之亦然，所以优先级调度只是把延迟从一边挪到另一边。第二是<strong>资源与并行策略耦合</strong>：预填充偏计算密集，更愿意用算子内并行（张量并行）压低单次执行时间来保住 TTFT；解码的最优并行配置则取决于运行批大小，往往更愿意用数据并行或流水并行来扩并发。混部时两者只能共用一套配置。</p>
+<p>要把这件事量化，DistServe 用的指标是 <strong>goodput（有效吞吐）</strong>：在给定的服务目标（service level objective，SLO）达成率下，每张 GPU 能承受的最大请求率。它和 throughput 的差别在于，throughput 只数完成的请求或 token，不管这些请求有没有满足延迟目标；只盯 throughput 优化，可能得到一个“跑得多、但多数请求都超时”的系统。</p>
+<p>论文 Figure 1 给出的对照实验条件要完整引用才有意义：一个 13B 模型（图注只写“13B 参数”；论文评测部分使用的 13B 模型是 OPT-13B）、<strong>单张 NVIDIA 80GB A100</strong>、合成负载输入长度 512 token、输出长度 64 token、Poisson 到达，SLO 取 <strong>P90 TTFT &lt; 0.4 s 且 P90 TPOT &lt; 0.04 s</strong>（这两个阈值写在作者博客里，论文图注只给了负载与硬件）。结果是：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>部署方式</th><th>受哪个 SLO 限制</th><th>可支撑的请求率</th><th>每 GPU goodput</th></tr></thead>
+<tbody>
+<tr><td>混部（1 GPU）</td><td>TTFT 约束下约 3 rps，TPOT 约束下 1.6 rps，取较小者</td><td>1.6 rps</td><td>1.6 rps/GPU</td></tr>
+<tr><td>只做预填充（1 GPU）</td><td>TTFT</td><td>约 5.6 rps</td><td>—</td></tr>
+<tr><td>只做解码（1 GPU）</td><td>TPOT</td><td>约 10 rps</td><td>—</td></tr>
+<tr><td>2P1D（3 GPU）</td><td>两段取较小者：min(5.6×2, 10)</td><td>10 rps</td><td>10 ÷ 3 ≈ 3.3 rps/GPU</td></tr>
+</tbody>
+</table></div>
+<p>论文据此说 2P1D 把每 GPU goodput 提高到 2.1 倍（作者博客对同一组数据的说法是“约 2 倍”）。这里要留住三个限制条件：这些数字只对上面那一组负载与那一对 SLO 阈值成立；5.6 与 10 是作者实测曲线上的读数，不是从排队公式推出来的，本页也不用公式去反推它们；端到端层面论文给的是“在 SLO 达成率 &gt; 90% 的前提下，相比当时的对比系统可多服务 7.4 倍请求或承受 12.6 倍更严格的 SLO”，作者博客按数据集分别报告了与 vLLM 的对比（聊天 2.0–3.41 倍、代码补全 3.2 倍 goodput 与 1.5 倍更严 SLO、摘要 4.48 倍 goodput 与 10.2 倍更严 SLO）——倍数随负载和对比基线变化很大，单独拿一个数字出来没有意义。</p>
+<p>反过来，拆开并不是在所有口径上都更好。vLLM 官方文档在介绍这个功能时写得很直接：分离式预填充的两个理由是“能分别调 TTFT 和 ITL（inter-token latency）”以及“能控制尾部 ITL”，并单独加了一条注记——<strong>“Disaggregated prefill DOES NOT improve throughput.”</strong> 把 KV 从一台机器搬到另一台机器要花带宽、要在两侧各留一份显存，这些成本在没有延迟约束的离线批处理里是净亏。</p>
+
+<h3 id="1-2-chunked-prefill">1.2 分块预填充：一个真实的折中，以及它的代价</h3>
+<p>在物理拆分之前，还有一条更省事的路：分块预填充（chunked prefill）。把一个长 prompt 切成固定大小的 chunk，每轮只算一个 chunk，并在同一批里捎带（piggyback）几个解码任务。它确实能缓解长预填充把解码步拖长的问题，但按 DistServe 的分析，它有一个调不掉的两难：chunk 设得远小于能打满 GPU 的拐点，预填充就要多轮才能算完、且每轮都和解码任务抢资源，TTFT 变长；chunk 设到接近打满 GPU，批里留给解码 token 的槽位就少了，捎带的机会随之减少。</p>
+<p>还有一笔额外的访存账。注意力计算需要读取当前位置之前全部历史的 KV，所以后面每个 chunk 都要把前面所有 chunk 的 KV 从 HBM（高带宽显存）重新读进片上存储。把一个预填充任务切成 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>N</mi></math> 个等大 chunk，总的 KV 读取量是</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>N</mi><mo>+</mo><mo>(</mo><mi>N</mi><mo>&#8722;</mo><mn>1</mn><mo>)</mo><mo>+</mo><mo>&#8943;</mo><mo>+</mo><mn>1</mn><mo>=</mo><mi>O</mi><mo>(</mo><msup><mi>N</mi><mn>2</mn></msup><mo>)</mo></math>
+</div>
+<p>而不分块时是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>O</mi><mo>(</mo><mi>N</mi><mo>)</mo></math>；上下文越长，这笔重复读越重。注意这里被放大的是<strong>显存带宽上的读取量</strong>，不是 KV 的占用容量。</p>
+<p>那么分块预填充什么时候仍然是合理选择？有来源支持的只有两点：vLLM 文档说分块预填充“配上合适的 chunk 大小也能达到控制尾部 ITL 的目的，但实践中很难确定正确的 chunk 大小”，所以它把分离式预填充称为更可靠的手段；DistServe 作者的结论是“当应用不愿意在 TTFT 和 TPOT 之间折中、而要同时满足两者时，分离是更好的选择”。按这两句话反过来读，<strong>本页归纳</strong>出三种分块预填充仍占优的条件：只有一个实例、拿不到可用的高速互联，于是没有地方可拆；上下文短、<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>N</mi></math> 很小，二次项不显著；目标是总吞吐而非双 SLO，此时交接的字节与显存副本是纯成本。这三条是推论，不是论文结论。</p>
+
+<h3 id="1-3-hardware-ratio">1.3 两个阶段想要的硬件不一样</h3>
+<p>Splitwise 从硬件参数入手给了另一个拆分理由。它列出的 A100 与 H100 规格比值是：峰值算力（原文表内标为 TFLOPs）19.5 → 66.9（3.43 倍）、HBM 容量 80 GB → 80 GB（1.00 倍）、HBM 带宽 2039 → 3352 GBps（1.64 倍）、功耗 400 W → 700 W（1.75 倍）、机器价格 $17.6/hr → $38/hr（2.16 倍，引自论文给出的当时定价来源）。也就是说<strong>算力的增速远快于显存带宽的增速</strong>，而解码阶段受显存带宽与容量约束，预填充阶段受算力约束。</p>
+<p>对应的实测（Llama-70B，<strong>不做批处理</strong>，P50 口径）是：代码补全负载的 TTFT 从 A100 的 185 ms 降到 H100 的 95 ms（0.51 倍），对话负载 155 ms → 84 ms（0.54 倍）；而 TBT（time between tokens，相邻输出 token 间隔）只从 52 ms → 31 ms、40 ms → 28 ms（均为 0.70 倍）。论文由此得出的结论是“token 生成阶段可以跑在算力较弱的硬件上，换取更好的每瓦性能与每美元性能”，并在同一张表里注明 A100 在整体推理成本与能耗上与 H100 持平或更好。<strong>这条成本结论依赖那张价格表</strong>：价格比变了、旧卡下线了，结论都要重算。另外“不做批处理”这个前提很关键，它让单请求的阶段特征看得最清楚，但不代表生产批处理下的比值相同。</p>
+<p>功耗侧的观察更干脆。论文测了限功耗（power capping）对两个阶段的影响，在“能跑的最大批大小”这个条件下：预填充阶段对功耗上限高度敏感，时延显著变差；而 token 生成阶段在<strong>把功耗上限压掉 50% 以上（700 W 降到 350 W）时几乎没有时延影响</strong>。Splitwise 据此设计了 Splitwise-HHcap——两个池都用 H100，但把 token 机器整机功耗压到额定值的 70%、每张 GPU 压到 50% 功耗——并报告在同等功耗与成本预算下最多获得 2.35 倍吞吐。边界同样要带上：这是在该模型、该批大小条件下的测量；批大小大到接近算力饱和时，SM 的功耗占比会上升，低功耗上限未必还是免费的。</p>
+
+<h3 id="1-4-moe-dispatch">1.4 在大规模 MoE 上，“不拆”会撞到算子层面的互斥</h3>
+<p>前面的理由都是性能权衡——拆了更好，不拆也能跑。到了 DeepSeek-V3 这类 MLA（multi-head latent attention）加大规模专家混合（mixture of experts，MoE）的部署上，出现了一种更硬的约束。SGLang 团队在 96 张 H100 上的部署记录里列了统一引擎的三个问题（依次是预填充打断解码、DP attention 负载不均、与 DeepEP 不兼容），其中第三个（与 DeepEP 不兼容）是机制性的：</p>
+<p>MoE 的 token 分发依赖 DeepEP 通信库，它提供两种 dispatch 模式。<strong>Normal dispatch</strong> 面向长输入、追求最大计算吞吐，但它产生的是符号化（symbolic）张量形状，与 CUDA Graph 不兼容——CUDA Graph 把一串 kernel 启动录制成一个可重放的图，用来摊薄启动开销，前提是形状固定。<strong>Low-latency dispatch</strong> 面向解码、追求最低时延，支持 CUDA Graph，但要求预先分配固定大小的显存，超出预分配就报运行时错误。博客给出的兼容性表是：Normal 支持长输入、不支持长输出、支持 DP attention、不支持 CUDA Graph；Low-Latency 相反；而让系统自动在两者间切换的 auto 模式虽然两种负载都能跑、也支持 CUDA Graph，却<strong>不支持 DP attention</strong>。关键限制在于：在同一个通信组内，两种 dispatch 模式不能混用。于是不做 PD 分离时，就无法同时给预填充开 normal dispatch、给解码开 low-latency dispatch 并都跑在 DP attention 下。DeepGEMM 侧是同一个形状：预填充用连续布局的动态 Grouped GEMM，解码用带 mask 的静态 Grouped GEMM 并绑定 CUDA Graph。拆开之后，两个阶段才能各自挂载适配自己的通信模式与算子。</p>
+<p>同一篇博客还给了一个常被过度解读的推导。它写出单层稠密 FFN 在纯张量并行（TP）下的单卡显存模型</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>Memory</mtext><mo>=</mo><mfrac><msub><mi>N</mi><mtext>param</mtext></msub><mtext>TP</mtext></mfrac><mo>+</mo><mo>(</mo><mn>1</mn><mo>+</mo><mi>k</mi><mo>)</mo><mo>&#8290;</mo><msub><mi>N</mi><mtext>hidden_state</mtext></msub><mo>&#8290;</mo><mtext>DP</mtext></math>
+</div>
+<p>其中 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>param</mtext></msub></math> 是单层参数量、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>hidden_state</mtext></msub></math> 是本卡上的激活规模、<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>k</mi></math> 是 CUDA Graph 复制带来的额外开销系数；在 <math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>DP</mtext><mo>=</mo><mtext>TP</mtext></math> 的假设下该式在 <math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>TP</mtext><mo>=</mo><msqrt><mfrac><msub><mi>N</mi><mtext>param</mtext></msub><mrow><mo>(</mo><mn>1</mn><mo>+</mo><mi>k</mi><mo>)</mo><msub><mi>N</mi><mtext>hidden_state</mtext></msub></mrow></mfrac></msqrt></math> 处取到最小。博客代入 DeepSeek-V3 的中间维度 18,432 得到两个值：预填充阶段通常关掉 CUDA Graph（<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>k</mi><mo>=</mo><mn>0</mn></math>）、每卡 token 数很容易超过 2,048，最优 TP 是 3 或更小；解码阶段取每卡 128 token、<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>k</mi><mo>=</mo><mn>3</mn></math>，显存最优 TP 是 6。<strong>原文的结论是“两个阶段都是较低的 TP 更省显存，因此 DP 可能比单纯堆 TP 更省显存”</strong>，它没有、本页也不会把 3 和 6 读成“两阶段的最优并行度相反、所以必须物理拆分”。博客给的另一条理由是对齐：中间维度 18,432 在 TP32 下每段 576 个单位，而 576 不能被 128 整除——128 是 H100 这类 GPU 上常见的对齐边界，于是高 TP 会造成低效的碎片化。它最终采用的是 <code>--moe-dense-tp-size=1</code>，即稠密 FFN 走纯数据并行。</p>
+
+<h2 id="2-handoff-timeline">2. 一次交接的完整时序</h2>
+
+<h3 id="2-1-control-path">2.1 控制面先于数据面：握手与目的块</h3>
+<p>数据不会自己飞过去。单边 RDMA 写要求发起方已经知道<strong>对端的目的地址与访问凭证</strong>，RDMA 读要求发起方知道源端的地址与凭证；无论哪种方向，都得先有一次控制面交换。这件事在不同系统里的顺序不同，值得分开记。</p>
+<p>SGLang 的顺序是“<strong>D 先分配、再叫 P 算</strong>”：请求到达后，调度器先让一个 Prefill Server 与一个 Decode Server 握手配对，各自建立本地 sender 与 receiver；接着由 Decode Server 预分配这个请求需要的 KV Cache 物理块，并反向发信号通知 Prefill Server 开始前向计算；算完之后数据传给 Decode Server，由它继续逐 token 生成。这样做的直接好处是：字节还没开始动，目的地就已经确定存在，不会出现“算完了却没地方放”。代价是 D 的显存被提前占住——占住多久取决于 P 要算多久。</p>
+<p>vLLM 的 NixlConnector 在单向模式下走的是另一个顺序。按官方使用指南描述的时序，有状态代理先把请求发给 P（不带任何远端块信息），P 做完整的预填充并把自己的 <code>kv_transfer_params</code>（块 ID、engine ID、主机与端口）返回给代理；代理再把请求连同这组参数发给 D，<strong>由 D 通过 RDMA 读把 KV 从 P 拉过来</strong>，然后开始生成。这里 D 的显存是在它自己调度到这个请求时才分配的，P 的块则要在算完之后继续持有一段时间等人来读——这就引出了第 3 节的租约。</p>
+<p>握手走的是带外的侧信道（side channel）。vLLM 用环境变量 <code>VLLM_NIXL_SIDE_CHANNEL_PORT</code> 指定端口，默认 5600，P 与 D 两侧都必须设置；<code>VLLM_NIXL_SIDE_CHANNEL_HOST</code> 默认 <code>localhost</code>，跨机部署时要显式指定。文档写明的分配规则是：<strong>同一台主机上每个 worker 需要一个独占端口，不同主机之间复用同一个端口号没有问题</strong>；在 TP/DP 部署下，一个节点上 worker 的端口按 <code>base_port + dp_rank</code> 计算，例如 <code>--data-parallel-size=2</code> 且 <code>base_port=5600</code> 时，该节点上 dp_rank 0 与 1 分别用 5600 和 5601。连接信息通过 <code>KVTransferParams</code> 从 P 传给 D 来完成握手。多主机 DP 部署只需要提供头实例的主机与端口。</p>
+
+<h3 id="2-2-push-pull">2.2 Push 还是 Pull：同一份字节，两种流控</h3>
+<p>“谁发起传输”这个选择决定了排队缓冲长在哪一侧。</p>
+<p><strong>Push（推）</strong>的代表是 Splitwise：prompt 机器用 MSCCL++ 的零拷贝单边 put 原语，把 KV 在就绪后直接写到 token 机器上，<strong>不需要 token 机器下发任何接收指令</strong>；所有层的 put 都发出去之后，prompt 机器触发一个信号量（semaphore），token 机器在上面等待，而这个同步走的是与数据相同的那条 InfiniBand 连接。实现上还有两个细节：批处理多个 prompt 时<strong>每个请求用不同的信号量</strong>，因为它们可能被路由到不同的 token 机器；KV 在 vLLM 的分页机制下按 block 逐块发送，并且在“使用同一个信号量”的前提下合并连续的 KV block，以减少传输次数。</p>
+<p><strong>Pull（拉）</strong>的代表是 DistServe：论文专门为应对突发流量（burstiness）选择了拉而不是推——突发到来时大量 KV 同时生成，推模式有把解码实例显存打爆的风险，所以改由<strong>解码实例按需去取，把预填充实例的 GPU 显存当作排队缓冲区</strong>。这样两端可以各按自己的节奏走。</p>
+<p>两者的差别不在字节数，而在压力的落点：Push 把压力推给 D 的显存，Pull 把压力留在 P 的显存。第 4 节会看到这两条路各自先在什么地方崩。vLLM 的 NixlConnector 同时存在拉与推两种连接器形态，并且<strong>同一个指标在两种形态下的含义不同</strong>，这一点在 3.2 节细说。</p>
+
+<h3 id="2-3-layerwise">2.3 逐层还是整批：一个带阈值的自适应</h3>
+<p>如果等全部层算完、第一个 token 生成之后才开始传，这段传输时间就直接叠在第二个输出 token 的间隔上——按 Splitwise 的描述，串行传输必须在下一个输出 token 生成之前完成，于是它直接抬高最大 TBT 和端到端时延。改法是把传输插进计算里：prompt 机器每算完一层，该层的 KV 就已生成，于是在层末触发这一层 KV 的异步传输，同时继续算下一层。论文还指出逐层传输顺带带来两个好处——token 机器可以更早开始生成，prompt 机器可以更早释放 KV 显存。</p>
+<p>代价是逐层传输需要<strong>每层一次细粒度同步</strong>以保证正确性，这可能产生性能干扰并抬高 TTFT，对短 prompt 尤其明显；而短 prompt 的 KV 总量本来就小，也不需要靠流水去隐藏延迟。因为一个批次里的 token 数在计算开始时就已知，Splitwise 直接按长度选策略：<strong>H100 上 prompt 小于 512 token 用串行整批传输，更大的 prompt 用逐层传输</strong>。</p>
+<p>它报告的测量值要连条件一起记：在 A100 设置（200 Gbps InfiniBand）与 H100 设置（400 Gbps）上，相对 prompt 计算时间的传输开销不超过 7%；优化后的逐层传输留下一段恒定的、无法重叠的传输时间，A100 约 8 ms、H100 约 5 ms；端到端用代码补全 trace、<strong>两机、不做批处理</strong>对比单机基线时，串行传输对大 prompt 的影响增长到端到端时延的 3%，而 Splitwise 只占 0.8%；用户唯一能感知到的是第二个 token 的时延，Splitwise 让它增加 16.5%，串行传输则是 64%。这个 512 的阈值是 H100 加 400 Gbps 这套组合上的测量结果，换带宽、换层数、换每层计算时间，阈值都会变；本页不给它一个“成因公式”。</p>
+<p>非连续内存怎么发，是实现层面的另一个要点。分页 KV Cache 在显存里是离散的块，SGLang 的做法是用 RDMA 队列对（queue pair，QP）建连，并用分散/聚集元素（scatter-gather element，SGE）一次性描述多个离散内存片段，让网卡硬件直接完成离散读取与远端写入，省掉两端在主机或设备上先把块拼成连续缓冲再发的那一步。<strong>一次提交能带多少个 SGE、超出后怎么分片，属于硬件与驱动规格，本页引用的来源里没有给出，不做任何数量断言。</strong></p>
+
+<h3 id="2-4-nixl-abstractions">2.4 传输库这一层：NIXL 的三个抽象与一条并发约束</h3>
+<p>P 和 D 之间究竟走 UCX、GPUDirect Storage 还是 TCP，推理引擎并不想自己判断。NIXL（NVIDIA Inference Xfer Library）就是把这件事抽象掉的点对点传输库，它的 Transfer Agent 抽象了三个实体：</p>
+<ul>
+<li><strong>Memory Section</strong>：把注册进 agent 的各类地址段统一起来，段类型包括 DRAM、VRAM（显存）、NVMe-oF、对象存储、文件；对上提供统一的 buffer list 原语，使传输调用不必关心介质。它既包含后端引擎需要的本地信息，也包含远端 agent 访问这些段所需的标识。</li>
+<li><strong>Transfer Backend Interface</strong>：屏蔽各个后端插件。同一块内存可以注册到多个后端，NIXL 会依据源与目的的内存类型以及两端共有的后端选一个；文档举的例子是源 DRAM、目的 VRAM 时可能用 UCX，源 VRAM、目的并行文件系统时可能用 GPUDirect Storage。当前文档写明已支持的后端是 UCX 与 NVIDIA Magnum IO GPUDirect Storage，其他文件系统、块与对象存储“在开发中”。</li>
+<li><strong>Metadata Handler</strong>：管理建连所需的信息——每个后端的连接信息与远端段标识——可以通过安全侧信道交换，也可以经 etcd、Redis 这类中心元数据服务；它还为本地 agent 缓存远端 agent 的信息，以便动态加入或排除 agent。</li>
+</ul>
+<p>两条使用约束直接影响工程设计。第一，<strong>元数据交换应该发生在控制路径而不是数据路径</strong>：文档说在最优工作模式下元数据交换走控制路径，并建议在应用初始化阶段就把参与传输的内存段注册进 agent，这样元数据只交换一次。需要注意这里的措辞是“建议”，不是接口层面的禁止。第二，<strong>每个 transfer handle 在任意时刻只允许有一个活跃传输</strong>——文档原文写的是 “per transfer handle, there can be only 1 active transfer at any given point in time to avoid data corruption”。<code>create_xfer_req</code> 创建 handle 并完成检查与后端选择，之后可以对同一个 handle 反复 <code>post_transfer_request</code>，但必须等上一次通过 <code>get_xfer_status</code> 查到完成之后；不同 handle 之间可以并发。另外，向缓存里添加一个远端 agent 的元数据<strong>不会</strong>立刻建连（这可能只是预取优化），需要建连时另有可选的连接 API；而删除远端元数据会在已建连的情况下触发断连。</p>
+<p>vLLM 侧的对应配置是：NixlConnector 默认用 UCX 作为传输后端，可通过 <code>kv_connector_extra_config.backends</code> 选别的插件（文档示例是 LIBFABRIC），具体可用后端取决于 NIXL 的构建方式。用 UCX 时 NCCL 的环境变量（如 <code>NCCL_IB_HCA</code>、<code>NCCL_SOCKET_IFNAME</code>）不起作用，要改配 UCX 自己的变量。</p>
+
+<h3 id="2-5-who-holds-what">2.5 把时序写成一张表：每一步谁持有哪块内存</h3>
+<p>下表按“D 先预分配”的顺序列一次正常交接（SGLang 形态），并在最后一列注明括号里 vLLM 单向拉模式的差异。表中“控制面记录”指 bootstrap/握手服务与连接器里为这个请求保留的状态条目。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>#</th><th>步骤</th><th>谁发起</th><th>P 侧内存</th><th>D 侧内存</th><th>这一步“完成”的含义</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>路由选出一对 P/D</td><td>网关 / 路由器</td><td>未占用</td><td>未占用</td><td>只是选定了目标，没有任何资源被保留</td></tr>
+<tr><td>2</td><td>侧信道握手，建立 sender / receiver</td><td>两侧调度器</td><td>控制面记录</td><td>控制面记录</td><td>双方知道对端地址与会话标识；按 NIXL 的建议，内存段与元数据此时（或更早的初始化阶段）就已注册</td></tr>
+<tr><td>3</td><td>D 预分配目的 KV 块，回信号</td><td>D</td><td>控制面记录</td><td><strong>目的块被占用</strong></td><td>目的地确定存在。（vLLM 单向拉模式里这一步在 P 算完之后、D 自己调度到该请求时才发生）</td></tr>
+<tr><td>4</td><td>P 做前向计算，生成这段前缀的 KV 与第一个 token</td><td>P</td><td><strong>源 KV 块被占用</strong></td><td>目的块仍被占用并空置</td><td>KV 在 P 的显存里就绪；D 的块在整个计算期间被占着</td></tr>
+<tr><td>5</td><td>传输：逐层异步发送或整批发送 / 由 D 发起读</td><td>Push 下是 P，Pull 下是 D</td><td>源块被传输引用</td><td>目的块被传输写入</td><td>传输层报告这次操作的字节移动结束，覆盖范围仅限这次操作声明的地址</td></tr>
+<tr><td>6</td><td>完成通知</td><td>Push 下 P 触发信号量；Pull 下 D 发完成通知</td><td>源块仍被持有</td><td>目的块内容完整</td><td>“所有必要片段都齐了”这件事被显式告知对端；这是与第 5 步分开的一个时刻</td></tr>
+<tr><td>7</td><td>D 挂载并开始解码</td><td>D</td><td>源块仍被持有</td><td>目的块进入运行态</td><td>注意力计算可以读这块显存；能否马上进入本轮批次仍由 D 的调度决定</td></tr>
+<tr><td>8</td><td>P 释放源块</td><td>P</td><td>源块归还显存池</td><td>—</td><td>只有在 P 确认不会再有人读这些块时才安全；Pull 模式下这个确认依赖通知或租约</td></tr>
+</tbody>
+</table></div>
+<p>这张表要带走的一点是：<strong>第 5、6、7、8 四个时刻是四件不同的事</strong>，而第 3 和第 8 之间那段时间，一份 KV 同时占着两侧的显存。后面所有失败模式都长在这几条缝上。</p>
+
+<h2 id="3-lease-and-reclaim">3. 租约与回收：源块能被持有多久</h2>
+
+<h3 id="3-1-lease">3.1 租约的正常机制</h3>
+<p>Pull 模式下 P 算完就得等人来读，而等多久不由 P 说了算。vLLM 的 NixlConnector 为此设了一个租约参数 <code>kv_lease_duration</code>（经 <code>kv_connector_extra_config</code> 配置），<strong>默认 30 s</strong>。文档的描述是：一个预填充请求结束后，它的 KV 块会被持有这么长时间，等解码器来读；<strong>当该请求还排在解码器队列上时，周期性心跳会自动延长租约</strong>；如果在租约到期前既没收到心跳、也没收到读取完成通知，这些块就被释放。心跳间隔与每次延长的量都由这个值自动推导出来，不单独配置。</p>
+<p>与之配套的观测量是 <code>vllm:nixl_num_kv_expired_reqs</code>（计数器）：在 P 实例上统计“KV 块在解码器读取之前就过期”的请求数。文档明确把它和失败类计数器分开——它是<strong>扩缩容与租约调参的信号，不是传输层故障</strong>——并给出直接的处置建议：这个值高说明 <code>kv_lease_duration</code> 对当前网络或负载来说太短，应当调大。周期日志里对应的字段是 <code>Num KV expired reqs</code>。</p>
+
+<h3 id="3-2-after-expiry">3.2 过期之后迟到的通知：两种模式两种含义</h3>
+<p>租约到期把块还回显存池，并不能阻止一条迟到的通知或一次迟到的读。这就是 <code>vllm:nixl_num_notifications_after_expiry</code> 这个计数器要表达的事：它统计“到达时该请求已不再被跟踪的完成通知，通常是因为它的 KV 租约先过期了”。文档对两种连接器形态分别给出了含义，必须分开读：</p>
+<ul>
+<li><strong>Pull 连接器</strong>：计在 P 上，它的含义是<strong>解码器可能已经读到了已被复用的块</strong>；每一次计数对应一条 “Potentially invalid KV blocks” 错误日志。</li>
+<li><strong>Push 连接器</strong>：计在“把该请求既不当作发送、也不当作接收来跟踪”的那个实例上——即租约过期后的 P，或者接收已完成或已被放弃之后的 D；每一次计数对应一条 “Unrecognized request” 错误日志。</li>
+</ul>
+<p>还有一个口径问题会直接影响判读：这个计数器<strong>按通知计数，不按请求计数</strong>。每个远端 rank 各自发通知，所以在 TP &gt; 1 或两侧 TP 不同的部署里，一个迟到的请求会被计多次，<strong>这个值不能和 <code>vllm:nixl_num_kv_expired_reqs</code> 相比</strong>。顺带一提，失败类计数里也有一处同样的陷阱：<code>vllm:nixl_num_failed_notifications</code> 的数值已经包含在 <code>vllm:nixl_num_failed_transfers</code> 里，文档写明“不要把这两个计数器相加”。</p>
+<p>所以 Pull 模式下的这条告警讲的不是“读不到数据”，而是“<strong>可能读到了错的数据</strong>”——块已经被 P 分配给后来的请求并写入新内容，而 RDMA 读按地址取字节，不会因为内容换了就失败。<strong>文档的原话只到“可能读到已被复用的块”为止</strong>；它没有说这些字节属于哪个请求、也没有描述由此产生的输出会是什么样，本页不做进一步推断。</p>
+
+<h3 id="3-3-epoch-discussion">3.3 冲突本身：超时回收与“对端可能还在读”</h3>
+<p>把两件事放在一起看，矛盾就很清楚了。P 侧必须有一个超时回收机制，否则一个始终不来读的 D 会把 P 的显存永久占住，而 Pull 模式又恰恰是靠 P 的显存当排队缓冲的——没有回收，突发流量会把缓冲变成泄漏。但超时只说明<strong>这次等待结束了</strong>，不说明对端已经停止读取：D 可能只是排队太久，它手里的远端地址与访问凭证仍然有效。于是 P 释放、复用、写入新内容，而 D 的读照样成功返回。</p>
+<p>一个自然的防护思路是给块加一个代号（generation 或 epoch）：每次块被重新分配就递增，读取方在发起访问时带上它上次拿到的代号，由接收侧或某一层校验后再决定是否接受这次访问的结果。<strong>这是本页的设计讨论，不是对任何框架已有实现的描述。</strong>把它写在这里只是为了说明防护必须落在“字节移动之外”的某一层：本页引用的 NIXL 文档在并发正确性上给出的唯一约束是同一 handle 不得并发传输，文档中没有描述远端块是否已被复用的校验机制；是否存在这样的机制、以及它可能落在传输库、连接器还是调度器哪一层，需要另行核对源码或文档，本页未核。</p>
+<p>可以确定的工程含义有三条，都能直接落到配置与观测上：租约时长要按<strong>实际的 D 侧排队分布</strong>来设，而不是按传输时间来设（传输只占毫秒量级，排队可能是秒量级）；心跳通道本身是正确性路径的一部分，它不工作时系统会退化成“只看静态超时”；<code>vllm:nixl_num_notifications_after_expiry</code> 与 <code>vllm:nixl_num_kv_expired_reqs</code> 要分别看、不能相加也不能互相代替。</p>
+
+<h2 id="4-capacity-and-backpressure">4. D 侧容量与背压：缓冲总有上限</h2>
+
+<h3 id="4-1-pull-buffer">4.1 把 P 的显存当排队缓冲，能顶多久</h3>
+<p>DistServe 选择 Pull 的理由是对的：它把“解码侧显存被打爆”这个急性故障，换成了“预填充侧显存被占住”这个可以观测、可以反压的慢性压力。但缓冲的容量是有限的，<strong>而且这段缓冲还要和 P 自己正在算的请求抢同一块显存</strong>。当 D 持续过载时，P 侧的待取 KV 会累积，直到 P 既放不下新请求的 KV、也无法继续接单——这时压力只能继续往上游传，表现为 P 侧阻塞或者网关层拒绝。这一步推论是<strong>本页归纳</strong>：论文说明了 Pull 的设计意图，没有给出缓冲耗尽后的行为。</p>
+<p>所以 Pull 并没有消除准入问题，只是把它从 D 搬到了 P，并给了系统一段可用来做决策的时间——这段时间的长度，正好就是 3.1 节那个租约。</p>
+
+<h3 id="4-2-bootstrap-stall">4.2 一条完整的链条：D 分配不出来，P 卡在 Bootstrapping</h3>
+<p>SGLang 社区的 issue #20485 记录了“D 先预分配”这条路在容量饱和时的表现，链条值得逐步看。<strong>先把环境写清楚</strong>：SGLang + Mooncake 传输后端 + 流水并行（pipeline parallel，PP）的集群，模型 DeepSeek-R1-0528，并行配置 DP=8、TP=8、EP=8、PP=2，<code>SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT</code> 被设为 600 s；报告者运行在 Moore Threads 的 GPU（MUSA）上，因兼容性约束使用的是<strong>大致早于 v0.5.6 的旧镜像</strong>。链条是：</p>
+<ol>
+<li>D 侧 KV 饱和。失败时刻的指标是 token usage 0.81–0.87、pre-allocated usage 0.42–0.72（最高的那个 DP rank 是 0.87 / 0.72）。</li>
+<li>D 分配不出新的 KV 索引，于是 <code>MooncakeKVReceiver.init()</code> 迟迟不被调用。</li>
+<li><code>init()</code> 没被调用，<code>TransferInfo</code> 就不会发给 P 的 bootstrap 服务，P 侧的 <code>MooncakeKVSender.poll()</code> 一直停在 <code>KVPoll.Bootstrapping</code>。</li>
+<li>600 s 后超时，<code>poll()</code> 返回 <code>KVPoll.Failed</code>，该 PP rank 把请求标为失败，并把它的 rid 放进 <code>consensus_bootstrapped_rids</code> 下发给下一个 rank。</li>
+<li>下一个 PP rank 因为 <code>init_time</code> 略晚（报告者归因为时钟偏差 / 启动时间差异），本地 <code>poll()</code> 仍返回 <code>Bootstrapping</code>；但由于这个 rid 在 <code>rids_to_check</code> 里，<code>pop_bootstrapped</code> 的执行路径没有走到 <code>if poll == KVPoll.Bootstrapping: continue</code> 这道守卫，于是撞上断言 <code>assert poll == KVPoll.WaitingForInput or poll == KVPoll.Failed</code>，调度器进程崩溃。</li>
+</ol>
+<p>这条链里有三个不能跳过的限定。第一，<strong>这不是当前主干的行为</strong>：维护者回复说在他们看到的代码里只能找到另一处断言（<code>assert poll == KVPoll.Success or poll == KVPoll.Failed</code>），报告者确认差异来自版本，并提到相关代码在主干上已被改过；本页没有核对主干源码，也不声称该路径现在是什么样。第二，<strong>容量检查本来就存在</strong>：同一个 issue 里维护者明确写了当前的顺序是“先检查容量，再在解码侧预分配 KV，然后才 bootstrap”；本条报告的成因不是完全没有容量判断，而是在该版本下排队与超时的交互把问题变成了崩溃。第三，<strong>这是一个离线任务</strong>：维护者建议 TTFT 约束不紧时可以把那个超时环境变量调得很大（它的默认值是 300 s，即 5 分钟），让请求在等待队列里待多久都行，报告者确认场景正是离线任务。报告者自己提的长期修法是“对 D 侧预分配加背压：<code>pre_allocated_usage</code> 超过阈值时就不再接受新的 bootstrap 请求，而不是静默卡住最长 600 s”。</p>
+
+<h3 id="4-3-admission-layer">4.3 准入控制该放在哪一层</h3>
+<p>把 4.1 和 4.2 放在一起，准入这件事有四个可以落点的位置。下表是<strong>本页归纳</strong>，不是任何框架的既有分层：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>落点</th><th>它能看到什么</th><th>它能做什么</th><th>放在这里的局限</th></tr></thead>
+<tbody>
+<tr><td>网关 / 路由器</td><td>全局到达率、各 P/D 对的健康与负载上报</td><td>限流、改选 P/D 对、排队或直接拒绝</td><td>上报有延迟；它看不到 D 内部的预分配水位细节</td></tr>
+<tr><td>D 的调度器</td><td>自己的 token usage 与 pre-allocated usage</td><td>在握手之前就拒绝或延后接单（即 #20485 提的那条长期修法）</td><td>拒绝之后请求去哪里，仍要上层配合</td></tr>
+<tr><td>连接器 / 传输层</td><td>单次传输的成败与耗时</td><td>超时、重试、标记会话状态</td><td>它不知道“是容量不足还是对端死了”，容易把前者判成后者（见 5.2）</td></tr>
+<tr><td>P 的调度器</td><td>自己的显存与待取 KV 的积压</td><td>Pull 模式下减缓或停止接新请求</td><td>它只能被动反压，无法替 D 做容量决策</td></tr>
+</tbody>
+</table></div>
+<p>规律是：<strong>拒绝应该发生在资源被占用之前，而不是在等待超时之后</strong>。D 的调度器是唯一能在握手前就看到自己水位的位置，所以它是做准入最自然的一层；网关负责把被拒的请求导到别处或限流；传输层只适合做超时与重试，不适合做容量判断。顺带记一句溯源：#20485 的提问者引用了 Mooncake 论文第 7 节关于提前做容量预测与准入控制的思路，并询问 SGLang 的集成里是否包含；<strong>本页没有读那篇论文的对应章节，只记录这是 issue 中提问者的引用。</strong></p>
+
+<h2 id="5-failure-and-recovery">5. 失败判定与恢复</h2>
+
+<h3 id="5-1-load-failure-policy">5.1 加载失败了：报错还是在 D 上重算</h3>
+<p>D 从 P 加载 KV 块失败时该怎么办，vLLM 用 <code>kv_load_failure_policy</code> 给了两个选项：</p>
+<ul>
+<li><code>fail</code>（默认）：立刻让这个请求带错误失败。文档给的理由是，这样可以避免在解码实例上重做预填充的工作，从而不拖累整体性能。</li>
+<li><code>recompute</code>：在解码实例本地重算失败的块。文档同时给了警告：这可能导致解码实例上的性能抖动，因为被排进去的预填充会推迟并干扰其他解码；而且解码实例通常是按低延迟优化配置的。警告段进一步写明：在生产部署里用 <code>recompute</code> 可能导致性能退化——解码实例要用“为解码优化的配置”去执行预填充工作，这既低效，也违背了分离式预填充的目的，同时会抬高其他进行中解码请求的尾部时延。</li>
+</ul>
+<p>把这两条读完就能看出，默认值的选择不是“怕麻烦”，而是分区隔离的直接推论：把一个请求的失败局部化，比让它去污染同一张卡上所有正在解码的请求的 TPOT 更可取。<strong>这是文档给出的权衡，不是在所有场景下的最优解</strong>——文档没有说 <code>recompute</code> 永远不该开，它说的是在生产部署里会导致性能退化。</p>
+
+<h3 id="5-2-sticky-sessions">5.2 一次抖动之后：会话被长期判死</h3>
+<p>SGLang 的 issue #13054 报告的是 Mooncake 连接器在 PD 分离下的一种状态粘性。报告者描述的现象是：一次瞬时的 KV 传输失败会把对应的 <code>mooncake_session_id</code> 记入 <code>failed_sessions</code>；此后这一对 P-D 之间的后续传输都会短路返回 <code>KVPoll.Failed</code>，即使解码实例仍然健康、后来的传输本可以成功；这个状态只在解码侧 <code>KVArgs</code> 重新注册时才被清除，于是故障变成“粘性的”，表现为持续的 500 响应。他们给的证据是：重启报出 “Decode instance could be dead, remote mooncake session … is not alive” 的预填充 pod 之后，所有请求都正常处理了，说明解码实例并没有死，只是遇到了瞬时网络问题。环境是用 Mooncake 做 KV 传输引擎、KV 走 RDMA 的 PD 分离部署；复现方式是“生产集群里偶尔发生的错误（很可能是超时）”，报告者并未主动注入故障。</p>
+<p>这件事的性质是<strong>一个存在分歧的设计取舍，而不是已判定的缺陷</strong>，两边的理由都要写下来。维护者的回复是：这个机制是有意为之（by design）——他们假设底层传输引擎内部已有重试机制，所以认为传输不会失败；既然失败了一次，就认为那台机器已经死了；并反过来猜测报告者可能遇到了 IB 设备配置问题，使底层重试也失败了。报告者的立场是：真实网络里短暂的拥塞丢包会被误判成机器永久死亡，建议加一个后台探测线程来验证失败的会话是真死还是暂时故障，探测传输成功就把它从 <code>failed_sessions</code> 移除。后续进展也要照实记：报告者在较长时间的线上监控后说这种情况很少发生、优先级不高，该 issue 因长期无活动被自动关闭；另有用户在 2026 年 8 月补充了一条 RoCEv2 网络下的同类报错。</p>
+
+<h3 id="5-3-mutual-death">5.3 双方互报对端已死</h3>
+<p>issue #23272 记录的是同一个判定逻辑在持续负载下的表现。环境是 SGLang Model Gateway（router）加 Mooncake 后端的 PD 分离部署，GPU 为 L40S，sglang 0.5.10.post1（报告者也试过 0.5.9 与 0.5.8，错误相同），请求速率约 <strong>4 req/s</strong>。运行一段时间后出现三类日志：解码侧报 “Failed to get kvcache from prefill instance, it might be dead”，预填充侧报 “Decode instance could be dead, remote mooncake session … is not alive”，两侧都返回 500；网关侧报 “Failed to select PD pair … No available prefill workers (all circuits open or unhealthy)”，即熔断器全开。报告者还说明，在同一套部署里把传输后端换成 NIXL（<code>--disaggregation-transfer-backend nixl</code>）之后问题消失。</p>
+<p>评论里有一条补充观测：另一位用户在 4 张 H200 上跑 qwen3-32b 的 2P2D 部署时先遇到 TcpTransport 错误，日志显示解码侧 token usage 0.92、pre-allocated usage 0.88，预填充侧出现 <code>TcpTransport::startTransfer</code> 的 ASIO 异常 “connect: Cannot assign requested address”，随后同一条 bootstrap_room 的传输在两侧分别报失败。</p>
+<p>要克制的恰恰是此处的外推。<strong>原文给出的只有上面这些现象</strong>：到达率、两侧的互判、网关熔断全开、以及换后端后问题消失。拓扑规模、集群里还有多少健康节点、这些节点是否随后也被压垮，原文都没有给；所以不能把它写成“全集群瘫痪”。该 issue 同样因长期无活动被自动关闭，没有结论性的根因。能从这两份报告里确定的事只有一条，而且它正是 5.2 节那个分歧的直接后果：<strong>当“一次失败即判对端已死”与网关的熔断器串联起来，判定的影响范围会从一个请求扩大到一对节点，再扩大到选不出可用的配对。</strong></p>
+<p>这类风险在 DistServe 论文里被当作架构层面的已知问题写进了未来工作：论文明确说 DistServe <strong>没有实现</strong>抢占和容错这类高级运行时策略，并指出在传统的混部加副本架构里一个实例故障通常不影响其他副本，而在 DistServe 里预填充与解码实例之间存在依赖，带来故障传播风险——论文举的例子是“一个映射到多个预填充实例的解码实例发生故障，有可能拖垮整个服务与集群”（原文用的是 “could potentially”）。Splitwise 的处理方式同样朴素：prompt 机器或 token 机器失败时，就像当时的服务系统一样<strong>把请求从头重跑</strong>；论文提到另一种可能是把预填充后的 KV 检查点写进内存数据库以跳过重算，并明确说“设计安全高效的失败恢复不在本文范围内”。</p>
+
+<h3 id="5-4-death-decision-dimensions">5.4 把“何时判定对端死亡”拆成可设计的维度</h3>
+<p>下表是<strong>本页归纳</strong>，用来把前面几份报告里反复出现的同一个问题拆开。它不是哪个系统的现有分层，而是一组在做这类设计时需要分别回答的问题。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>维度</th><th>要回答的问题</th><th>定得太松</th><th>定得太紧</th></tr></thead>
+<tbody>
+<tr><td>重试在哪一层</td><td>传输引擎内部重试、连接器重试、还是调度器重投？各层是否知道下层已经重试过？</td><td>多层重试叠加，一次抖动被放大成长时间占用</td><td>上层假设下层已重试，于是一次失败直接判死（#13054 的分歧点）</td></tr>
+<tr><td>探活</td><td>被标记为失败的会话，有没有机制去验证它是否恢复？</td><td>探活太频繁，自身成为负载</td><td>没有探活，健康节点被长期拉黑直到重启或重新注册</td></tr>
+<tr><td>状态的 TTL</td><td>“对端不健康”这个判断保留多久？</td><td>状态很快过期，坏节点反复被选中</td><td>状态永不过期，等价于永久拉黑</td></tr>
+<tr><td>熔断</td><td>按什么窗口、什么阈值打开熔断？打开后流量去哪里？</td><td>坏节点持续吃流量，失败请求堆积</td><td>成对节点同时被判不健康，直到选不出可用配对（#23272 的现象）</td></tr>
+<tr><td>背压</td><td>容量不足时在哪一层拒绝？拒绝信号怎么回传上游？</td><td>请求静默排队，变成超时而不是拒绝（#20485 的链条）</td><td>过早拒绝，可用容量被浪费</td></tr>
+</tbody>
+</table></div>
+<p>这五个维度之间有一条共同的因果：<strong>容量不足和对端故障在传输层看起来是同一种现象——超时</strong>。只有把容量水位的观测（4.3 节的落点）和故障判定分开，才能避免把前者当成后者处理。</p>
+
+<h2 id="6-state-completeness">6. 状态完整性：传过去的东西够不够用</h2>
+
+<h3 id="6-1-bidirectional">6.1 双向传输：让 P 从 D 把历史拉回来</h3>
+<p>标准的分离式预填充里 KV 只往一个方向流：P 算，D 读。多轮对话会让这件事变得很浪费——D 手上已经有上一轮生成 token 对应的 KV，而 P 在新一轮里又要从头把整段历史重算一遍。vLLM 的双向 KV 传输（<code>bidirectional_kv_xfer</code>，两侧都要开，默认关闭）让 P 在计算之前先通过 RDMA 从 D 把已有的 KV 块拉过来，只算新增的 token。</p>
+<p>它依赖一个<strong>有状态代理</strong>：代理记下每轮结束时 D 返回的 <code>kv_transfer_params</code>，并在下一轮请求里带给 P，P 据此知道该从 D 拉哪些块。按文档描述的两轮流程：第一轮（未命中）代理把请求发给 P 且不带远端块信息，P 做完整预填充并返回自己的 <code>kv_transfer_params</code>，代理把请求连同这组参数发给 D，D 用 RDMA 读把 KV 从 P 拉过来并生成，最后一个响应分片里带上 D 自己的 <code>kv_transfer_params</code>，代理按 <code>conversation_id</code> 缓存；第二轮及以后（命中）代理把上一轮缓存的 D 侧 <code>remote_block_ids</code> 附给 P，<strong>P 从 D 拉（D→P）</strong>，只算新 token，然后 D 再把新增的 KV 从 P 拉过来（P→D）。客户端要在请求体里带 <code>conversation_id</code>，没有它代理就无法把轮次关联起来，会退回完整重算；这个字段是对 OpenAI API 的非标准扩展，由代理消费、不转发给引擎。</p>
+<p>这条路上有两个参数值得记住口径。<code>kv_recompute_threshold</code> <strong>默认 64</strong>，文档的定义是“触发 D→P 拉取所需的最小远端 token 数；低于这个阈值时 P 在本地重算而不拉取”，括注的理由是 <strong>“to amortize transfer latency”（摊薄传输时延）</strong>。按这个定义，它是一个<strong>摊薄固定开销的阈值</strong>——远端 token 太少时，一次跨机往返的固定成本摊不开，不如本地算；<strong>把它解释成“官方留的安全边界”没有来源支持，本页不这么写</strong>。<code>decoder_kv_blocks_ttl</code> <strong>默认 480 s</strong>，控制 D 侧为多轮复用缓存的那些块能保留多久；文档特别点明它<strong>不像 P 侧租约那样通过心跳续期</strong>，到期即释放。这两者加起来意味着：多轮复用的有效窗口是一个固定的 480 s，而不是“只要还在对话就一直有效”。</p>
+
+<h3 id="6-2-thinking-trace">6.2 剥掉思考串，前缀就对不上了</h3>
+<p>双向传输的块对齐逻辑有一个前提假设：<strong>P 收到的 prompt 是 D 那段序列的前缀</strong>。推理模型（文档举的例子是 DeepSeek-R1）会在输出里生成 <code>&lt;think&gt;…&lt;/think&gt;</code> 这样的思考串，而 D 的 KV 块覆盖的是<strong>包含思考 token 的完整 token 序列</strong>。如果客户端在发下一轮之前把思考串从对话历史里剥掉，那么 P 收到的 prompt 就从 D 所生成内容的<strong>中间</strong>缺了一段 token。此时按前缀假设去从 D 拉块，拉过来的是<strong>为错误 token 位置计算的缓存</strong>，结果不正确。文档的收尾是一句状态说明：“我们目前假设 router 能够检测出跨轮次的这种不匹配”，并给出 issue #43094 的链接。</p>
+<p>这段话里有两点值得分开记。第一，故障形式是<strong>静默的错误结果</strong>，不是报错：所有传输都成功、所有通知都正常，错的是语义。第二，<strong>当前的防护被放在了 router 这一层，而文档用的词是“假设”</strong>——也就是说这是一个待补的缺口，而不是一个已经实现的检查。本页不声称任何版本已经实现了这个检测。</p>
+<p>要做这个检查，需要的信息其实很具体：D 侧那段序列的 token 内容或其哈希、新 prompt 的 token 序列、以及块的对齐粒度。能安全复用的是<strong>两段序列的最长公共前缀</strong>，而且还要向下取整到块边界——练习第 4 题会把这件事算一遍。</p>
+
+<h3 id="6-3-sidecar">6.3 KV 不是唯一需要搬的状态</h3>
+<p>最后一类完整性问题来自模型结构。有些新结构的推理状态不止 K/V 两个张量：SGLang 的 issue #30057 报告的是动态稀疏注意力 / 原生稀疏注意力（DSA / NSA）模型，它们除了常规 KV 页面之外还有必需的<strong>副状态池（sidecar state）</strong>，例如 <code>DSATokenToKVPool</code> 用的 <code>INDEXER</code> 页面。</p>
+<p>这份报告的场景不是 PD 交接，<strong>而是 HiCache 的 L3 预取</strong>（分层缓存从外部存储恢复），环境是基于 SGLang 0.5.13 系列代码的下游部署、GLM-5.2 的 DSA/NSA 模型、TP=4、CP=4、FP8 KV cache、预取策略 <code>best_effort</code>，输入约 128K token。问题是：当 L3 预取只完成了部分 KV 前缀就发布时，取额外池的那段代码只在 KV 完全完成时才执行（报告者引的代码形状是 <code>if operation.pool_transfers and kv_completed_pages == len(operation.hash_value)</code>），于是 <code>INDEXER</code> 不会被取；而那段部分 KV 前缀仍可能被插入主机侧基数树并在之后被当成命中。报告者给出的发布日志里，各 rank 的 <code>completed_tokens</code> 分别是 32768、32768、49152、81920，<code>queried_tokens</code> 都是 127040，而 <code>pool_transfers_done=False</code>、<code>extra_pool_hit_pages={}</code>；第二个请求产出了乱码输出。</p>
+<p>他提出的不变量很简洁：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>usable_prefix</mtext><mo>=</mo><mi>min</mi><mo>(</mo><mtext>kv_tokens</mtext><mo>,</mo><mtext>required_sidecar_tokens</mtext><mo>)</mo></math>
+</div>
+<p>并补充了一条更细的要求：对 <code>PoolHitPolicy.ALL_PAGES</code> 这类副状态（<code>INDEXER</code> 属于此类），缺一个页面就应该在<strong>第一个缺失的页面处截断</strong>，而不能把成功页数简单相加——中间缺一页时相加是不安全的。他也说明这不限于 <code>best_effort</code>：用 <code>timeout</code> 策略时，只要 KV 发布了部分前缀，副状态同样会被跳过。该 issue 下有一条协作者评论说它已由 PR #31443 修复；<strong>本页没有核对那个 PR 的内容</strong>。</p>
+<p>把它放进这一页，是因为这个不变量与传输路径无关，<strong>对 PD 交接同样成立</strong>——这一步推广是本页归纳。只要一次状态搬运涉及多个必须对齐的张量池，“已经发布的 KV 前缀”就不能超过“已经就绪的副状态前缀”。它还和多 rank 一致性连在一起：上面的日志显示不同 rank 完成的前缀长度不同，而一个请求能跳过的范围只能按<strong>所有 rank 里最短的那个</strong>折叠——这与<a href="transport-and-lifetime.html#5-3-tp-group">恢复路径里 TP 组取最慢 rank</a>是同一条规则的两个面。</p>
+
+<h2 id="7-bytes-and-bounds">7. 算一次交接：字节量、线速下界，和多出来的那一段</h2>
+
+<h3 id="7-1-handoff-bytes">7.1 一次交接要搬多少字节</h3>
+<p>沿用<a href="transport-and-lifetime.html#2-1-s0-bytes">通用传输页的基准场景 S0</a> 的模型形状：同构全注意力、80 层、8 个 KV 头、<code>head_dim</code> = 128、BF16（每元素 2 B），张量并行 8 路并按 KV 头均匀切分，不计副本、填充与元数据。该页已经算出每 token 的 KV 字节数是 <strong>327,680 B</strong>。取一个 2,048 token 的 prompt——这个长度正好落在 2.3 节那个 512 阈值之上，属于会启用逐层传输的区间：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>327680</mn><mtext>&#160;B/token</mtext><mo>&#215;</mo><mn>2048</mn><mtext>&#160;token</mtext><mo>=</mo><mn>671088640</mn><mtext>&#160;B</mtext><mo>=</mo><mn>0.625</mn><mtext>&#160;GiB</mtext></math>
+</div>
+<p>按头均分到 8 个 rank，每 rank 承担</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>671088640</mn><mtext>&#160;B</mtext><mo>&#247;</mo><mn>8</mn><mo>=</mo><mn>83886080</mn><mtext>&#160;B</mtext><mo>=</mo><mn>80</mn><mtext>&#160;MiB</mtext><mo>=</mo><mn>0.078125</mn><mtext>&#160;GiB</mtext></math>
+</div>
+<p>线速下界用十进制口径换算（400 Gbit/s 除以 8 bit/B 得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>&#215;</mo><msup><mn>10</mn><mn>10</mn></msup></math> B/s）。整份数据走一条共享的 400 Gbit/s 链路：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>671088640</mn><mtext>&#160;B</mtext></mrow><mrow><mn>5</mn><mo>&#215;</mo><msup><mn>10</mn><mn>10</mn></msup><mtext>&#160;B/s</mtext></mrow></mfrac><mo>&#215;</mo><mn>1000</mn><mtext>&#160;ms/s</mtext><mo>&#8776;</mo><mn>13.42</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>每个 rank 各有一条独立且无争用的 400 Gbit/s 路径：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>83886080</mn><mtext>&#160;B</mtext></mrow><mrow><mn>5</mn><mo>&#215;</mo><msup><mn>10</mn><mn>10</mn></msup><mtext>&#160;B/s</mtext></mrow></mfrac><mo>&#215;</mo><mn>1000</mn><mtext>&#160;ms/s</mtext><mo>&#8776;</mo><mn>1.678</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>这两个拓扑假设互斥，不能放进同一张预算表。把这个量级和 2.3 节 Splitwise 报告的“无法重叠的恒定传输时间约 8 ms（A100 设置）与约 5 ms（H100 设置）”摆在一起看，可以得到一个有用的直觉：<strong>在这个字节规模上，固定开销与同步成本和字节时间处于同一量级，甚至更大</strong>。不过这只是量级对照——Splitwise 测的是 Llama-70B 在它自己的并行与网络配置下的值，与本页的 S0 形状不是同一个场景，两个数字不能相减或相除。</p>
+<p>另一个可引用的量级来自 DistServe 作者博客自己的估算：OPT-175B、2048 token、按每 token 4.5 MB 计，走 8 条 PCIe 5.0 x16（每条 64 GB/s）时传输时延为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>2048</mn><mo>&#215;</mo><mn>4.5</mn><mtext>&#160;MB</mtext><mo>&#247;</mo><mo>(</mo><mn>64</mn><mtext>&#160;GB/s</mtext><mo>&#215;</mo><mn>8</mn><mo>)</mo><mo>=</mo><mn>17.6</mn></math> ms，小于该模型在 A100 上的一个解码步（他们给的区间是 30–50 ms）。这是作者的估算而非实测，且模型、并行方式与互联都与本页的 S0 不同。</p>
+
+<h3 id="7-2-three-segments">7.2 PD 路径比恢复路径多一段</h3>
+<p>字节数相同，段数却不同，这是 PD 交接与远端恢复最实际的差别。<a href="transport-and-lifetime.html#1-3-recover-vs-pd">通用传输页已经点明</a>：恢复路径是“远端对象 → 主机内存 → GPU 块”两段（网络段 + H2D 段）；PD 交接的 KV 刚在源侧 GPU 上算出来，<strong>若路径经主机内存中转，源侧还要先做一次 D2H</strong>，于是是三段。如果能走网卡直接读写显存（GPUDirect RDMA 这类能力，依赖硬件、驱动与总线拓扑条件），这一段就不存在——Splitwise 的单边 put 与 NIXL 的 VRAM 段注册都属于这一类路径。但只要还经主机内存，D2H 的字节就必须照算。</p>
+<p>用 7.1 的单 rank 份额（0.078125 GiB）和通用传输页同一组<strong>教学设定</strong>的服务率（网络 20 GiB/s、设备与主机之间两个方向各 25 GiB/s）代入，三段各自是：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>段</th><th>方向</th><th>时间（ms）</th><th>恢复路径里有没有这一段</th></tr></thead>
+<tbody>
+<tr><td>源侧 D2H</td><td>设备 → 主机</td><td>0.078125 ÷ 25 × 1000 = 3.125</td><td>没有</td></tr>
+<tr><td>网络</td><td>主机 → 主机</td><td>0.078125 ÷ 20 × 1000 = 3.90625</td><td>有</td></tr>
+<tr><td>目的侧 H2D</td><td>主机 → 设备</td><td>0.078125 ÷ 25 × 1000 = 3.125</td><td>有</td></tr>
+</tbody>
+</table></div>
+<p>按通用传输页 4.3 节的流水模型（<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>=</mo><msub><mi>t</mi><mi>max</mi></msub><mo>+</mo><mo>(</mo><mi>S</mi><mo>&#8722;</mo><msub><mi>t</mi><mi>max</mi></msub><mo>)</mo><mo>/</mo><mi>n</mi></math>，其五条假设在那一页写明，这里直接沿用），PD 三段的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi><mo>=</mo><mn>10.15625</mn></math> ms、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>t</mi><mi>max</mi></msub><mo>=</mo><mn>3.90625</mn></math> ms，于是填充与排空项的分子 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi><mo>&#8722;</mo><msub><mi>t</mi><mi>max</mi></msub><mo>=</mo><mn>6.25</mn></math> ms；同样字节的恢复路径只有两段，分子是 3.125 ms。代入几个块数对比：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>流水块数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math></th><th>PD 三段（ms）</th><th>恢复两段（ms）</th><th>差（ms）</th></tr></thead>
+<tbody>
+<tr><td>1（整段串行）</td><td>10.156</td><td>7.031</td><td>3.125</td></tr>
+<tr><td>4</td><td>5.469</td><td>4.688</td><td>0.781</td></tr>
+<tr><td>很大（理想）</td><td>3.906</td><td>3.906</td><td>0</td></tr>
+</tbody>
+</table></div>
+<p>结论的形式要准确：<strong>多出来的那一段既抬高了串行总时间，也让同样块数下离理想 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>max</mi></math> 的距离更远</strong>；只有在块数足够多的理想流水极限下，两条路径才都收敛到瓶颈段。这也从另一个角度解释了 2.3 节逐层传输的价值：逐层就是把 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math> 提到层数的量级。表里所有服务率都是教学设定值，不是任何平台的实测；真实系统还要按通用传输页 4.2 节的有向预算核对这三段是否共享同一份容量。</p>
+
+<h2 id="exercises">练习</h2>
+<p>四题的数值与前提都写在题干里。第 1 题用第 2、4、7 节，第 2 题用第 3 节，第 3 题用第 5 节，第 4 题用第 6 节。</p>
+
+<p><strong>题 1（Push 还是 Pull 先出问题，准入放在哪一层）</strong><br />
+一套 PD 集群：prompt 长度统一 2,048 token，模型形状与并行方式同第 7 节（每次交接 TP8 合计 0.625 GiB，单 rank 80 MiB）。一个 D 实例的 KV 池最多同时容纳 24 个在生成中的请求，每个请求平均在 D 上停留 5 s 后释放。到达率稳定在 6 req/s，全部打到这一个 D 上。<br />
+(a) 算出这个 D 的稳态请求服务能力上限（req/s）与每秒的积压量。<br />
+(b) 在 Push 模式下，第一个撑不住的是哪一侧的哪种资源？在 Pull 模式下换成哪一侧？分别说明压力表现为什么现象。<br />
+(c) 取 Pull 模式、租约 30 s 且<strong>假定心跳不工作</strong>，求过载持续 30 s 时累积的未消费请求所占的源侧显存（TP8 合计与单 rank 各给一个数）。说明这个数能和不能支持什么结论。<br />
+(d) 按 4.3 节的四个落点，指出准入控制应该放在哪一层、为什么不能靠租约过期来替代准入。</p>
+
+<p><strong>题 2（租约时长与 D 侧排队）</strong><br />
+某部署用 vLLM 的 NixlConnector、Pull 形态、TP=4，<code>kv_lease_duration</code> 取默认值。运维采集到“P 侧完成预填充”到“D 实际发起读取”的等待时间分布（<strong>为本题构造的合成数据</strong>）：p50 = 2 s，p90 = 12 s，p99 = 40 s。<br />
+(a) 写出默认租约时长，并说明按文档描述，请求排在解码器队列上时租约会发生什么。<br />
+(b) 假设心跳通道因某种原因完全不工作，系统退化成只看静态阈值。仅凭这三个分位点，能对“过期请求的比例”说出什么、不能说出什么？给出你能确定的区间。<br />
+(c) 列出至少三个应当观测的指标，写清每个指标统计在 P 还是 D 上、含义是什么；其中哪两个不能相加、哪两个不能互相比较，为什么。<br />
+(d) 如果同一套部署改成 Push 形态，<code>vllm:nixl_num_notifications_after_expiry</code> 的含义会怎么变？</p>
+
+<p><strong>题 3（失败判定策略）</strong><br />
+同一对 P-D 节点上先后出现两种情形。情形甲：10 分钟内出现 1 次 KV 传输超时，此后该配对的所有请求都立即返回失败，重启 P 的进程后一切正常。情形乙：30 秒内连续 20 次传输失败，同时 D 侧日志显示 token usage 0.92、pre-allocated usage 0.88。<br />
+(a) 分别判断两种情形更可能是瞬时故障还是真故障，并写出你依据的是哪些可观测量。<br />
+(b) 情形甲对应本页引用的哪一份报告？把维护者与报告者各自的理由写出来，并说明为什么这是一个取舍分歧而不是已判定的缺陷。<br />
+(c) 两种情形下分别选 <code>kv_load_failure_policy</code> 的 <code>fail</code> 还是 <code>recompute</code>？引用文档给出的理由，并说明选 <code>recompute</code> 会把代价转移给谁。<br />
+(d) 按 5.4 节的五个维度，给情形甲提一组最小改动，并写明每条改动要靠什么观测来验证是否有效。</p>
+
+<p><strong>题 4（双向复用的前缀对齐检查）</strong><br />
+一个开启了双向 KV 传输的部署，使用会产生 <code>&lt;think&gt;…&lt;/think&gt;</code> 思考串的推理模型。第一轮：客户端 prompt 120 token，模型生成 400 token，其中前 260 token 是思考串、后 140 token 是最终答案。D 为这一轮缓存的块覆盖全部 520 token。第二轮：客户端剥掉思考串后发来的 prompt 是“第一轮 prompt 120 + 答案 140 + 新问题 60 = 320 token”，代理把上一轮缓存的 <code>remote_block_ids</code> 附给 P。块粒度为 16 token。<br />
+(a) 逐位置比较两段序列，算出最长公共前缀的 token 数，并说明它为什么到这里就断了。<br />
+(b) 在 16 token 的块粒度下，实际可安全复用的块数与 token 数各是多少？<br />
+(c) 若不做检查、直接按 D 的 <code>remote_block_ids</code> 拉取，按文档描述会发生什么？这属于哪一类故障（报错 / 静默错误）？<br />
+(d) <code>kv_recompute_threshold</code> 默认 64 能否挡住这个问题？说明它比较的是什么量。<br />
+(e) 把 6.3 节的 min 截断律改写成适用于本题的形式，并说明要做 (a) 的检查需要哪些信息、按文档当前的说法这个检查被放在了哪一层。</p>
+</section>
+
+<section id="answers">
+<details><summary>参考解答（先独立做完再展开）</summary>
+
+<h3 id="ans-1">题 1</h3>
+<p><strong>(a)</strong> 稳态能力就是“容量 ÷ 平均停留时间”：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>24</mn><mtext>&#160;req</mtext></mrow><mrow><mn>5</mn><mtext>&#160;s</mtext></mrow></mfrac><mo>=</mo><mn>4.8</mn><mtext>&#160;req/s</mtext></math>
+</div>
+<p>到达 6 req/s，积压速率 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>6</mn><mo>&#8722;</mo><mn>4.8</mn><mo>=</mo><mn>1.2</mn></math> req/s。这是一个确定性的流量守恒结论：只要到达率持续高于服务能力，积压就线性增长，不存在稳态。</p>
+<p><strong>(b)</strong> Push 模式下 P 算完就往 D 写，<strong>先撑不住的是 D 的 KV 显存</strong>：目的块分配不出来，于是要么写入无处落地、要么握手阶段就阻塞。对应第 4.2 节那条链条的起点——D 分配不出索引，receiver 初始化迟迟不被调用，P 侧一直停在等待状态，最终表现为超时而不是明确的拒绝。Pull 模式下 KV 留在 P 手上等人来读，<strong>先撑不住的是 P 的显存</strong>：待取 KV 不断累积，而这部分显存还要和 P 正在计算的请求争用，表现为 P 的可接单能力下降，压力继续往网关传。两种模式的字节数完全相同，区别只在缓冲长在哪一侧。</p>
+<p><strong>(c)</strong> 过载持续 30 s 累积 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1.2</mn><mo>&#215;</mo><mn>30</mn><mo>=</mo><mn>36</mn></math> 个未被消费的请求，源侧占用</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>36</mn><mo>&#215;</mo><mn>0.625</mn><mtext>&#160;GiB</mtext><mo>=</mo><mn>22.5</mn><mtext>&#160;GiB</mtext><mo>,</mo><mspace width="1em"/><mn>22.5</mn><mtext>&#160;GiB</mtext><mo>&#247;</mo><mn>8</mn><mo>=</mo><mn>2.8125</mn><mtext>&#160;GiB/rank</mtext></math>
+</div>
+<p>这个数能支持的结论只有一条：<strong>在“心跳不工作、租约 30 s、积压速率恒定 1.2 req/s”这三条假设下，过载 30 s 时源侧待取 KV 的占用量级是单 rank 几 GiB</strong>。它不能支持任何时延或可用性结论——没有给到达过程的分布（恒定积压是把 6 req/s 当成确定性到达）、没有给 P 侧可用于缓冲的显存上限、也没有给 P 自己计算所需的显存。</p>
+<p>还要把两件事分清：<strong>“过载 30 s 的净积压”与“租约开始淘汰请求”不是同一个时刻</strong>。按先到先服务，第 30 s 末队列里最老的那个请求是第 145 个到达的（到达于 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>145</mn><mo>&#247;</mo><mn>6</mn><mo>&#8776;</mo><mn>24.2</mn></math> s），只等了约 6 s，<strong>此时还没有任何请求达到 30 s 的静态过期线</strong>。要等到队头真的等满 30 s 才会触发过期：到达于时刻 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>t</mi></math> 的请求在 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1.25</mn><mi>t</mi></math> 被服务，等待 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>0.25</mn><mi>t</mi></math>，令它等于 30 s 得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>t</mi><mo>=</mo><mn>120</mn></math> s，即大约在 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>t</mi><mo>=</mo><mn>150</mn></math> s 时出现第一个过期。届时队列里积压的是最近 30 s 到达的那 180 个请求（<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>180</mn><mo>&#215;</mo><mn>0.625</mn><mo>=</mo><mn>112.5</mn></math> GiB），它们都还没到过期点，<strong>源侧峰值远高于 36 个</strong>。所以 36 这个数只对应另一种假设下的在途量：每秒多出来的那 1.2 个请求无人读取、各自原地住满 30 s 后被释放。</p>
+<p><strong>(d)</strong> 应放在 <strong>D 的调度器</strong>：它是四个落点里唯一能在握手之前就看到自己 token usage 与 pre-allocated usage 的位置，可以在资源被占用之前拒绝或延后接单；网关负责把被拒请求改投或限流，因为只有它有全局视野；传输层只适合做超时与重试，它看不出“超时”是容量不足还是对端故障；P 的调度器只能被动反压。</p>
+<p>租约过期不能替代准入，有三个独立的理由。第一，<strong>时机不对</strong>：租约在资源已经被占用了 30 s 之后才生效，而准入要在占用之前做决定。第二，<strong>语义不对</strong>：过期释放的是 P 的块，它既不减少 D 的积压，也不告诉上游“别再发了”；按文档的说法，expired 计数是扩缩容与租约调参的信号，不是流控手段。第三，<strong>安全性不对</strong>：Pull 模式下过期释放会引出 3.2 节那个“解码器可能已读到被复用块”的风险，把它当成常态流控等于把一个告警路径当作正常路径用。</p>
+
+<h3 id="ans-2">题 2</h3>
+<p><strong>(a)</strong> <code>kv_lease_duration</code> 默认 <strong>30 s</strong>。按文档描述，预填充请求结束后它的 KV 块被持有这么久等解码器来读；<strong>当该请求排在解码器队列上时，周期性心跳会自动延长租约</strong>，心跳间隔与每次延长的量都由这个值自动推导。只有在“既没有心跳、也没有读取完成通知”在租约到期前到达时，块才被释放。所以在心跳正常的前提下，排队时间长本身并不直接导致过期。</p>
+<p><strong>(b)</strong> 退化成静态 30 s 阈值后，把三个分位点与 30 s 比较：p90 = 12 s &lt; 30 s，说明至少 90% 的请求在 30 s 内发起了读取；p99 = 40 s &gt; 30 s，说明至少有一部分请求等待超过 30 s。因此<strong>过期比例在 1% 到 10% 之间</strong>——不超过 10%，且至少包含 p99 以上的那 1%。不能说出的是确切比例：三个分位点不构成分布，30 s 这个点落在 p90 与 p99 之间，无法插值求出对应分位（也不该假设分布形状去插值）。要得到比例，需要等待时间的经验分布或直接数 <code>vllm:nixl_num_kv_expired_reqs</code>。</p>
+<p><strong>(c)</strong> 至少三项：</p>
+<ul>
+<li><code>vllm:nixl_num_kv_expired_reqs</code>（计数器，<strong>统计在 P 上</strong>）：KV 块在解码器读取之前就过期的请求数。文档把它定位为扩缩容与租约调参的信号而非传输故障，并建议该值高时调大 <code>kv_lease_duration</code>。</li>
+<li><code>vllm:nixl_num_notifications_after_expiry</code>（计数器，Pull 形态下<strong>统计在 P 上</strong>）：到达时该请求已不再被跟踪的完成通知；Pull 下含义是解码器可能已读到被复用的块，每次计数对应一条 “Potentially invalid KV blocks” 错误日志。</li>
+<li><code>vllm:nixl_num_failed_transfers</code> 与周期日志里的 <code>P90 xfer time (ms)</code>：前者是失败的传输、握手与完成通知的累计数，后者是传输时长的 90 分位，用来判断等待是不是来自传输本身而非排队。</li>
+</ul>
+<p>不能相加的一对是 <code>vllm:nixl_num_failed_notifications</code> 与 <code>vllm:nixl_num_failed_transfers</code>——文档写明前者的失败已包含在后者里，相加会重复计数。不能互相比较的一对是 <code>vllm:nixl_num_notifications_after_expiry</code> 与 <code>vllm:nixl_num_kv_expired_reqs</code>：前者按通知计数而非按请求，每个远端 rank 各自发通知，本题 TP=4，<strong>一个迟到的请求可能被计多次</strong>，所以两个数的量纲不同。</p>
+<p><strong>(d)</strong> Push 形态下它不再计在固定一侧，而是计在“把该请求既不当作发送、也不当作接收来跟踪”的那个实例上：可能是租约过期后的 P，也可能是接收已完成或已被放弃之后的 D；对应的日志也从 “Potentially invalid KV blocks” 变成 “Unrecognized request”。所以同一个指标名在两种形态下指向不同的实例和不同的含义，看板上必须标明形态，否则无法判读。</p>
+
+<h3 id="ans-3">题 3</h3>
+<p><strong>(a)</strong> 情形甲更像<strong>瞬时故障被判成永久故障</strong>。依据有三点：失败只发生过一次；此后是“立即返回失败”而不是“超时后失败”——立即返回说明判定来自本地的状态记录而不是一次真实的传输尝试；重启 P 的进程即恢复，说明问题在 P 侧保存的状态里，而不在 D 或网络上。情形乙更像<strong>真实的容量问题</strong>（注意不等于“对端死了”）：失败密集且持续，同时 D 侧 token usage 0.92、pre-allocated usage 0.88 指向饱和。这里要留一个区分：容量饱和与节点故障在传输层都表现为超时，所以单看失败次数不能定性，必须把 D 的水位指标一起看。</p>
+<p><strong>(b)</strong> 情形甲对应 SGLang issue #13054。维护者的理由：这个机制是有意为之，因为他们假设底层传输引擎内部已有重试，所以传输不该失败；既然失败了一次，就认为那台机器已经死了，于是把会话记入 <code>failed_sessions</code>，后续直接短路；并猜测报告者可能遇到了 IB 设备配置问题，使底层重试也失败。报告者的理由：真实网络里短暂拥塞丢包会被误判成机器永久死亡，而重启 P 后一切正常证明 D 并没有死；他建议加后台探测线程，探测成功就把会话从黑名单移除。</p>
+<p>之所以是取舍分歧而不是已判定的缺陷：双方的分歧点在<strong>“底层重试是否已经穷尽”这个前提</strong>——如果成立，一次失败即判死是合理的快速失败；如果不成立（例如设备配置问题让重试本身失效），这个判定就会误伤健康节点。两边都没有给出能判定该前提成立与否的证据。另外该 issue 的后续是报告者自己说线上很少发生、优先级不高，并因长期无活动被自动关闭，没有根因结论。</p>
+<p><strong>(c)</strong> 两种情形都选 <code>fail</code>（默认值），但理由不同。情形甲选 <code>fail</code> 是因为真正要修的是会话状态的粘性，在 D 上重算既解决不了短路问题，也会把一个控制面 bug 的代价转嫁到 GPU 上。情形乙选 <code>fail</code> 更直接：D 本来就已经饱和，再往它身上加预填充工作只会让情况更糟。文档给的理由是：<code>fail</code> 立刻失败该请求，避免在解码实例上重做预填充从而拖累整体性能；<code>recompute</code> 会导致解码实例上的性能抖动，因为被排进去的预填充会推迟并干扰其他解码，而解码实例通常按低延迟优化配置，在生产部署里用它会造成性能退化并抬高其他进行中解码请求的尾部时延。<strong>代价的转移对象是同一张卡上其他正在解码的请求</strong>——它们的 TPOT 变差，而它们和这次失败毫无关系。</p>
+<p><strong>(d)</strong> 一组最小改动，按 5.4 节的五个维度：</p>
+<ul>
+<li><strong>重试在哪一层</strong>：明确约定传输层重试的次数与总时限，并把“已重试多少次”作为失败信息的一部分上报，让上层不必靠假设来推断。验证方式是看失败事件里是否带有重试记录。</li>
+<li><strong>探活</strong>：加后台探测（报告者的建议），探测成功即解除标记。验证方式是看“被标记的会话最终自行恢复”的次数是否大于零——若长期为零，说明失败确实都是真故障，原设计成立。</li>
+<li><strong>状态 TTL</strong>：给 <code>failed_sessions</code> 条目加过期时间，使它不再依赖重启或重新注册来清除。验证方式是观察故障恢复时间是否从“人工重启”降到 TTL 量级。</li>
+<li><strong>熔断</strong>：把阈值从“1 次失败”改成“窗口内 N 次失败”，并区分超时与明确的连接错误。验证方式是对比改动前后被判不健康的配对数与真实故障数。</li>
+<li><strong>背压</strong>：把 D 的水位指标纳入判定输入，使“容量不足”走限流路径而不是故障路径。验证方式是看情形乙那类事件是否从 500 错误变成有序的限流或排队。</li>
+</ul>
+<p>这五条都是本页归纳的设计方向，不是已有实现；每一条都需要上面写的那个观测来证伪。</p>
+
+<h3 id="ans-4">题 4</h3>
+<p><strong>(a)</strong> 两段序列逐位置比：第 1 到第 120 个 token 都是第一轮的 prompt，完全相同；第 121 个位置上，D 的序列是思考串的第一个 token，而第二轮 prompt 是最终答案的第一个 token。所以<strong>最长公共前缀是 120 token</strong>。断点的原因是剥离发生在序列<strong>中间</strong>而不是末尾：如果客户端只是在末尾追加，前缀假设仍然成立；一旦从中间挖掉 260 个 token，后面所有位置都整体左移，与 D 的块对不上。</p>
+<p><strong>(b)</strong> <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>120</mn><mo>&#247;</mo><mn>16</mn><mo>=</mo><mn>7.5</mn></math>，必须向下取整：<strong>7 个完整块，112 token</strong>。第 8 块覆盖第 113–128 个 token，其中 121–128 已经属于分叉之后的内容，整块不可用。剩下的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>320</mn><mo>&#8722;</mo><mn>112</mn><mo>=</mo><mn>208</mn></math> 个 token 必须由 P 本地重算。</p>
+<p><strong>(c)</strong> 按文档描述，块对齐逻辑假设 P 的 prompt 是 D 那段序列的前缀，所以在这种情形下从 D 拉块会<strong>传来为错误 token 位置计算的缓存</strong>，产生不正确的结果。这是<strong>静默错误</strong>：传输成功、通知正常、没有任何报错，错的只有输出内容——这类故障比直接失败更难发现，因为所有传输层指标都是健康的。</p>
+<p><strong>(d)</strong> 挡不住。按文档定义，<code>kv_recompute_threshold</code> 比较的是<strong>远端 token 的数量</strong>：低于 64 就本地重算而不拉取，目的是摊薄传输时延。本题远端有 520 token、可对齐的也有 120 token，都远超 64，所以阈值会判定“值得拉”，而它<strong>根本不检查对齐</strong>。换句话说，这个阈值是性能开关，不是正确性检查；把它当安全边界用是一种误读。</p>
+<p><strong>(e)</strong> 改写成本题的形式：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>usable_prefix</mtext><mo>=</mo><mi>min</mi><mo>(</mo><mtext>D 侧已缓存且未过期的 token 数</mtext><mo>,</mo><mtext>两段序列的最长公共前缀</mtext><mo>)</mo></math>
+</div>
+<p>再按块粒度向下取整。本题中 D 侧缓存 520 token（受 <code>decoder_kv_blocks_ttl</code> 默认 480 s 约束，且该 TTL 不通过心跳续期），公共前缀 120 token，取 min 得 120，向下取整到块边界得 112 token。</p>
+<p>做这个检查需要的信息是：D 那段序列的 token 内容或可比较的摘要（只有块 ID 不够——块 ID 不包含它覆盖的是哪些 token）、第二轮 prompt 的完整 token 序列、块的对齐粒度，以及 D 侧这些块是否仍在 TTL 内。按文档当前的说法，这个检查被放在 <strong>router（路由器）这一层</strong>，而原文用的词是“我们目前<strong>假设</strong> router 能够检测出跨轮次的这种不匹配”，并给出 issue #43094 的链接——也就是说这是一个待补的缺口，不是已实现的机制。</p>
+</details>
+</section>
+
+<section id="source-evidence">
+<h2 id="sources">来源与适用边界</h2>
+<p>本页的机制叙述来自下列公开材料，算例是按文中写明的前提做的算术推导。<strong>没有源码核对，没有 GPU、RDMA 或网络实测，也没有真实读者的学习效果数据。</strong>凡标注“本页归纳”的内容（1.2 节分块预填充仍占优的三种条件、4.1 节 Pull 缓冲耗尽后的行为、4.3 节准入落点表、5.4 节死亡判定维度表、6.3 节把 min 截断律推广到 PD 交接）是从来源的陈述出发的推论，不是来源的结论。3.3 节的 generation/epoch 校验是设计讨论，<strong>不对应任何框架的已有实现</strong>。第 7 节的服务率（网络 20 GiB/s、D2H 与 H2D 各 25 GiB/s）与模型形状沿用通用传输页的教学设定，不是任何平台的默认值或实测值。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>来源</th><th>本页用它说明什么</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr><td><a href="https://www.usenix.org/system/files/osdi24-zhong-yinmin.pdf">DistServe（OSDI 2024）</a></td><td>混部的干扰与资源/并行耦合；goodput 定义；Figure 1 的 1.6 / 5.6 / 10 rps 与 2P1D 的 3.3 rps/GPU；分块预填充的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>O</mi><mo>(</mo><msup><mi>N</mi><mn>2</mn></msup><mo>)</mo></math> 重复读与 chunk 大小两难；选 Pull 以应对突发；未实现容错与故障传播风险</td><td>性能数字只对 13B 模型、单张 80GB A100、输入 512 / 输出 64、P90 TTFT &lt; 0.4 s 与 P90 TPOT &lt; 0.04 s 这一组条件成立；端到端的 7.4× / 12.6× 以 SLO 达成率 &gt; 90% 为前提且随负载与对比基线变化；故障传播是论文的分析与未来工作，不是实测故障记录</td></tr>
+<tr><td><a href="https://haoailab.com/blogs/distserve/">DistServe 作者博客</a></td><td>P90 TTFT 0.4 s 与 P90 TPOT 0.04 s 这两个阈值；Poisson 到达；min(3, 1.6) 与 min(5.6×2, 10) 的算法；OPT-175B 2048 token 的 17.6 ms 传输估算</td><td>博客对同一组数据称“约 2 倍”，与论文的 2.1× 口径略有差别；17.6 ms 是作者的估算而非实测，模型、并行方式与互联都与本页 S0 不同</td></tr>
+<tr><td><a href="https://arxiv.org/pdf/2311.18677">Splitwise（ISCA 2024）</a></td><td>A100/H100 规格比（3.43× / 1.00× / 1.64× / 1.75× / 2.16×）；Llama-70B 无批处理 P50 的 TTFT 0.51× / 0.54× 与 TBT 0.70×；token 阶段限功耗 50% 几乎无时延影响；逐层异步传输与 512 token 阈值；MSCCL++ 零拷贝单边 put 加信号量、按 block 发送并合并连续块；传输开销 &lt; 7%、恒定非重叠段约 8 ms / 5 ms、端到端 0.8% 与第二 token +16.5%</td><td>算力一行在 Table I 中只标为 “TFLOPs”，本页照此引用、不补充精度口径；规格与成本结论依赖论文引用的当时定价；时延比值在“不做批处理”条件下测得；限功耗结论在“能跑的最大批大小”条件下成立，批大小接近算力饱和时未必成立；512 阈值是 H100 加 400 Gbps 的测量结果；端到端数字来自代码补全 trace、两机、不做批处理的设置；失败时的处理是从头重跑，KV 检查点明确不在论文范围内</td></tr>
+<tr><td><a href="https://www.lmsys.org/blog/2025-05-05-large-scale-ep/">LMSYS：96 张 H100 上的 PD 分离与大规模 EP</a></td><td>统一调度的三个问题；DeepEP 两种 dispatch 与 CUDA Graph / DP attention 的兼容性表及同通信组内不可混用；DeepGEMM 连续与 mask 布局；单卡显存模型与 TP* = 3 / 6；18,432 在 TP32 下每段 576 不能被 128 整除；PD 握手与 D 预分配驱动、后台非阻塞传输、QP 加 SGE</td><td>TP* 的原文结论是“两阶段都是较低 TP 更省显存、DP 可能更省”，不能读成“最优并行度相反，所以必须拆分”；结论特指 MLA 加大规模 MoE 并绑定 CUDA Graph 的部署；SGE 的数量上限等硬件规格不在该来源中</td></tr>
+<tr><td><a href="https://raw.githubusercontent.com/ai-dynamo/nixl/main/docs/nixl.md">NIXL 设计文档（main 分支）</a></td><td>Memory Section / Transfer Backend Interface / Metadata Handler 三个抽象；元数据交换走控制路径、建议在初始化期注册内存段；每个 transfer handle 同时只允许一个活跃传输；<code>create_xfer_req</code> / <code>post_transfer_request</code> / <code>get_xfer_status</code>；元数据缓存与失效，添加元数据不等于建连</td><td>main 分支的活文档，随时可能变化；“控制路径交换元数据”的措辞是建议而非接口禁止；当前写明已支持的后端是 UCX 与 GPUDirect Storage，其他在开发中；文档未描述远端块是否已被复用的校验机制，本页因此不作任何此类断言</td></tr>
+<tr><td><a href="https://docs.vllm.ai/en/latest/features/nixl_connector_usage/">vLLM NixlConnector 使用指南</a></td><td>侧信道端口默认 5600 与 <code>base_port + dp_rank</code>、<code>KVTransferParams</code>；<code>kv_lease_duration</code> 默认 30 s 与心跳续期；<code>kv_load_failure_policy</code> 的 <code>fail</code> / <code>recompute</code> 及其警告；双向传输的两轮时序、<code>kv_recompute_threshold</code> 默认 64（to amortize transfer latency）、<code>decoder_kv_blocks_ttl</code> 默认 480 s 且不续期；思考串剥离导致的前缀错位与 <a href="https://github.com/vllm-project/vllm/issues/43094">issue #43094</a>；<code>nixl_num_kv_expired_reqs</code> 与 <code>nixl_num_notifications_after_expiry</code> 在 Pull / Push 下的不同含义与计数口径</td><td>标注为 latest 开发预览文档，页面注明更新于 2026 年 11 月 8 日，属于活文档；双向传输需要有状态代理，目前支持 CUDA 加设备缓冲 KV，host 缓冲支持是计划中的工作；思考串不匹配的检测，文档用的是“假设 router 能检测”，不是已实现的机制</td></tr>
+<tr><td><a href="https://docs.vllm.ai/en/stable/features/disagg_prefill/">vLLM 分离式预填充文档（stable）</a></td><td>拆分的两个理由（分别调 TTFT 与 ITL、控制尾部 ITL）；“Disaggregated prefill DOES NOT improve throughput”；分块预填充配合合适 chunk 大小也能控尾部但难以确定该值；Connector / LookupBuffer / Pipe 抽象与调度器侧、worker 侧连接器的分工</td><td>文档自己标注该功能为实验性且可能变化，页面注明更新于 2026 年 10 月 3 日；连接器清单会随版本增减</td></tr>
+<tr><td><a href="https://github.com/sgl-project/sglang/issues/20485">SGLang issue #20485</a></td><td>D 侧饱和 → receiver 未初始化 → P 停在 <code>KVPoll.Bootstrapping</code> → 超时 → PP rank 间状态传播不一致 → 断言崩溃的完整链条；失败时的 token usage 0.81–0.87 与 pre-allocated usage 0.42–0.72；报告者提出的对 D 侧预分配加背压</td><td>环境是 Moore Threads GPU（MUSA）上大致早于 v0.5.6 的旧镜像，DP=8 / TP=8 / EP=8 / PP=2，超时被设为 600 s（该环境变量默认 300 s）；维护者说在他们看到的代码里只有另一处断言，报告者确认差异来自版本且主干已有改动，<strong>因此不代表当前主干行为</strong>；维护者同时说明当前顺序是先检查容量、再预分配、然后 bootstrap；该场景是离线任务；issue 里关于 Mooncake 论文第 7 节准入控制的说法是提问者的引用，本页未核对论文</td></tr>
+<tr><td><a href="https://github.com/sgl-project/sglang/issues/13054">SGLang issue #13054</a></td><td>一次瞬时传输失败把 <code>mooncake_session_id</code> 记入 <code>failed_sessions</code>，此后该 P-D 对短路返回 <code>KVPoll.Failed</code>，只在解码侧 <code>KVArgs</code> 重新注册时清除；重启 P 的 pod 后恢复正常；维护者说明该行为是有意为之，前提是假设底层传输引擎已有重试</td><td>这是一个存在分歧的设计取舍，<strong>不是已判定的缺陷</strong>；维护者怀疑是 IB 设备配置问题使底层重试失效；报告者后来说线上很少发生、优先级不高，issue 因长期无活动被自动关闭，没有根因结论</td></tr>
+<tr><td><a href="https://github.com/sgl-project/sglang/issues/23272">SGLang issue #23272</a></td><td>约 4 req/s 持续负载下双方互报对端已死，网关报 “No available prefill workers (all circuits open or unhealthy)”，请求返回 500；换成 NIXL 后端后问题消失；评论里 4×H200 的 2P2D 部署出现 TcpTransport “connect: Cannot assign requested address”，同时 D 侧 token usage 0.92、pre-allocated usage 0.88</td><td>原文只给出这些现象，<strong>没有给集群拓扑规模，也没有记录健康节点是否随后被压垮</strong>，不能写成全集群瘫痪；L40S 单卡、sglang 0.5.10.post1（也试过 0.5.9 / 0.5.8）；issue 因长期无活动被自动关闭</td></tr>
+<tr><td><a href="https://github.com/sgl-project/sglang/issues/30057">SGLang issue #30057</a></td><td>KV 页面与必需副状态（DSA/NSA 的 <code>INDEXER</code>）必须按 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>min</mi></math> 截断成可用前缀；<code>ALL_PAGES</code> 类副状态缺页时应在第一个缺失页处截断而不能把成功页数相加；各 rank 发布的 <code>completed_tokens</code> 不同（32768 / 32768 / 49152 / 81920）而副状态未完成，第二个请求产出乱码</td><td><strong>这份报告的场景是 HiCache 的 L3 预取，不是 PD 交接</strong>；环境是基于 SGLang 0.5.13 系列的下游部署、GLM-5.2 的 DSA/NSA 模型、TP=4 / CP=4、FP8 KV cache、<code>best_effort</code> 预取策略、约 128K 输入；只适用于引入了必需副状态池的模型结构，标准稠密注意力没有这类约束；协作者评论称已由 PR #31443 修复，本页未核对该 PR；推广到 PD 交接是本页归纳</td></tr>
+<tr><td>本库 <a href="transport-and-lifetime.html">远端 KV 的搬运与就绪</a></td><td>S / H / B 三个资源与五个时刻；每 token 327,680 B 的 S0 形状；D2H 的记账方式；流水模型 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>=</mo><msub><mi>t</mi><mi>max</mi></msub><mo>+</mo><mo>(</mo><mi>S</mi><mo>&#8722;</mo><msub><mi>t</mi><mi>max</mi></msub><mo>)</mo><mo>/</mo><mi>n</mi></math> 及其五条假设；TP 组取最慢 rank 的规则</td><td>该页的参数均为教学设定，模型与服务率不对应任何实现的默认值；本页只引用其结论与参数，不重复推导，使用时需连带该页写明的假设</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="open-questions">未解决的问题与可测的未知量</h2>
+<ul>
+<li><strong>源块复用的校验落在哪一层。</strong>3.2 节的指标说明确认了“解码器可能读到已被复用的块”这一后果，但本页引用的材料没有描述任何代号或版本校验机制。要回答这个问题，需要核对连接器与传输库的源码，确认释放、复用与读取之间是否存在额外的同步或校验点。<strong>本页未核。</strong></li>
+<li><strong>租约时长该按什么分布来设。</strong>默认 30 s 与心跳续期是文档给定的机制，但“排队时间的真实分布”必须按部署实测。可测量：P 侧完成到 D 发起读取的等待时间分布、<code>vllm:nixl_num_kv_expired_reqs</code> 的速率、以及心跳丢失时的退化行为。</li>
+<li><strong>“一次失败即判死”在真实网络上的误判率。</strong>#13054 的分歧本质上是一个可测问题：被标记为失败的会话中，有多少在短时间内本可以成功？测法是加旁路探测并只记录、不改变判定，统计探测成功的比例。本页没有这类数据。</li>
+<li><strong>逐层传输的层级同步开销，以及阈值该设在哪。</strong>Splitwise 给的 512 token 对应它自己的硬件与模型。换配置后要重测的是：每层同步的固定开销、该开销与计算的重叠程度、以及由此决定的串行与逐层的交叉点。第 7 节的三段时间都是按教学服务率算的，不含这部分开销。</li>
+<li><strong>PD 路径是否真的走了主机内存。</strong>7.2 节的三段账以“经主机内存中转”为前提。实际部署里这一段是否存在，取决于网卡能否直接访问显存（GPUDirect RDMA 这类能力）以及内存是如何注册的；这要按平台核对，不能从传输库的 API 形态推断。</li>
+<li><strong>跨轮次前缀不匹配的检测。</strong>文档的说法是“假设 router 能检测”，所以这是一个开放缺口：检测需要哪些信息、放在代理还是引擎、以及检测失败时应退回到多长的前缀，目前都没有确定答案。</li>
+</ul>
+</section>
+
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-why-split">1. 先回答：为什么要把两个阶段拆开</a><a class="level-3" href="#1-1-goodput">1.1 混部的两种耦合，以及 goodput 这个指标</a><a class="level-3" href="#1-2-chunked-prefill">1.2 分块预填充：一个真实的折中，以及它的代价</a><a class="level-3" href="#1-3-hardware-ratio">1.3 两个阶段想要的硬件不一样</a><a class="level-3" href="#1-4-moe-dispatch">1.4 在大规模 MoE 上，“不拆”会撞到算子层面的互斥</a><a class="level-2" href="#2-handoff-timeline">2. 一次交接的完整时序</a><a class="level-3" href="#2-1-control-path">2.1 控制面先于数据面：握手与目的块</a><a class="level-3" href="#2-2-push-pull">2.2 Push 还是 Pull：同一份字节，两种流控</a><a class="level-3" href="#2-3-layerwise">2.3 逐层还是整批：一个带阈值的自适应</a><a class="level-3" href="#2-4-nixl-abstractions">2.4 传输库这一层：NIXL 的三个抽象与一条并发约束</a><a class="level-3" href="#2-5-who-holds-what">2.5 把时序写成一张表：每一步谁持有哪块内存</a><a class="level-2" href="#3-lease-and-reclaim">3. 租约与回收：源块能被持有多久</a><a class="level-3" href="#3-1-lease">3.1 租约的正常机制</a><a class="level-3" href="#3-2-after-expiry">3.2 过期之后迟到的通知：两种模式两种含义</a><a class="level-3" href="#3-3-epoch-discussion">3.3 冲突本身：超时回收与“对端可能还在读”</a><a class="level-2" href="#4-capacity-and-backpressure">4. D 侧容量与背压：缓冲总有上限</a><a class="level-3" href="#4-1-pull-buffer">4.1 把 P 的显存当排队缓冲，能顶多久</a><a class="level-3" href="#4-2-bootstrap-stall">4.2 一条完整的链条：D 分配不出来，P 卡在 Bootstrapping</a><a class="level-3" href="#4-3-admission-layer">4.3 准入控制该放在哪一层</a><a class="level-2" href="#5-failure-and-recovery">5. 失败判定与恢复</a><a class="level-3" href="#5-1-load-failure-policy">5.1 加载失败了：报错还是在 D 上重算</a><a class="level-3" href="#5-2-sticky-sessions">5.2 一次抖动之后：会话被长期判死</a><a class="level-3" href="#5-3-mutual-death">5.3 双方互报对端已死</a><a class="level-3" href="#5-4-death-decision-dimensions">5.4 把“何时判定对端死亡”拆成可设计的维度</a><a class="level-2" href="#6-state-completeness">6. 状态完整性：传过去的东西够不够用</a><a class="level-3" href="#6-1-bidirectional">6.1 双向传输：让 P 从 D 把历史拉回来</a><a class="level-3" href="#6-2-thinking-trace">6.2 剥掉思考串，前缀就对不上了</a><a class="level-3" href="#6-3-sidecar">6.3 KV 不是唯一需要搬的状态</a><a class="level-2" href="#7-bytes-and-bounds">7. 算一次交接：字节量、线速下界，和多出来的那一段</a><a class="level-3" href="#7-1-handoff-bytes">7.1 一次交接要搬多少字节</a><a class="level-3" href="#7-2-three-segments">7.2 PD 路径比恢复路径多一段</a><a class="level-2" href="#exercises">练习</a><a class="level-3" href="#ans-1">题 1</a><a class="level-3" href="#ans-2">题 2</a><a class="level-3" href="#ans-3">题 3</a><a class="level-3" href="#ans-4">题 4</a><a class="level-2" href="#sources">来源与适用边界</a><a class="level-2" href="#open-questions">未解决的问题与可测的未知量</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

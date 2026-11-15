@@ -4,7 +4,8 @@
 <title>全景导读：先把一次请求的整条链路想明白 · LLM Infer Infra</title>
 <link rel="stylesheet" href="../assets/site.css">
 <script defer src="../assets/search-index.js"></script>
-<script defer src="../assets/site.js"></script></head>
+<script defer src="../assets/site.js"></script>
+<script defer src="../assets/stepper.js"></script></head>
 <body data-root="..">
 <a class="skip" href="#content">跳到正文</a>
 <header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
@@ -38,6 +39,7 @@
 <a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
@@ -48,6 +50,7 @@
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -58,6 +61,7 @@
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
 <a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
 <a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
 </details>
 <details><summary>06 Serving 与性能</summary>
@@ -65,6 +69,7 @@
 <a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
 <a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
 <a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
 <a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
 <a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
@@ -169,16 +174,71 @@
 <li><strong>Decode。</strong> 将新 token 输入下一轮计算，每轮利用已有 KV 生成后续 token，同时追加新状态。</li>
 <li><strong>返回与清理。</strong> 输出增量文本；结束或取消后释放请求资源，可复用 KV 按缓存策略保留。异步传输尚未结束的内存需要延后回收。</li>
 </ol>
-<pre><code class="language-text">客户端
-  ↓
-入口 / 模板 / 分词 / 路由
-  ↓
-推理引擎：排队 → 查缓存 → 分配空间 → Prefill → Decode
-  │                  ↑
-  │             本地或远端 KV 加载
-  ↓                  │
-输出返回        缓存管理 → 共享存储 → 数据传输
-</code></pre>
+<figure class="stepper anim-e2e"><div class="stepper-stage">
+
+<div class="st-row lane-cpu" data-on="1"><span class="st-label">CPU 控制面</span><span class="st-box used">HTTP 请求</span><span class="st-arrow">→</span><span class="st-box used">聊天模板</span><span class="st-arrow">→</span><span class="st-box used" data-hl="1">分词：10 个 token id</span></div>
+<div class="st-row lane-gpu" data-on="1"><span class="st-label">GPU 计算</span><span class="st-arrow">正在跑上一轮前向（只有 R2 的 1 个 decode token）</span></div>
+<div class="st-row lane-kv" data-on="1"><span class="st-label">KV 内存</span><span class="st-box cached">R2：物理块 6 / 1 / 10</span><span class="st-box cached">前缀缓存里的旧块 7、2</span><span class="st-box free">空闲块 9 …</span></div>
+
+<div class="st-row lane-cpu" data-on="2"><span class="st-label">CPU 控制面</span><span class="st-box used">等待队列</span><span class="st-box used" data-hl="2">R1<small>prompt 10</small></span><span class="st-arrow">|</span><span class="st-box cached">运行队列</span><span class="st-box cached">R2<small>decode，已算 11</small></span></div>
+<div class="st-row lane-gpu" data-on="2"><span class="st-label">GPU 计算</span><span class="st-arrow">本轮批次还没拼好，GPU 不动</span></div>
+<div class="st-row lane-kv" data-on="2"><span class="st-label">KV 内存</span><span class="st-box cached">R2：物理块 6 / 1 / 10</span><span class="st-box cached">旧块 7、2（ref = 0）</span><span class="st-box free">空闲块 9 …</span></div>
+
+<div class="st-row lane-cpu" data-on="3"><span class="st-label">CPU 控制面</span><span class="st-box used" data-hl="3">查前缀缓存：前 8 个 token 命中</span><span class="st-arrow">→</span><span class="st-box used">num_computed_tokens = 8</span></div>
+<div class="st-row lane-gpu" data-on="3"><span class="st-label">GPU 计算</span><span class="st-arrow">这 8 个 token 的 K、V 不用再算一遍</span></div>
+<div class="st-row lane-kv" data-on="3"><span class="st-label">KV 内存</span><span class="st-box cached" data-hl="3">块 7<small>pos 0–3</small></span><span class="st-box cached" data-hl="3">块 2<small>pos 4–7</small></span><span class="st-arrow">ref 0 → 1，从空闲队列取回</span></div>
+
+<div class="st-row lane-cpu" data-on="4"><span class="st-label">CPU 控制面</span><span class="st-box used" data-hl="4">只为剩下的 2 个 token 申请空间</span></div>
+<div class="st-row lane-gpu" data-on="4"><span class="st-label">GPU 计算</span><span class="st-arrow">—</span></div>
+<div class="st-row lane-kv" data-on="4"><span class="st-label">R1 块表</span><span class="st-box cached">逻辑块 0 → 7</span><span class="st-box cached">逻辑块 1 → 2</span><span class="st-box used" data-hl="4">逻辑块 2 → 9<small>pos 8–11，先用 2 格</small></span></div>
+
+<div class="st-row lane-cpu" data-on="5"><span class="st-label">CPU 控制面</span><span class="st-box used" data-hl="5">本轮 token 预算：R1 算 2 个，R2 算 1 个</span></div>
+<div class="st-row lane-gpu" data-on="5"><span class="st-label">本轮批次</span><span class="st-box used" data-hl="5">一维 3 个 token</span><span class="st-arrow">positions =</span><span class="st-box used">8</span><span class="st-box used">9</span><span class="st-box cached">11</span></div>
+<div class="st-row lane-kv" data-on="5"><span class="st-label">KV 内存</span><span class="st-box used">R1：7 / 2 / 9</span><span class="st-box cached">R2：6 / 1 / 10</span></div>
+
+<div class="st-row lane-cpu" data-on="6"><span class="st-label">CPU 控制面</span><span class="st-arrow">批次元数据已交给 GPU，CPU 开始准备下一轮</span></div>
+<div class="st-row lane-gpu" data-on="6"><span class="st-label">GPU 计算</span><span class="st-box used">token_ids<small>[3]</small></span><span class="st-arrow">Embedding 查表 →</span><span class="st-box used" data-hl="6">X<small>[3, 4096]</small></span></div>
+<div class="st-row lane-kv" data-on="6"><span class="st-label">KV 内存</span><span class="st-arrow">本步不变</span></div>
+
+<div class="st-row lane-cpu" data-on="7"><span class="st-label">CPU 控制面</span><span class="st-arrow">—</span></div>
+<div class="st-row lane-gpu" data-on="7"><span class="st-label">GPU 计算</span><span class="st-box used">X<small>[3, 4096]</small></span><span class="st-arrow">QKV 投影 →</span><span class="st-box used" data-hl="7">Q<small>[3, 32, 128]</small></span><span class="st-box cached" data-hl="7">K<small>[3, 8, 128]</small></span><span class="st-box cached" data-hl="7">V<small>[3, 8, 128]</small></span><span class="st-arrow">RoPE 按 position 旋转 Q、K</span></div>
+<div class="st-row lane-kv" data-on="7"><span class="st-label">KV 内存</span><span class="st-arrow">本步不变</span></div>
+
+<div class="st-row lane-cpu" data-on="8"><span class="st-label">CPU 控制面</span><span class="st-arrow">—</span></div>
+<div class="st-row lane-gpu" data-on="8"><span class="st-label">GPU 计算</span><span class="st-box cached" data-hl="8">写 KV：slot_mapping = [36, 37, 43]</span></div>
+<div class="st-row lane-kv" data-on="8"><span class="st-label">KV 内存</span><span class="st-box used" data-hl="8">块 9 的第 0、1 格<small>36 = 9×4+0</small></span><span class="st-box cached" data-hl="8">块 10 的第 3 格<small>43 = 10×4+3</small></span></div>
+
+<div class="st-row lane-cpu" data-on="9"><span class="st-label">CPU 控制面</span><span class="st-arrow">—</span></div>
+<div class="st-row lane-gpu" data-on="9"><span class="st-label">GPU 计算</span><span class="st-box warn" data-hl="9">R1：2 个 query 读 pos 0–9</span><span class="st-box warn" data-hl="9">R2：1 个 query 读 pos 0–11</span><span class="st-arrow">→ MLP → 每层输出 [3, 4096]</span></div>
+<div class="st-row lane-kv" data-on="9"><span class="st-label">KV 内存</span><span class="st-box cached">按各自块表读：R1 走 7→2→9，R2 走 6→1→10</span></div>
+
+<div class="st-row lane-cpu" data-on="10"><span class="st-label">CPU 控制面</span><span class="st-box used" data-hl="10">反分词 → 流式返回首字</span><span class="st-arrow">R1 的 TTFT 到此结束</span></div>
+<div class="st-row lane-gpu" data-on="10"><span class="st-label">GPU 计算</span><span class="st-box used">取每请求最后一个位置<small>[2, 4096]</small></span><span class="st-arrow">lm_head →</span><span class="st-box warn" data-hl="10">logits<small>[2, 128256]</small></span><span class="st-arrow">采样 2 个 token</span></div>
+<div class="st-row lane-kv" data-on="10"><span class="st-label">KV 内存</span><span class="st-arrow">本步不变</span></div>
+
+<div class="st-row lane-cpu" data-on="11"><span class="st-label">CPU 控制面</span><span class="st-box used" data-hl="11">num_computed_tokens：R1 8 → 10，R2 11 → 12</span><span class="st-arrow">下一轮 R1 每轮只算 1 个 token</span></div>
+<div class="st-row lane-gpu" data-on="11"><span class="st-label">GPU 计算</span><span class="st-arrow">下一轮批次：R1 1 个 + R2 1 个</span></div>
+<div class="st-row lane-kv" data-on="11"><span class="st-label">KV 内存</span><span class="st-box cached" data-hl="11">若 R2 结束：块 6 / 1 / 10 的 ref 归零</span><span class="st-arrow">进空闲队列，但带着 hash，仍能被命中</span></div>
+
+<div class="st-row lane-cpu" data-on="12"><span class="st-label">CPU 控制面</span><span class="st-box warn" data-hl="12">分支：前缀只在 CPU / 远端</span><span class="st-arrow">→</span><span class="st-box warn">请求先挂起，不进本轮批次</span></div>
+<div class="st-row lane-gpu" data-on="12"><span class="st-label">GPU 计算</span><span class="st-arrow">这一轮 GPU 照常算别的请求</span></div>
+<div class="st-row lane-kv" data-on="12"><span class="st-label">KV 内存</span><span class="st-box free">GPU 块（已预留）</span><span class="st-arrow">← 加载 ←</span><span class="st-box warn" data-hl="12">CPU / 远端存储</span><span class="st-arrow">写满并确认后才算就绪</span></div>
+
+</div><ol class="stepper-captions">
+<li>用户的问题先到入口进程：校验参数、套上聊天模板、分词，变成 10 个 token id，这就是请求 R1。另一个请求 R2 已经在生成阶段（Decode），每轮产出 1 个 token，它的前 11 个 token（位置 0–10）已经算过。整条链路从这里开始：左边是 CPU 上的控制逻辑，中间是 GPU 上的张量计算，右边是 KV Cache 占用的显存。</li>
+<li>R1 进入调度器的等待队列，R2 在运行队列里。调度器按轮（iteration）工作：每一轮给一个 token 预算，决定这一轮让哪些请求各算多少个 token，拼成一次前向。请求在队列里等的时间也算进“首字延迟”（TTFT），所以首字慢不一定是 GPU 慢。</li>
+<li>发车前，调度器先问 KV 管理：这 10 个 token 的前缀有没有算过？本例前 8 个 token 与一个更早的请求完全相同，这 8 个 token 正好是 2 个满块（块大小取 4），于是命中 8 个 token。命中的含义是把 R1 的“已计算 token 数”<code>num_computed_tokens</code> 直接设成 8，这 8 个位置的 K、V 不用重算。注意只有整块、且从第 0 个 token 起连续的前缀才能这样跳过——中间有一处不同，后面的都不能复用。</li>
+<li>命中的两个物理块（7 和 2）此前引用计数为 0、躺在空闲队列里等着被回收，现在被 R1 引用，计数加 1 并从空闲队列取出，不会再被分配给别人。剩下 2 个 token（位置 8、9）没算过，需要新空间：位置 8 属于逻辑块 2（8 ÷ 4 = 2），于是分配一个空闲物理块 9。块表把“请求内部的第几块”映射到“显存里的哪一块”，两者不需要连续。</li>
+<li>本轮预算分配的结果：R1 算 2 个 token，R2 算 1 个 token。这 3 个 token 被拼成一个一维批次，而不是补齐成等长的二维张量——后面所有张量的第一维都是“本轮 token 总数 3”。每个 token 还带一个绝对位置：R1 的两个是 8、9，R2 的那个是 11。</li>
+<li>GPU 开始算。Embedding 把 3 个 token id 查表成 3 个 4096 维向量，得到 X：[3, 4096]。到这里 Prefill 的 token 和 Decode 的 token 已经没有区别了，它们在同一个张量里并排前进。</li>
+<li>进入第 1 层：先做 QKV 投影，Q 有 32 个头、K 和 V 各只有 8 个头（GQA，每 4 个 query head 共用一组 K、V），所以 Q 是 [3, 32, 128]，K、V 是 [3, 8, 128]。RoPE 按每个 token 的绝对位置旋转 Q 和 K，所以同一个 token 放在不同位置算出的 K 不同——这正是前缀必须“从头连续相同”才能复用的原因。这一步要在 32 层里重复。</li>
+<li>这一层新算出的 K、V 要写进显存里的 KV Cache。写到哪由 <code>slot_mapping</code> 决定，规则是 <strong>槽位号 = 物理块号 × 块大小 + 块内偏移</strong>：R1 的位置 8 落在物理块 9 的第 0 格，槽位 9×4+0 = 36；位置 9 是 37；R2 的位置 11 落在它的物理块 10 的第 3 格，槽位 10×4+3 = 43。R2 这一轮不用新块，因为它最后一个块刚好还剩一格。</li>
+<li>注意力阶段，每个 query 只读自己请求的历史：kernel 按 R1 的块表依次读物理块 7、2、9，拿到位置 0–9 的 K、V；按 R2 的块表读 6、1、10，拿到位置 0–11。两个请求的 KV 在显存里交错存放，但块表决定了谁能看到什么，彼此不会混。之后是残差和 MLP，每层输出仍是 [3, 4096]。</li>
+<li>32 层做完，只需要“每个请求本轮最后一个位置”的隐藏状态去算 logits：R1 取位置 9，R2 取位置 11，合起来 [2, 4096]，经 lm_head 得到 [2, 128256]，采样出两个 token。R1 的第一个输出 token 在这里产生，反分词后流式返回，TTFT 到此结束；R2 得到它的下一个 token。</li>
+<li>调度器把 <code>num_computed_tokens</code> 向前推：R1 从 8 变成 10，R2 从 11 变成 12。R1 的 prompt 算完了，从下一轮起它也每轮只算 1 个 token，和 R2 一样。如果此时 R2 生成结束，它的三个块引用计数归零，被放回空闲队列——但块里的数据和前缀 hash 还在，后来的请求仍可能命中它们；只有当这些块真的被分配给别人时，缓存条目才被淘汰。</li>
+<li>最后看另一条路：如果 R1 的前缀早就被挤出 GPU，只剩一份在 CPU 内存或远端存储里，调度器不能直接把它算进本轮批次。它要先预留 GPU 块并发起加载，请求在加载完成前一直挂起，这一轮 GPU 照常为别的请求工作；只有数据写进 GPU 块并被确认就绪，请求才按前面同样的路径计算。所以<strong>命中不等于立刻可用</strong>，搬运时间要和“干脆重算一遍”比较，慢了就不划算。这笔账怎么算见<a href="interactive.html#加载还是重算">加载还是重算</a>与<a href="../05-transfer/transport-and-lifetime.html#5-load-or-recompute">搬还是重算</a>。</li>
+</ol></figure>
+<p>图里为了看得清，块大小取 4 个 token，只画了一台机器、一张卡。vLLM 在 <code>dadf740edf</code> 的配置默认块大小是 64 个 token；没有显式写 <code>--block-size</code> 时，这个 64 还要再过一道注意力后端的筛选，后端接受 64 就用 64（FlashAttention、Triton 这类“16 的倍数即可”的后端都接受），不接受，或后端自己声明了偏好值时，才换成该后端的块大小（例如 DeepSeek 稀疏 SWA 后端把偏好块大小固定为 256）。按 Llama-3-8B 类参数（32 层、8 个 KV head、head_dim 128、每个数 2 字节）估算，一个 token 的 KV 是 2 × 8 × 128 × 2 B × 32 层 = 128 KiB，图中一个 4-token 块就是 512 KiB，按默认块大小 64 则是 8 MiB——这是后面所有容量账的起点。块怎样被命中、释放和淘汰见<a href="../03-kv-cache/block-manager.html">块管理器深入</a>；每轮批次的元数据具体长什么样见<a href="../02-runtime/inference-animations.html">推理过程动态图解</a>。</p>
 <p>“缓存优化”只改变其中一部分成本。它可能减少 Prefill，却增加查询、搬运、内存占用和排队。必须看整条请求是否受益。</p>
 <h2 id="3-按职责理解系统分层">3. 按职责理解系统分层</h2>
 <div class="table-scroll"><table>

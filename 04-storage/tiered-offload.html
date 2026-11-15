@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV 分层卸载：一份 KV 从算出、下沉到被再次提升 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+</details>
+<details open><summary>04 分布式存储</summary>
+<a href="index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="tiered-offload.html" aria-current="page">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">04 分布式存储 · 专注 KV Cache 存储</div>
+<article>
+<section id="learner-content">
+<h1 id="tiered-kv-offload">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</h1>
+
+<p><strong>本页定位</strong>：讲一份 KV Cache 离开 GPU 之后在多级介质之间移动的机制——层次怎么分、粒度在哪几层被重新切分、异步保存与加载各自会以什么方式失败、预取和淘汰靠什么信息做决定。远端搬运的字节账与“搬还是重算”的时间账、S/H/B 三个资源、五个时刻的区分，已经在<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪</a>讲过，本页直接引用不再重讲；存储对象的身份、发布与租约协议见<a href="kv-cache-storage.html">KV Cache 存储详解</a>；SGLang 侧的配置项与选型见<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存</a>。</p>
+
+<p>全文跟着同一份 KV 走：它在 prefill 阶段被算出来，被写到主机内存并级联到更慢的层，在被再次需要时沿反方向提升回 GPU，最后被释放。凡是涉及数字的地方都写明来源与条件；本页没有任何 GPU 或 RDMA 实测，标为“推导”的算式是按来源给定参数做的算术。</p>
+
+<h2 id="tiers-and-paths">1. 层次与必经路径</h2>
+
+<p>分层卸载的第一个设计决定是：允许哪些层之间直接搬运。NVIDIA Dynamo 的 KV Block Manager（KVBM，块管理器）把层次显式编号，这套编号便于讨论，本页借用：<strong>G1</strong> 设备内存（GPU HBM）、<strong>G2</strong> 主机 pinned 内存（page-locked，页锁定内存，不会被操作系统换出，是 CUDA 异步拷贝和网卡直接访问的前提）、<strong>G3</strong> 本地 NVMe SSD、<strong>G4</strong> 远端或云端存储。KVBM 文档（v1.4.1）给传输管理器配了四条各自独立的队列：Device→Host、Host→Disk、Host→Device、<strong>Disk→Device</strong>。最后一条意味着盘上的块可以不经过主机池直接进 GPU，走 NIXL Read，部署条件满足时可用 GPU Direct Storage（GDS）。G4 在 KVBM 眼里是一个不透明的 blob 存储，它不了解对端内部的布局优化。</p>
+
+<p>vLLM 的分层卸载框架（该文档所述框架自 v0.22 起可用）选了相反的约束：<strong>所有 KV 数据都流经主机内存</strong>。卸载时先从加速器拷到 host，再从 host 副本级联到文件系统、对象存储或远端 peer；回载时反过来，某一层先把数据提升进 host，再由 host 进加速器。博客给这个原则列了四条理由：第一，加速器→host 是一次本地 PCIe 传输，<strong>host 拷贝一完成（文中记为时刻 t2）就可以释放加速器内存</strong>，后续所有存储写、网络发送、远端 RDMA 都从 host 副本进行，不再触碰加速器内存；回载时也只有数据在 host 就位之后才分配加速器内存，而不是等待期间先占住，于是形成“按需分配”的模式。第二，多卡时把各 rank 的分片汇聚成一次更大的 I/O（下一节详述）。第三，host 侧使用与配置无关的规范布局。第四，二级层实现简单——每个 vLLM 实例一个进程，用 POSIX I/O、S3 SDK、RDMA verbs 这类纯 CPU 库，永远不接触加速器内存和加速器 API。</p>
+
+<p>SGLang HiCache 的层次划分又是另一套语义：L1 是 GPU 内存，L2 是主机内存，L3 是存储后端。关键在共享范围——<strong>L1 和 L2 都是推理实例私有的</strong>，文档明确写同一台机器上的两个实例也不互读对方的 L2，把 <code>--hicache-ratio</code> 或 <code>--hicache-size</code> 调大只是把本实例的私有 L2 放大；实例 0 产生的 KV 要让实例 1 看见，只能经由 L3。而 L3 是否真的共享取决于后端配置：<code>file</code> 后端默认写 <code>/tmp/hicache</code>（可用环境变量 <code>SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR</code> 覆盖），除非这个路径是共享挂载，否则仍是节点本地；mooncake、hf3fs、nixl、aibrix 这类分布式后端才给出集群范围，且要求所有实例指向同一命名空间与配置。</p>
+
+<p>这三者不是优劣关系，而是三组不同的约束换来不同的好处：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>选择</th><th>换来什么</th><th>代价或前提</th></tr></thead>
+<tbody>
+<tr><td>vLLM：全部数据流经 host</td><td>加速器内存最早释放；多 rank 分片可合并；host 侧布局统一，异构部署可直接共享；二级层不碰加速器 API</td><td>盘上的数据回到 GPU 必须两跳；host 层容量成为整条链路的必经瓶颈</td></tr>
+<tr><td>KVBM：保留 Disk→Device</td><td>盘到显存可以单跳，条件具备时走 GDS</td><td>worker 要同时理解盘上布局与设备布局；文档自述 NIXL Storage 接口仍在定稿，是否真走 GDS 取决于部署</td></tr>
+<tr><td>HiCache：L1/L2 私有，L3 共享</td><td>本地两层无需跨实例协调，元数据完全在本地 HiRadixTree 里</td><td>跨实例复用必须付 L3 的一次往返；主机内存无法跨机池化</td></tr>
+</tbody>
+</table></div>
+
+<p>“加速器内存可以释放”这件事有明确前提：<strong>host 侧已经有完整副本</strong>。在 vLLM 的框架里这个条件在 t2 就满足，所以二级层写入失败不影响 GPU 页的回收；若某个实现允许 GPU→盘直写，那么释放时刻就要推迟到盘上确认完成为止。这是架构选择直接改变生命周期的一个例子。</p>
+
+<p>还要记住 host 主层在 vLLM 这个框架里<strong>不是暂存区而是一个真正的缓存</strong>：它按 LRU/ARC 管理，chunk 留在 host 内存里直接服务后续命中，只有 host 容量耗尽才淘汰最久未用的 chunk，而且被淘汰的 chunk 仍然活在收到过它的那些二级层里。操作单位是 chunk——一段固定长度的 token 对应的 KV，默认一个 chunk 等于一个加速器 block，<code>blocks_per_chunk</code> 可以放大它以获得更大的 I/O。</p>
+
+<h2 id="granularity-across-layers">2. 粒度贯穿五层</h2>
+
+<p>“块太小”这句话在分层卸载里至少有五个互不相同的所指，它们可以各自独立选择，也各自独立出问题。<a href="../05-transfer/transport-and-lifetime.html#3-3-what-granularity-cannot-decide">传输页</a>已经区分过 token 粒度、层粒度、发布粒度和重试粒度，这里换一个维度，沿着数据流列出字节被重新切分的五个位置：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>层</th><th>单位</th><th>谁决定</th><th>它单独决定什么</th></tr></thead>
+<tbody>
+<tr><td>1 引擎页</td><td>vLLM 默认 16 token × 单层（按后端还可能再分 K、V 两个子块）</td><td>引擎配置与注意力后端</td><td>前缀匹配的对齐边界</td></tr>
+<tr><td>2 物理块</td><td>把一个逻辑块的全部层连续存放后为 0.5–2 MB</td><td>引擎的 KV 内存布局</td><td>一次 DMA 能拿到多少带宽</td></tr>
+<tr><td>3 chunk / 存储对象</td><td>LMCache 默认 256 token；vLLM 默认 1 个加速器 block，可用 <code>blocks_per_chunk</code> 放大；HiCache 用 <code>--page-size</code></td><td>缓存层</td><td>元数据开销与部分命中时的损失</td></tr>
+<tr><td>4 网络 / 存储消息</td><td>一次传输提交的字节数</td><td>传输层与后端</td><td>链路上的有效带宽</td></tr>
+<tr><td>5 拷贝描述符</td><td>一次批量拷贝调用里的单个拷贝项</td><td>卸载后端的实现</td><td>CPU 在提交调用里被卡住多久</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="layout-and-block-size">2.1 从引擎页到物理块：一个可复算的例子</h3>
+
+<p>vLLM 对 uniform 模型（各层 KV 形状相同）原本是每层单独分配 KV cache，于是一个逻辑块的 KV 被切成 <code>num_layers</code> 个碎片，按后端还可能再分成 K、V 两个子块。这对计算毫无影响，对卸载却是灾难。vLLM 团队把布局改成“一个逻辑块的所有层连续”，物理块因此放大 <strong>2 × num_layers</strong> 倍，他们报告这使 offloading connector 的吞吐提升了一个数量级。</p>
+
+<p>这组数字可以手算验证。Llama-3.1-8B-Instruct 是 32 层、8 个 KV head、head_dim 128、BF16（每元素 2 B），<code>page_size</code> = 16 token：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>每 token</mtext><mo>=</mo><mn>2</mn><mo>&#215;</mo><mn>32</mn><mo>&#215;</mo><mn>8</mn><mo>&#215;</mo><mn>128</mn><mo>&#215;</mo><mn>2</mn><mtext>&#160;B</mtext><mo>=</mo><mn>131072</mn><mtext>&#160;B</mtext><mo>=</mo><mn>128</mn><mtext>&#160;KiB</mtext></math>
+</div>
+
+<p>旧布局的一个物理块是“16 token × 1 层 × 本 rank 的 8 个 KV head × K 或 V 之一”，即 16 × 8 × 128 × 2 B = 32 KiB；新布局是 16 × 128 KiB = 2 MiB。vLLM 博客给的表格对这一行写的正是 32 KB → 2 MB，比值 64 = 2 × 32 层，与“放大 2 × num_layers”自洽。<strong>这里的互证只对这一行成立</strong>：该表没有逐行标注张量并行度，其中若干行（例如 Llama-3.1-70B 的 8 KB → 1.25 MB）反推出的 KV head 数小于模型本身的值，说明那是切分到单 rank 之后的数。引用这类表格时要先确认口径。</p>
+
+<h3 id="bandwidth-vs-message-size">2.2 带宽是消息大小的函数</h3>
+
+<p>把块做大有什么用？LMCache 技术报告引用了一组测量（Table 1）：在两台 AMD GPU 节点、八张 Broadcom Thor-2 400 Gbit/s 网卡、用 RCCL 传输库的配置下，消息 64 KB 只拿到 4 GB/s，256 KB 拿到 13 GB/s，1 MB 30 GB/s，10 MB 46 GB/s，16 MB 和 100 MB 都是 49 GB/s（原文写作 GBps，按十进制理解）。同页还引用另一项结论：只有兆字节量级（例如 1–2 MB）的传输才能达到 PCIe 5.0 理论带宽的 75–80%。</p>
+
+<p><strong>这条曲线是网络 RCCL 曲线，不是 PCIe H2D 曲线，也不是 RDMA 单边读曲线</strong>，49 GB/s 是该配置的饱和点而非链路理论值。把上一节的 32 KiB 和 2 MiB 放到这条曲线上做<strong>数量级类比</strong>（仅此而已）：前者落在表格最小一档以下，后者落在 1 MB 的 30 GB/s 附近，与“布局改动带来一个数量级”的定性说法量级相符。要得到 PCIe 上的真实数字，只能看在 PCIe 上做的测量——vLLM 团队在 H100 上测到 DMA（<code>cudaMemcpyAsync</code>）与自写 CUDA kernel 单向峰值都约 50 GB/s，2 MB 块双向并发时 DMA 合计 83.4 GB/s、kernel 68.5 GB/s，即双向增益约 1.67 倍而不是 2 倍。</p>
+
+<p>顺带说明一个结论相反的对照：vLLM 团队在 0.5 MB 这个对 DMA 最不利的块大小下测到，单请求 TTFT 上自写 kernel 略好（1K prompt 差不到 1 ms，90K prompt 至多差 15 ms），而并发吞吐上 DMA 更好（0% 命中率领先约 5.5%，80% 命中率约 15%），原因是 kernel 要占用 GPU core，与模型计算互相干扰——0% 命中率时 kernel 方案甚至比完全不开卸载还差 6%。SGLang 这边的结论方向相反：HiCache 报告其 GPU 辅助 I/O kernel 相对 <code>cudaMemcpyAsync</code> 基线有最高 3 倍的 CPU↔GPU 吞吐，并把 <code>kernel</code> 列为推荐值。两者测的块大小、是否与计算并发、硬件都不同，HiCache 的博客与文档也没有给出测试床参数，所以这是“同一问题、两套条件、两个结论”，不能据此判定谁对。</p>
+
+<h3 id="consolidated-io">2.3 consolidated I/O 与规范 host 布局</h3>
+
+<p>张量并行把 KV head 切到多个 rank 上，于是同一个逻辑块在 8 张卡上变成 8 份分片。vLLM 的框架把这些分片<strong>汇聚到同一块共享的 host 内存区域</strong>，二级层因此看到更少、更大的 I/O。这块 host 区域使用规范布局（canonical layout）：每一页存“一个 block 的一层”，来自各 TP rank 的 KV head 被收拢进一段连续内存，定位任何 chunk 只是一次偏移计算。文档据此承诺，不同加速器类型、不同注意力后端（FlashAttention、FlashInfer、Triton）、不同并行配置都映射到同一个表示，TP=2 的节点和 TP=4 的节点对同一份 KV 产出<strong>相同的 host chunk</strong>，可以直接共享而无需重映射。二级层在构造时拿到这块共享区域的 <code>memoryview</code>，<code>submit_store()</code> 时直接从里面读、<code>submit_load()</code> 时直接往里面写，没有中间拷贝。</p>
+
+<p>用上一节的数字推导一下它改变了什么：Llama-3.1-8B 在 TP=8 下，每 rank 的一个块是 2 MiB ÷ 8 = 256 KiB，汇聚之后二级层看到的单位是 2 MiB。按前面那条曲线，这大致是 13 GB/s 与 30 GB/s 的差别（同样只是量级类比）。前提是 KV head 在 TP 间均匀切分且无复制，MLA、KV head 复制、滑窗与混合状态模型都要另算。</p>
+
+<p>同一个问题还有别的解法。KVBM 不统一 host 表示，而是在远端直访时协商布局：两个 worker 各自向 NIXL 注册内存区，然后交换序列化的布局元数据，内容包括 <code>LayoutConfig</code>（层数、page size、inner dim、dtype）、<code>BlockSetID</code>、基址与 stride（含对齐）、设备 ID 与内存类型。文档说没有这一步，TP=4 对 TP=8 的远端取数会导致数据损坏或 token 错位。HiCache 则把布局暴露给外部：一个 KV 感知的路由器要查同一份 L3 数据，就得重建后端使用的对象 key，Mooncake 后端的形式是 <code>{key_prefix}_{page_hash}{suffix}</code>，而 suffix 取决于模型的池布局、并行布局和解析后的 <code>--page-size</code>，所以引擎通过 <code>/server_info</code> 和 <code>GET /get_hicache_l3_cache_layout</code> 直接把布局发出去，而不是让每个路由器自己推。并且外部查找只对 rank 复制 / MLA 的池开放，MHA 或按 rank 分片的辅助池会返回 <code>enabled: false</code>。三条路线解决的是同一类问题的不同侧面：host 侧统一表示、远端直访时协商、把命名规则外部化。</p>
+
+<h3 id="page-first-tradeoff">2.4 page_first 的反向代价</h3>
+
+<p>HiCache 的 host 池布局有三个选项，它们之间的取舍是“一次布局选择同时影响两段链路、方向相反”的典型。<code>layer_first</code> 与 GPU 计算核兼容（GPU 内存默认就是这个）。<code>page_first</code> 和 <code>page_first_direct</code> 把同一页的所有 KV 放进连续内存，于是可以作为单个对象零拷贝整体交给 L3，提高 L2↔L3 的 I/O 效率。但 GPU 的 KV 计算天然逐层进行，所以 <code>page_first</code> 的数据从 L2 传到 GPU 时<strong>必须按“每层一个 token”的粒度传输</strong>——刚才为 L3 赢得的大块，在这一段上被打碎了。<code>page_first_direct</code> 就是为缓解这一点而存在：它把一页内属于同一层的所有 token 聚在一起，使 L2→GPU 的传输能按“页 × 层”聚合。这些是 live 文档的描述，没有版本号，也没有给出量化收益。</p>
+
+<h3 id="descriptor-stall">2.5 第五种粒度：描述符数单独决定提交停顿</h3>
+
+<p>前四种粒度都通过“有效带宽”影响性能。第五种不是：它在带宽完全不变的情况下独立决定吞吐。</p>
+
+<p>一份 vLLM 社区报告（issue #65515，<strong>提案状态，未合并</strong>）给出的现象是：从 CPU 卸载层做一次大的 CPU→GPU 加载，会把 worker 主线程卡在 <code>cuMemcpyBatchAsync</code> 调用里，这期间 worker 不为下一步发射任何 kernel，而所有 TP rank 一起加载所以一起停。报告者的环境是 <code>nvidia/GLM-5.2-NVFP4</code>、TP=8、8 张 B200、<code>OffloadingConnector</code> 配 880 GB 的 CPU 层、vLLM v0.31.0 镜像。<code>gpu_worker.py</code> 的 <code>transfer_async()</code> 把一次加载的全部拷贝描述符放进一次调用，6.6 GB 的一次加载约 161k 个 40 KB 的描述符，超过 GPU 命令队列容量，于是调用要等拷贝引擎做完大部分才返回。同样 6.6 GB、同样字节的三行测量：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>每次调用的描述符数</th><th>CPU 在调用内的时间</th><th>DMA 时间</th></tr></thead>
+<tbody>
+<tr><td>161k（每个 40 KB）</td><td>110 ms</td><td>123 ms</td></tr>
+<tr><td>40k（每个 160 KB）</td><td>52 ms</td><td>约 123 ms</td></tr>
+<tr><td>10k（每个 640 KB）</td><td>3.1 ms</td><td>约 123 ms</td></tr>
+</tbody>
+</table></div>
+
+<p>三行自洽：161,000 × 40 KiB ≈ 6.6 × 10⁹ B，10,000 × 640 KiB ≈ 6.55 × 10⁹ B。等效 DMA 带宽 6.6 GB ÷ 0.123 s ≈ 53.7 GB/s，而且三行基本不变——<strong>瓶颈不在带宽侧，在提交侧</strong>。摊到单个描述符（推导）：10k 行 0.31 µs、161k 行 0.68 µs、40k 行 1.3 µs，三者不成比例，这与报告的解释一致：超出队列容量后，110 ms 的大部分不是提交开销而是被动等待，它已经接近 DMA 的 123 ms。</p>
+
+<p>报告指出，已有的 <code>VLLM_KV_OFFLOAD_MAX_BATCH_DESCRIPTORS</code>（#43018）只是把一次加载拆成更多次调用，<strong>所有调用仍在同一个引擎步内</strong>，停顿不变。报告者提议的改法是每步最多提交 <code>VLLM_KV_OFFLOAD_MAX_LOAD_SUBMIT_DESCRIPTORS</code>（默认 8192）个描述符，其余在后续步从 <code>get_finished()</code> 提交，请求停在 <code>WAITING_FOR_REMOTE_KVS</code> 直到最后一片完成；<code>wait()</code> 与 <code>shutdown()</code> 一次提交剩余全部；store 与加急加载不变，设为 0 恢复旧行为。代价是一次大加载摊到多个步：8192 × 40 KiB ≈ 0.336 GB/步，6.6 GB ÷ 0.336 GB ≈ 20 步，与报告所说“约 20 步”一致。报告给的效果（AgentX 负载、并发 32、30 分钟）是引擎步数 62,253 → 86,776、输出 706 → 859 tok/s、平均 TTFT 23.8 → 17.4 s。报告者称已有实现与单元测试、可以开 PR，<strong>但这不是已合并的上游行为</strong>，默认值 8192 与“约 20 步”也都绑定这一款机型与模型。</p>
+
+<h2 id="save-path">3. 保存路径：写也在关键路径上</h2>
+
+<p>卸载常被说成“异步，不影响用户”。对单个请求的 TTFT 来说大体如此——vLLM 团队就指出 GPU→CPU 的卸载时延不面向用户，因为它异步进行，请求不必等它完成。但保存仍然要占带宽、占 CPU、占 HBM，而且解码期产生的 KV 要边产生边处理。</p>
+
+<p>CachedAttention（论文中的缓存系统名为 AttentionStore）把保存按阶段拆开。朴素做法是一轮对话结束后把全部 KV 一起写出，但那样 KV 保存时间就压在推理的关键路径上，会推迟下一个被调度的作业。它的做法是：<strong>prefill 阶段</strong>每做完一层自注意力就产生大量 KV，写流逐层写回，这部分可以与随后的解码阶段重叠；<strong>decode 阶段</strong> KV 是一个 token 一个 token 地产生，写流边解码边逐层写回。为了避免“解码已经结束、KV 还没写完”把下一个作业卡住，它在 HBM 里保留一块<strong>写缓冲</strong>，把没写完的 KV 临时挪进去。论文报告该方案（LLaMA-13B、单 A100、batch 16、prompt 1K–1.6K、20 个解码步）使整体执行时间减少 13%–15%。</p>
+
+<p>LMCache 对同一个问题给了不同答案：解码期不逐 token 写，而是缓冲到攒够一个 chunk（默认 256 token，可配）再批量存，论文称之为 Delayed Decode KV Cache Storing，理由是减少写次数、降低 I/O 开销。配套的批量搬运是：存的时候先用自定义 CUDA kernel 把分散在分页 GPU 内存里的 KV 聚进一块连续的 streaming buffer，再用 DMA 引擎按 chunk（而不是按 page）整体下沉；加载时反过来，先 DMA 进 GPU buffer，再用 kernel 拆回分页内存。两种做法的取舍不同：写缓冲保证最新 token 尽快离开 HBM 并兜住收尾，攒 chunk 则用一点延迟换更大的写入单位。</p>
+
+<p>同一份数据常常要同时写往多个目的地（例如一边从本地 CPU 内存写本地盘、一边写远端对象存储）。LMCache 的做法是给共享数据加一个<strong>引用计数</strong>而不是复制：每次传输让计数加一，每次读或写完成让计数减一，归零才释放。论文把它类比成操作系统里的 PCB 计数。这是 in-flight 共享的最小正确性装置——它解决“同一份数据多个目的地”的重复拷贝，但不解决“多个请求同时想加载同一段前缀”的调度问题，那是第 5 节的内容。</p>
+
+<p>保存路径上还有一个反直觉的观测，值得单独记住。在 vLLM 的 <code>OffloadingConnector</code> 里，GPU→CPU 的 store 传输通过 <code>stream.wait_event(last_event)</code> 串成一条链，每步 N 次拷贝是顺序的。一位贡献者的假设是：去掉这条串行链让拷贝并发，应该更快。他的实验是在已经打了<strong>加载护航修法</strong>（即把去重时的“延迟整个请求”改成“本轮不命中”，详见 5.2 节）的基础上再叠加这一改动：护航修法单独使用时吞吐为相对 no-offload 的 −33.8%、TTFT 10.87 s，再去掉 store 串行链之后变成 −41.0%、TTFT 12.07 s——<strong>它把护航修法换回来的收益全部吐掉，甚至略差于两个补丁都不打的 −40.7% / 11.46 s</strong>。他给出的解释是，这条串行链提供了有用的背压；去掉之后约 50 个并发 store 同时发出，打满 PCIe，推迟了下一个计算步的开始，顺序链比突发更无害。请按这个解释的范围使用它：这是对该实现、该环境（2× L40S、Qwen3-8B、TP=2、并发 50）的解释，<strong>不能推广成“串行总比并行好”</strong>，它真正说明的是卸载的写入侧需要某种限流，而当时那条链恰好充当了限流。</p>
+
+<h2 id="load-and-overlap">4. 加载与重叠：异步不等于隐藏</h2>
+
+<p>加载侧的标准手法是层间流水：模型由多层串起来，GPU 在算第 N 层时，第 N+1 层需要的 KV 可以并发地从主机内存读进来。CachedAttention 和 HiCache 都用这个办法，HiCache 还为它准备了 <code>page_first_direct</code> 布局（见 2.4）。</p>
+
+<p>但流水不等于隐藏。CachedAttention 给了一个可计算的判据。记 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math> 为一个 token 的 KV 访问时间、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>pref</mtext></msub></math> 为一个 token 的 prefill 时间、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>L</mi><mtext>hist</mtext></msub></math> 为会话中历史 token 数、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>L</mi><mtext>new</mtext></msub></math> 为本轮新输入 token 数，则不完全重叠发生在：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>load</mtext></msub><msub><mi>L</mi><mtext>hist</mtext></msub><mo>&gt;</mo><msub><mi>T</mi><mtext>pref</mtext></msub><msub><mi>L</mi><mtext>new</mtext></msub></math>
+</div>
+
+<p>也就是说要搬的历史太多、能用来掩盖它的新计算太少。论文的补救是加大预加载缓冲，使预读可以提前更多层开始；结合 PCIe 带宽 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi></math>，所需缓冲为：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>S</mi><mtext>buf</mtext></msub><mo>=</mo><mi>B</mi><mo>(</mo><msub><mi>T</mi><mtext>load</mtext></msub><msub><mi>L</mi><mtext>hist</mtext></msub><mo>&#8722;</mo><msub><mi>T</mi><mtext>pref</mtext></msub><msub><mi>L</mi><mtext>new</mtext></msub><mo>)</mo></math>
+</div>
+
+<h3 id="buffer-worked-example">4.1 一个完整算例（推导）</h3>
+
+<p>论文给出的参数：LLaMA-65B，4 张 A100 80 GB，PCIe Gen4 ×16 的有效带宽 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi><mo>=</mo><mn>26</mn></math> GB/s；prefill 2048 token 约 360 ms，产生 5 GB KV，把这 5 GB 从主机内存搬回 GPU 约 192 ms。长度取历史 1000 token、新输入 100 token——这个长度比借自论文的层间预加载消融实验，<strong>但那个消融实验用的是另一个模型</strong>（见本节末）。按这些数：</p>
+
+<ol>
+<li>每 token KV = 5 GB ÷ 2048 = 2.44 MB（论文另一处对 LLaMA-65B 写的是 2.5 MB/token，这里取 2.44 MB 以保持与 5 GB/2048 自洽）。</li>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math> = 2.44 MB ÷ 26 GB/s = 93.8 µs（与 192 ms ÷ 2048 一致）。</li>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>pref</mtext></msub></math> = 360 ms ÷ 2048 = 175.8 µs。</li>
+<li>加载侧 93.8 µs × 1000 = 93.8 ms，计算侧 175.8 µs × 100 = 17.6 ms。判据成立，暴露出来的部分约 76.2 ms。</li>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>S</mi><mtext>buf</mtext></msub></math> = 26 GB/s × 0.0762 s ≈ <strong>1.98 GB</strong>。</li>
+</ol>
+
+<p><strong>这一步是推导，论文没有给</strong>：这 1000 个历史 token 的 KV 总量是 1000 × 2.44 MB = 2.44 GB，也就是说为了做到完美重叠，要在 HBM 里留出相当于整段历史约 81% 的读缓冲。当历史远多于新 token 时，“用 buffer 换重叠”几乎退化成“先把整段历史放进 HBM”。而这块 HBM 是从 KV 容量里扣的：按 2.44 MB/token 计，1.98 GB 相当于约 810 个 token 的 KV 容量，并发越高这笔扣除越敏感。公式本身把每 token 的加载与计算时间当作常数，忽略排队、布局转换与 kernel 启动。</p>
+
+<p>论文确实给了一组层间预加载的实测：没有读缓冲（PL-B0）时 prefill 时间降低 35%，15 层缓冲（PL-B15）达到完美重叠、降低 61%。但<strong>这组实测的模型是 LLaMA-13B（40 层），跑在单张 A100 上、batch = 16</strong>，与上面算例用的 LLaMA-65B（4 张 A100）不是同一个实验；本算例只借用了它 1000/100 的长度比，参数全部换成了 LLaMA-65B 的。因此“15 层缓冲即可完美重叠”这个结论不能直接搬到层数和每 token 字节都更大的 80 层模型上，1.98 GB 这个结果也不应与 35% / 61% 并列成一条结论。</p>
+
+<h3 id="load-vs-prefill-crossover">4.2 远端加载并不总是赢</h3>
+
+<p>当下一层是远端而不是本地 DRAM 时，加载时延可能直接超过 prefill 时延。LMCache 报告在 B200 机器上对比了 prefill 时延与不同网络带宽下的加载时延（Fig 15）：<strong>网络带宽 32 Gbit/s 时，只有输入超过 256K token，加载才比朴素 prefill 快</strong>；64 或 128 Gbit/s 时，所有测到的长度上加载都更快。注意单位是 Gbit/s：32 Gbit/s = 4 GB/s = 3.73 GiB/s。论文据此主张加载决策必须自适应——低带宽下只在上下文长度超过交叉点时才启用加载。这个交叉点随模型规模、每 token KV 字节数、prefill 吞吐和实际可得带宽移动，<strong>256K 不是常数</strong>，它是该机器、该模型组合下的曲线。</p>
+
+<h2 id="inflight-states">5. in-flight 状态与三种异步失败</h2>
+
+<p>一旦保存和加载都变成异步，系统里就出现了“已经发起但还没完成”的条目。三个公开报告的故障恰好分别对应发得太多、发得太保守、发得太早。</p>
+
+<h3 id="too-many">5.1 发得太多：提交停顿</h3>
+
+<p>就是 2.5 节的现象：一次把 161k 个描述符交给驱动，CPU 被卡在调用里 110 ms，期间不发射任何 kernel，而且 TP 各 rank 同步停住。它的特征是<strong>字节数与 DMA 时间都没变</strong>，只有提交方式变了。</p>
+
+<h3 id="too-conservative">5.2 发得太保守：请求护航</h3>
+
+<p>vLLM 的 <code>OffloadingConnector</code> 为了防止同一批块被重复加载，引入了 <code>_blocks_being_loaded</code> 集合（PR #29087）。<code>get_num_new_matched_tokens()</code> 里只要请求引用的任何一个 key 在这个集合里，就 <code>return None</code>——而 <code>None</code> 的语义是<strong>把整个请求推回等待队列</strong>，不是“这次没命中”。报告者的场景是 50 个并发请求共享一段 10,000 token 的前缀：请求 A 发起加载，B 到 AZ 全部命中这个集合、全部被延后；A 的加载完成后下一个调度步只放行一个请求，然后重复。并发加载退化成 O(n) 串行。这条路径只在 <code>enable_prefix_caching=True</code> 时存在，关闭前缀缓存时该集合为 <code>None</code>，整段逻辑被跳过。</p>
+
+<p><strong>这里的倍数一定要连基线一起说</strong>。报告环境是 2 张 L40S（各 24 GB）、Qwen3-8B BF16、TP=2、<code>cpu_bytes_to_use≈57.6 GB</code>、<code>gpu_memory_utilization=0.9</code>、128 输出 token。TTFT 从 v0.17.1 的 0.90 s 变成 v0.19.1 的 11.46 s，这是标题里的约 12 倍；而同一配置下<strong>不开卸载</strong>的 TTFT 是 5.95 s，所以相对“不开卸载”只有 <strong>1.92 倍</strong>。吞吐开销则是 −6.5% 变成 −39.9%。</p>
+
+<p>更有教学价值的是后续两轮实验，它说明“简单修法”未必是修法。三档结果（相对各自的 no-offload 基线）：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>并发</th><th>GPU 状态</th><th>v0.19.1 未修</th><th>简单修法（<code>return 0</code>）</th><th>上下文相关修法</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>无溢出</td><td>−3.8%</td><td>−3.7%</td><td>−3.9%</td></tr>
+<tr><td>20</td><td>2 倍溢出</td><td>−20.5%</td><td>−38.0%（更差）</td><td>−32.0%</td></tr>
+<tr><td>50</td><td>5 倍溢出</td><td>−40.7%</td><td>−33.8%</td><td>−32.4%</td></tr>
+<tr><td>100+</td><td>深度溢出</td><td>−22～25%</td><td>未测</td><td>未测</td></tr>
+</tbody>
+</table></div>
+
+<p>简单修法是把 <code>return None</code> 换成 <code>return 0</code>：本轮放弃 CPU 命中、照常重算，在途加载仍然为后续请求预热 GPU 缓存。它在并发 50 下有效（−40.7% → −33.8%），在并发 20 下<strong>反而更差</strong>，因为那时等待确实是对的。最终采用的是上下文相关版本：用一个每步的标志 <code>_gpu_kv_cache_under_pressure</code>（在 <code>update_state_after_alloc</code> 中当任何请求 <code>num_external_tokens &gt; 0</code> 时置位，每步在 <code>build_connector_meta</code> 重置）区分两种情形——GPU 有压力时说明这次加载确有必要，<code>return None</code> 的延迟是对的；GPU 没有压力时命中块其实还在 GPU 里，延迟只会制造护航，于是 <code>return 0</code>。</p>
+
+<p>并发扫描还澄清了一件事：修完之后相对 v0.17.1 仍有约 27 个百分点的差距，但那<strong>不是回归</strong>。并发 1 时两个版本都约 −4%，并发 100+ 时 v0.17.1 为 −22～26%、v0.19.1 为 −22～25%，护航只在 GPU 容量临界点附近（并发 10–50）出现；剩下的开销是 5 倍 KV 溢出下真实发生的淘汰与重载成本。<strong>这个 issue 最终因不活跃被自动关闭，相关 PR（#44295）当时也未合并，不能写成 vLLM 已修复。</strong></p>
+
+<h3 id="too-early">5.3 发得太早或没人持有：提升抖动</h3>
+
+<p>第三种失败发生在数据已经到位之后。另一份报告（issue #49902，vLLM 0.22、H100、CUDA 13、Qwen3-4B-Instruct-2507、<code>max-model-len 262144</code>、<code>TieringOffloadingSpec</code>、<code>cpu_bytes_to_use=68719476736</code> 即 64 GiB、<code>eviction_policy=arc</code>、<code>block_size=256</code>、<code>fs_python</code> 二级层，负载是轮转执行的 SCBench 20 个场景、并发 50，刻意制造 KV 下盘）观测到：从文件系统层提升到 DRAM 层的数据几乎被无条件提升，DRAM 层几乎没有空闲块，形成“为提升而 pin → 刚载入的条目被淘汰 → 再 pin”的循环；vLLM 最终读了 1 TB 以上，而实际只需要其约十分之一。报告者自己标明这个因果是“根据数据加上粗读代码的推断”。</p>
+
+<p>讨论中维护者的定位是：已经落地的提升被投机性提升抢占。提出的改法把它表述成一个状态缺失——<strong>落地的提升直接进入 <code>ref_cnt = 0</code> 并被标记为可淘汰，而此时还没有任何人读过它</strong>；但 <code>ref_cnt ≥ 1</code> 本来就表示“可读且被持有”，所以提升可以“落地即持有”：<code>complete_write()</code> 之后立刻对同一批 key 调 <code>prepare_read()</code>（<code>ref_cnt</code> 0→1、<code>mark_non_evictable</code>），它对 <code>lookup()</code> 仍报 HIT 但不再是淘汰候选；真正的读者在 <code>prepare_load()</code> 里取得自己的引用后，用 <code>complete_read()</code> 放掉这个 pin；从未被读的情况由 <code>on_request_finished()</code> 兜底。同一段讨论里还提出必须给被 pin 的块总量设上限，否则足够多的未读提升会让 <code>prepare_store()</code> 分配失败——把一个淘汰问题换成一个分配失败问题。讨论另有一条设计走向：把“这次提升该不该发起”抽象成一个 <code>should_promote(...)</code> 式的决策点，放在分层管理器之外，并讨论它是否该与“级联该不该在压力下发起”合并成同一个策略。<strong>这些都是讨论中的方案，相关 PR 当时未定，该 issue 后被标记为 stale。</strong></p>
+
+<h3 id="state-summary">5.4 归纳：in-flight 至少需要四个状态</h3>
+
+<p>把三个故障放在一起，可以归纳出一条：<strong>in-flight 条目只有“有/无”两种取值一定会出事，至少需要四个状态，而且每个状态都要有明确的持有者。</strong>下面这张表是<strong>本页对上述来源的归纳</strong>，不是任何一份来源的原文：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>状态</th><th>含义</th><th>谁持有</th><th>缺了它会怎样</th></tr></thead>
+<tbody>
+<tr><td>无</td><td>这一层没有这段 KV</td><td>—</td><td>—</td></tr>
+<tr><td>在途</td><td>已提交、字节还没齐</td><td>发起者与传输层持有源和目的缓冲</td><td>重复发起同一次加载，或为了去重而延迟整个请求（5.2）</td></tr>
+<tr><td>已就位未被读</td><td>字节齐了，还没有任何读者取过引用</td><td>需要一个临时持有者（例如落地即 pin）</td><td>被后续投机提升挤掉，形成抖动（5.3）</td></tr>
+<tr><td>在用</td><td>至少一个读者正在使用</td><td>引用计数或读租约</td><td>读到一半被回收</td></tr>
+</tbody>
+</table></div>
+
+<p>把这四个状态和两个成熟系统对照，会发现它们各自已经用不同手段表达了同样的区分。Mooncake Store 的 Put 是两阶段协议，目的正是“半成品永远不对读者可见”：<code>PutStart</code> 取 key 的写锁并查重（已完成对象或新鲜的在途写都返回 <code>OBJECT_ALREADY_EXISTS</code>，过期的在途写则把其 PROCESSING 副本移进延迟释放队列），向命名空间策略（开启多租户时即租户配额）申请本次写入所需内存并在各 segment 上分配 buffer，然后以 <strong>PROCESSING</strong> 状态插入元数据并把副本描述符返回给客户端；客户端经 Transfer Engine 直接把字节写进这些 buffer；<code>PutEnd</code> 校验调用者就是原写者，把副本置为 COMPLETE、授予租约、应用 soft-pin；失败则走 <code>PutRevoke</code>。副本状态机是 INITIALIZED → PROCESSING → COMPLETE | FAILED | REMOVED，<strong>只有 COMPLETE 且句柄有效的副本才会返回给读者</strong>。此外每次发布带一个 <code>generation</code>，那些“放开 key 之后再回来”的代码（例如先扫描后淘汰、或持久化 OpLog 回调）用 <code>ObjectRef</code> 指名对象，只在同一次发布仍在时才动它——这正是防止把新发布当成旧发布误删的装置。</p>
+
+<p>KVBM 在进程内块池里做同样的区分：块状态机是 Reset → Partial → <strong>Complete</strong> → <strong>Registered</strong>，其中 <code>Complete</code> 的描述是“数据已填满但尚未对他人可见，仍由创建者线程持有”，<code>Registered</code> 才“可被查找、共享所有权”并进入去重缓存；注册句柄被 drop 时自动回到 Reset 并发出 Remove 事件，同时从 NIXL 反注册、从远端块注册表移除。可以看到，“写满了”与“可以被别人发现了”在两个系统里都是两个事件，而不是一个。</p>
+
+<h2 id="prefetch-and-eviction">6. 预取与淘汰：决定质量的是“看得见多远的未来”</h2>
+
+<p>容量压力来得很快。CachedAttention 给的量级是：LLaMA-65B 在 4 张 A100 上 prefill 2K token 约 360 ms、产生 5 GB KV，相当于约 13.9 GB/s 的 KV 生成速度；模型占 130 GB HBM 后剩下的 190 GB 空闲 HBM 会在 14 秒内被填满，512 GB 的主机内存不到 1 分钟填满。盘的容量是几十 TB 但带宽低于 5 GB/s。于是真正的问题不是“存不存得下”，而是<strong>下一个要用的那份在不在 DRAM 里</strong>。</p>
+
+<h3 id="scheduler-aware">6.1 用调度器队列里的未来信息</h3>
+
+<p>CachedAttention 的办法是读调度器的作业队列。设可用于预取的主机内存容量为 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mtext>mem</mtext></msub></math>、一个会话的平均 KV 大小为 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>S</mi><mtext>kv</mtext></msub></math>、盘上可用容量为 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mtext>disk</mtext></msub></math>，则预取窗口与淘汰前瞻窗口分别是：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>L</mi><mtext>pw</mtext></msub><mo>=</mo><mfrac><msub><mi>C</mi><mtext>mem</mtext></msub><msub><mi>S</mi><mtext>kv</mtext></msub></mfrac><mo>,</mo><mtext>&#160;&#160;&#160;</mtext><msub><mi>L</mi><mtext>ew</mtext></msub><mo>=</mo><mfrac><mrow><msub><mi>C</mi><mtext>mem</mtext></msub><mo>+</mo><msub><mi>C</mi><mtext>disk</mtext></msub></mrow><msub><mi>S</mi><mtext>kv</mtext></msub></mfrac></math>
+</div>
+
+<p>预取窗口内等待作业的 KV 若命中在盘上，就提前搬到主机内存；淘汰时若候选落在前瞻窗口内则豁免，必须从主机内存往盘里挪时优先选窗口尾部的作业。淘汰与预取的最小粒度是<strong>一整个会话</strong>，理由是同一会话的 KV 要么全用要么全不用。</p>
+
+<p>代入论文给的参数（推导）：<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mtext>mem</mtext></msub></math> = 128 GB DRAM、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mtext>disk</mtext></msub></math> = 10 TB SSD，LLaMA-70B 每 token KV 为 0.31 MB，最大上下文取 4K token：单会话最大 KV = 4096 × 0.31 MB ≈ 1.27 GB；预取窗口 ≈ 128 ÷ 1.27 ≈ 100 个会话；淘汰前瞻窗口 ≈ (128 + 10000) ÷ 1.27 ≈ 8000 个会话。两者相差约 79 倍——盘上躺着约 8000 个会话的量，而“接下来要用的那 100 个是谁”只能从队列里读出来。注意 1.27 GB 是<strong>单会话 KV 的上界</strong>（假设每个会话都用满 4K 上下文），所以 100 和 8000 是窗口能覆盖的会话数的<strong>保守下界</strong>；实际会话更短时，同样的容量能看到更多会话。</p>
+
+<h3 id="hit-distribution">6.2 命中率要看落在哪一层</h3>
+
+<p>论文的对照数据说明“总命中率”这一个数字会掩盖最重要的信息。在 128 GB DRAM + 10 TB SSD 配置下，调度器感知策略总命中率 86%，而 LRU 58%、FIFO 48%；更关键的是<strong>命中落在哪里</strong>：调度器感知策略有超过 99.6% 的命中落在 DRAM，而 LRU 与 FIFO 的 DRAM 命中率分别只有约 0.6% 和 0.5%，其余都是盘命中。论文给的因果很直接：LRU 和 FIFO 只看历史访问信息，没有预取能力，只能等请求来了才发现数据在盘上。命中率的提升折算到 GPU 时间最高带来 2.7 倍加速。在 128 GB + 2 TB 的配置下，原文的表述是 CA 的总命中率比 LRU 高 27%、比 FIFO 高 31%（原文未说明是百分点还是相对提升，引用时照抄措辞）。</p>
+
+<p>这些数字绑定的负载条件是：4 张 A100 80 GB + 128 GB DRAM + 10 TB SSD + PCIe Gen4；ShareGPT 派生的 9K 个会话，按 Poisson（λ = 1.0）生成到达时间，平均 5.75 轮，用前 10K 轮预热后在其后约 42K 轮上评估。换成前缀共享型负载（多个请求共享同一篇文档前缀而不是多轮会话），会话级粒度与窗口估计都要重做。这套办法还要求能拿到调度器排队信息，PD 分离或多实例部署下这个前提更弱。</p>
+
+<h3 id="two-sources-of-future">6.3 两种未来信息：本地队列与全局事件</h3>
+
+<p>另一条路线不读本地队列，而是把块的生命周期广播出去。KVBM 的事件面（支持 NATS 与 ZMQ）对每个块发 <code>StoreEvent</code> 与 <code>RemoveEvent</code>，每条 KVEvent 约 100 字节，字段包括 <code>sequence_hash</code>、<code>prefix_hash</code>、<code>block_size</code>、<code>storage_location</code>、<code>event_type</code> 和预留的 <code>extra_metadata</code>；为了扩展性，事件是<strong>批量周期发布</strong>的（文档举的例子是约每 10 秒，或按系统负载动态调整）。存储厂商订阅这个流，自建前缀树或 LRU 索引，据此做热块上提、冷块下沉和主动压实。vLLM 侧也发 KV 事件，llm-d 和 Dynamo 消费它做缓存感知路由，把请求送到最可能命中的实例，llm-d 还用它来编排 peer 之间的 P2P KV 传输。</p>
+
+<p>两种信息源的性质不同，这一点各来源没有并列讨论，是<strong>本页的对照归纳</strong>：本地队列强但局部——它知道确切的下一批作业，却只覆盖本实例；全局事件广但滞后——批量周期发布意味着外部索引天然落后于真实状态，适合做倾向性的路由与分层决策，不适合当作强一致目录使用。</p>
+
+<h3 id="prefetch-budget">6.4 HiCache 的预取预算</h3>
+
+<p>HiCache 把“要不要从 L3 预取、什么时候放弃”变成了几个可计算的参数。本地匹配先在 HiRadixTree 上走一遍，拿到一段连续前缀（前半在 L1、后半在 L2），这一步纯元数据、不拷数据；剩下的部分去查 L3——HiCache 不为 L3 维护常驻元数据，而是实时问后端。<strong>只有 L3 命中长度超过阈值（默认 256 token，可配）才触发预取。</strong>三种终止策略：<code>best_effort</code>（GPU 一能执行 prefill 就立刻终止，不等待）、<code>wait_complete</code>（必须等全部完成）、<code>timeout</code>（到点或完成即止，文档推荐生产使用）。超时预算是：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>timeout</mi><mo>=</mo><mi>min</mi><mo>(</mo><mn>30</mn><mtext>&#160;s</mtext><mo>,</mo><mtext>&#160;</mtext><mn>2</mn><mtext>&#160;s</mtext><mo>+</mo><mn>0.1</mn><mtext>&#160;s</mtext><mo>&#215;</mo><mfrac><mi>n</mi><mn>1024</mn></mfrac><mo>)</mo></math>
+</div>
+
+<p>其中 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math> 是待取 token 数，三个默认值分别是 <code>prefetch_timeout_max</code> = 30 s、<code>prefetch_timeout_base</code> = 2 s（与 token 数无关的调度与同步开销）、<code>prefetch_timeout_per_ki_token</code> = 0.1 s/1024 token。代入 10,000 token：2 + 0.1 × 10000/1024 = 2 + 0.98 = <strong>2.98 s</strong>。<strong>推导</strong>：固定项占了这个预算的 67%，说明默认值是按“调度与同步开销主导”的场景设的；如果实际 L3 带宽让 10,000 token 的取回只需百毫秒量级，那么 <code>timeout</code> 策略实际上几乎不会触发，行为接近 <code>wait_complete</code>。默认值随版本变化，这里引用的是 live 文档。</p>
+
+<p>多 rank 下还要两次 <code>all_reduce(op=min)</code>：预取前一次，保证各 rank 对 L3 命中数的判断一致（否则阈值判定会分叉）；预取结束或终止后再一次，对成功取回的前缀长度取共识。另外 MLA 模型下所有 rank 持有完整且相同的 KV，HiCache 只让一个 rank 发起写回以避免跨 rank 重复存储；MHA 多 TP 下每个 rank 只持 1/tp_size。这一条直接影响“一个 chunk 会变成几个存储对象”的算账。</p>
+
+<h3 id="position-encoding">6.5 “能搬运”不等于“能复用”</h3>
+
+<p>多轮对话里历史 token 会超出上下文窗口，服务通常做 token 截断。截断对不缓存的系统没影响（反正要重算），但<strong>会让已保存的 KV 失效</strong>，因为每个 token 的位置变了，而位置编码已经嵌在 KV 里。按 ShareGPT 的统计，47% 和 30% 的会话上下文分别超过 2K 和 4K，所以用 4K 窗口的 LLaMA-2 系列时有 30% 的会话会溢出，用 2K 窗口的 OPT 系列时是 47%。</p>
+
+<p>CachedAttention 的解法是把缓存时点挪到施加位置编码之前，加载时再施加新的位置编码。<strong>前提是模型使用相对位置编码（RPE）</strong>——RPE 把位置信息嵌在 Q 和 K 上，而绝对位置编码（APE）加在输入上，无法这样解耦。效果上，若退回到“溢出即失效、重新计算”的基线（论文记为 OF），命中率相对 CA 分别下降 17.6%、41.5%、18.1%、18.4%（LLaMA-13B / 65B / 70B / Falcon-40B，128 GB + 10 TB；原文未说明这是百分点还是相对比例）。质量方面的对照更能说明这个前提的必要性：CA 与“截断后重算”（TT）的困惑度几乎相同（差值小于 0.02，例如 WikiText-2 上 LLaMA-7B 为 5.47 对 5.48），而<strong>朴素地直接截断带位置编码的 KV</strong>（NKVT）困惑度高达 10³ 量级（同一行 2198.7）；准确率上 CA 与 TT 相当（LLaMA-7B 的 MMLU 43.7% 对 43.4%、LongEval 66.0% 对 65.9%、PIQA 77.1% 对 77.2%），NKVT 则崩到 21.8% / 12.0% / 48.9%。论文没有量化重新施加旋转位置编码的 kernel 开销。</p>
+
+<p>生产侧有一个与之呼应的观测：LMCache 报告某企业用户的真实 trace 中，把输入截断成“只保留最近的 token”会使前缀命中率从约 85% 掉到约 45%。这说明应用层的上下文策略直接决定缓存价值，缓存设计和截断策略必须一起定。该数据来自匿名客户的 trace，不可复现。</p>
+
+<h2 id="observability">7. 观测与故障：写路径全绿、命中为零</h2>
+
+<p>分层缓存最隐蔽的生产故障不是写失败，而是<strong>写成功了但没人读</strong>。SGLang 的一份报告（issue #12092）给出了完整形态：HiCache 配 Mooncake 后端，L1→L2 正常、L2→L3 写入正常、<code>batch_is_exist()</code> 确认页确实已存，但预取从不把页取回来——引擎侧 <code>backuped_tokens_total</code> 持续增长而 <code>prefetched_tokens_total</code> 恒为 0。结果是纯粹的写开销，整体比不开 HiCache 还慢。Mooncake Master 侧的计数器印证了这个形状：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>操作</th><th>请求数</th><th>item 数</th></tr></thead>
+<tbody>
+<tr><td>PutEnd</td><td>280,016</td><td>70,113,981</td></tr>
+<tr><td>ExistKey</td><td>294,630</td><td>74,396,586</td></tr>
+<tr><td>Get</td><td>6,016</td><td>1,539,360</td></tr>
+</tbody>
+</table></div>
+
+<p>读回量只有写入量的 2.2%，而存在性查询的 item 数与写入同量级。环境是 SGLang 0.5.2rc2、Mooncake Transfer Engine 0.3.6.post1、8 卡机上用 4 张 H100、DeepSeek-R1-Distill-Llama-8B、TP=4、<code>--hicache-size 82</code>、<code>page_first_direct</code>、<code>--hicache-io-backend direct</code>、<code>prefetch-policy timeout</code>、RDMA（mlx5_0,2,3,4）、<code>global_segment_size</code> 100 GiB、master <code>eviction_high_watermark_ratio=0.85</code>，输入 16000 / 输出 10000 token，QPS 8/16/32/64。</p>
+
+<p>维护者给了三个候选原因：（1）要读的数据其实已经在 L1 或 L2 命中，系统优先用本地数据而不去读 Mooncake；（2）<code>--hicache-storage-prefetch-policy</code> 被设成 <code>best_effort</code>，或虽为 <code>timeout</code> 但超时值过短，取数请求在完成前被终止；（3）请求长度没有达到触发 L3 取数的阈值（默认 256 token）。给出的判别方法很简洁：先发请求 A，再 <code>curl</code> 服务端的 <code>/flush_cache</code> 清掉 L1 和 L2，然后重发同一个请求 A——如果这次能从 L3 读回来，说明读路径本身是通的，问题在前两个方向。<strong>这个 issue 因不活跃被关闭，根因未定，另有人在数月后跟帖称遇到同样现象</strong>，所以它只能作为“候选原因 + 判别方法”的样例，不能写成某个组合不能读回的产品缺陷。</p>
+
+<p>这类故障之所以难发现，是因为单看任何一个计数器都正常。一份分层卸载的指标清单至少要包含下面这些，并且要成组地看：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>它单独回答什么</th><th>要和谁一起看</th></tr></thead>
+<tbody>
+<tr><td>各层命中率与命中的绝对分布</td><td>命中落在 L1/L2/L3 还是盘上</td><td>与总命中率对比：总命中率相同、分布不同，收益可以差一个量级（6.2）</td></tr>
+<tr><td>写入 item 数 ÷ 读回 item 数</td><td>缓存是不是只写不读</td><td>与存在性查询数一起看（本节）</td></tr>
+<tr><td>主层填充率</td><td>host 层是否长期满载</td><td>与提升次数一起看，判断是否在抖动</td></tr>
+<tr><td>加速器↔host 传输的字节与耗时</td><td>有效带宽</td><td>与描述符数一起看，区分带宽瓶颈与提交瓶颈（2.5）</td></tr>
+<tr><td>单步提交耗时</td><td>worker 是否被卡在提交调用里</td><td>与引擎步数 / 输出 tok/s 一起看</td></tr>
+<tr><td>在途加载数与在途时长</td><td>异步队列深度</td><td>与被延迟的请求数一起看，识别护航（5.2）</td></tr>
+<tr><td>提升后未被读即被淘汰的计数</td><td>“已就位未被读”这个状态有没有持有者</td><td>与盘读字节总量一起看（5.3）</td></tr>
+<tr><td>各层 lookup 与传输延迟</td><td>定位慢在控制面还是数据面</td><td>与预取超时触发次数一起看（6.4）</td></tr>
+</tbody>
+</table></div>
+
+<p>其中前四项与最后一项在 vLLM 的分层框架里已有对应：它通过标准 <code>/metrics</code> 端点暴露主层填充率、加速器↔host 传输吞吐与耗时、各层 lookup 与传输延迟、各层命中率，二级层还可以自定义计数器、直方图与量规并被自动注册。</p>
+
+<h2 id="gains-and-versions">8. 收益怎么说，以及为什么数字会过期</h2>
+
+<p>卸载的收益在不同指标上放大倍数完全不同，这一点必须连基线一起说。vLLM 团队在 Llama-3.1-8B-Instruct + H100 上的两个微基准给了一个干净的对照：单请求 TTFT 随 prompt 大小不同降低 2 到 22 倍；而 10,000 个独立的 512-token 请求的并发吞吐，随 CPU 命中率升高最多提升 9 倍——<strong>在同样的 512 token 这个长度上 TTFT 只降了约 2 倍，吞吐却是 9 倍</strong>。原文据此明说：KV 卸载的主要收益是吞吐最大化，而不是单请求时延。这组测试刻意关闭了 GPU 前缀缓存以便观察 CPU 命中的效果，这个前提不能省略。</p>
+
+<p>再看一个数字过期的实例。LMCache 技术报告的 Table 5 对比加载带宽：LMCache 400 Gbit/s、vLLM 原生 CPU 卸载 88 Gbit/s，归因是前者按 chunk 传、后者按 page 传，每次传输都要准备元数据并发完成信号，这些固定开销对小块摊不开。这个解释本身与第 2 节完全一致。但要注意它比较的基线版本：报告里的 vLLM 基线是 v0.10.2 / v0.11.0，而 vLLM 团队的博客说 0.12.0 的布局改动把 offloading connector 的吞吐<strong>提升了一个数量级</strong>（在 Llama-3.1-8B + H100 上他们看到 TTFT 降到约 1/4、吞吐约 5 倍）。也就是说 88 Gbit/s 这个数描述的是改动之前的 vLLM，用它来描述当前的 vLLM 会得到错误结论。顺带可做一个跨来源互证：400 Gbit/s = 50 GB/s，与前面提到的 DMA 单向约 50 GB/s 吻合。</p>
+
+<p>所以引用分层卸载的任何倍数时，至少要同时写出：对比的基线是什么（不开卸载、原生卸载、商业 API，还是纯重算）、负载形态、模型与硬件、版本。本页刻意不并列一张倍数表，因为那些数字的基线互不相同。</p>
+
+<h2 id="exercises">练习</h2>
+
+<p><strong>题 1（跨粒度换算与提交停顿）</strong>　某部署用 Llama-3.1-8B-Instruct，32 层、8 KV head、head_dim 128、BF16，<code>page_size</code> = 16 token，单卡（不做张量并行），使用一个逻辑块全层连续的新布局。现在要一次把 4 GiB 的 KV 从主机内存加载回 GPU。<br />
+(a) 若每个拷贝描述符正好对应一个物理块，这次加载有多少个描述符？若换回旧布局（每层、每个 K 或 V 一个块）又是多少？<br />
+(b) 用 2.5 节（vLLM issue #65515）中 10k 描述符那一行推出的单描述符提交成本 0.31 µs 作为“未超队列”的基准，分别估算两种布局下的提交成本；再用同一节推出的等效 DMA 带宽 53.7 GB/s 估算这 4 GiB 的 DMA 时间。<br />
+(c) 两种布局分别会不会出现提交停顿？如果会，按该提案的默认上限 8192 个描述符/步，这次加载要摊到几步？</p>
+
+<p><strong>题 2（不完全重叠所需的 buffer 及其对 HBM 的占用）</strong>　沿用第 4 节 LLaMA-65B 的参数：每 token KV 2.44 MB、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math> = 93.8 µs、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>pref</mtext></msub></math> = 175.8 µs、<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi></math> = 26 GB/s。现在历史 token 变成 2000、新输入 200。<br />
+(a) 判据是否成立？暴露出来的时间是多少？<br />
+(b) 完美重叠需要多大的读 buffer？它相当于这段历史 KV 的百分之几？<br />
+(c) 这块 buffer 占的是 HBM。按每 token 2.44 MB 换算，它相当于牺牲多少 token 的 KV 容量？再说明在什么情况下这笔交换不划算。</p>
+
+<p><strong>题 3（从计数器判断“只写不读”）</strong>　你接手一个 HiCache + Mooncake 的部署，观察到：引擎侧 <code>backuped_tokens_total</code> 持续增长、<code>prefetched_tokens_total</code> 恒为 0；Master 侧 PutEnd 70.1M item、ExistKey 74.4M item、Get 1.5M item；输入长度 16000 token、输出 10000 token；预取策略为 <code>timeout</code>，三个超时参数为默认值。<br />
+(a) 维护者给的三个候选原因中，哪一个可以被这组数据直接削弱？依据是什么？<br />
+(b) 另外两个为什么不能靠这组数据区分？<br />
+(c) 设计接下来的两个实验，说明每个实验的预期结果如何区分剩下的可能，并指出哪种结果意味着三个候选原因都不成立。</p>
+
+<p><strong>题 4（设计 in-flight 去重的状态与返回值）</strong>　你要为一个分层卸载连接器设计“同一批块正在被加载时，第二个请求怎么办”的机制。<br />
+(a) 列出调度器查询接口至少需要哪几种返回值，各自的语义是什么。<br />
+(b) 用 5.2 节（vLLM issue #44294）的并发扫描数据，分别说明在并发 20（GPU KV 约 2 倍溢出）和并发 50（约 5 倍溢出）两档上，<strong>无条件</strong>返回 <code>None</code>（延迟整个请求）与<strong>无条件</strong>返回 <code>0</code>（本轮不命中）各自的得失；再说明按步标志 <code>_gpu_kv_cache_under_pressure</code> 在什么条件下置位、置位与不置位时分别返回什么。<br />
+(c) 除了“在途”，你还需要哪一个状态，它的持有者是谁，不设置它会出现什么现象？再说明给这个持有机制加上限的必要性。</p>
+</section>
+
+<section id="answers">
+<h2 id="answers-heading">参考解答</h2>
+
+<details><summary>题 1</summary>
+<p><strong>(a)</strong>　每 token KV = 2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB。新布局的物理块 = 16 token × 128 KiB = 2 MiB。4 GiB ÷ 2 MiB = <strong>2048 个描述符</strong>。旧布局的物理块 = 16 × 8 × 128 × 2 B = 32 KiB，4 GiB ÷ 32 KiB = <strong>131,072 个描述符</strong>。两者相差 64 倍，正是 2 × num_layers。</p>
+<p><strong>(b)</strong>　按 0.31 µs/描述符：新布局 2048 × 0.31 µs ≈ <strong>0.64 ms</strong>；旧布局 131,072 × 0.31 µs ≈ <strong>40.6 ms</strong>（这是“如果不排队”的线性外推）。DMA 时间：4 GiB = 4.295 × 10⁹ B，÷ 53.7 GB/s ≈ <strong>80 ms</strong>。</p>
+<p><strong>(c)</strong>　新布局 2048 个描述符远低于 8192，提交成本约 0.64 ms 相对 80 ms 的 DMA 可以忽略，不会出现提交停顿。旧布局的 131,072 与 2.5 节实测的 161k 同量级，已经超过命令队列容量，所以 40.6 ms 这个线性外推不成立——按该报告的解释，调用会一直等到拷贝引擎做完大部分才返回，真实停顿会接近 DMA 时间的量级（该 issue 里是 110 ms 对 123 ms），worker 在这段时间内不发射任何 kernel（本题设定是单卡；若为多卡 TP 部署，各 rank 还会同步停住）。按提案的 8192/步上限，131,072 ÷ 8192 = <strong>16 步</strong>。<br />
+<em>教学假设与来源的区分</em>：0.31 µs/描述符是本解答从该 issue 的 10k 行（3.1 ms ÷ 10,000）推出来的，报告本身没有把它作为一个独立参数给出；53.7 GB/s 同样是从 6.6 GB ÷ 0.123 s 推出的等效值；“16 步”用的是 4 GiB 这个本题设定的字节数，与报告里的 6.6 GB / 约 20 步不是同一次加载。真实机器上的队列深度、驱动版本都会改变结论。</p>
+</details>
+
+<details><summary>题 2</summary>
+<p><strong>(a)</strong>　加载侧 93.8 µs × 2000 = <strong>187.6 ms</strong>；计算侧 175.8 µs × 200 = <strong>35.2 ms</strong>。187.6 &gt; 35.2，判据 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub><msub><mi>L</mi><mtext>hist</mtext></msub><mo>&gt;</mo><msub><mi>T</mi><mtext>pref</mtext></msub><msub><mi>L</mi><mtext>new</mtext></msub></math> 成立，暴露 <strong>152.4 ms</strong>。</p>
+<p><strong>(b)</strong>　<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>S</mi><mtext>buf</mtext></msub></math> = 26 GB/s × 0.1524 s ≈ <strong>3.96 GB</strong>。这段历史的 KV 总量 = 2000 × 2.44 MB = 4.88 GB，所以 buffer 约为历史 KV 的 <strong>81%</strong>（与正文 1000/100 那组的比例相同，因为两组都把 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>L</mi><mtext>hist</mtext></msub><mo>/</mo><msub><mi>L</mi><mtext>new</mtext></msub></math> 固定为 10）。</p>
+<p><strong>(c)</strong>　3.96 GB ÷ 2.44 MB/token ≈ <strong>1623 token</strong> 的 KV 容量。不划算的情形：当 HBM 已是容量瓶颈时，这 1623 token 的容量会直接转化为更多的抢占与重载，而换来的只是这一个请求的 prefill 时间减少；并发很高时，多个请求各自要一份读 buffer，占用会线性叠加。论文在 1000/100 设置下测到的收益（无读缓冲降 35%、15 层缓冲降 61%，即加 buffer 只多买到 26 个百分点）可以作为量级参考，但<strong>那组实测是 LLaMA-13B、单张 A100、batch = 16</strong>，与本题的 LLaMA-65B 不是同一个实验，层数与每 token 字节都不同，不能直接套用。<br />
+<em>教学假设</em>：公式把每 token 的加载与计算时间当常数，忽略排队、布局转换与 kernel 启动；2.44 MB/token 是本解答用 5 GB ÷ 2048 推出的，论文另一处对同一模型写的是 2.5 MB/token；“牺牲多少 token 容量”这一步与 81% 这一比例都是推导，论文没有量化 buffer 占用 HBM 的代价。</p>
+</details>
+
+<details><summary>题 3</summary>
+<p><strong>(a)</strong>　可以直接削弱的是<strong>第三个（请求长度没过 256 token 阈值）</strong>。输入长度 16000 token 远超默认阈值；而且 ExistKey 的 item 数（74.4M）与 PutEnd 的 item 数（70.1M）同量级，说明引擎确实在大规模地向 L3 发起存在性查询——如果从未过阈值，不会有这个量级的查询。</p>
+<p><strong>(b)</strong>　剩下两个（数据其实在 L1/L2 命中、预取被提前终止）都与“查得到但没取”这个形状相容，Master 侧的计数器区分不了它们：前者意味着引擎本来就不需要从 L3 读，后者意味着想读但没读完就放弃。<code>prefetched_tokens_total</code> 恒为 0 更偏向后者，因为“本地已命中”通常不会让它严格为零；但这只是倾向性判断，不是证据。此外还要留一个可能：三个候选原因都不成立，读路径本身有问题。</p>
+<p><strong>(c)</strong>　实验一是维护者给的隔离实验：发请求 A → <code>curl .../flush_cache</code> 清掉 L1 和 L2 → 重发 A。若这次 <code>prefetched_tokens_total</code> 增长且 Get item 数上升，说明读路径通，问题在“本来就不需要读”或“被提前终止”；若仍为 0，说明读路径本身走不通，三个候选原因都不足以解释。实验二是把超时放宽：把策略改成 <code>wait_complete</code>（或把 <code>prefetch_timeout_base</code> 显著调大），其他不变重跑。若预取计数开始增长，指向“被提前终止”，同时可以测出一次预取实际需要多久、与默认预算 2 + 0.1 × n/1024 对比（16000 token 的默认预算是 2 + 1.56 = 3.56 s）；若仍为 0，则排除超时这一支。<br />
+<em>区分来源与推理</em>：三个候选原因和 <code>/flush_cache</code> 实验是维护者给的；“ExistKey 量级说明查询确实在发生”“<code>prefetched_tokens_total</code> 严格为零更偏向被终止”“可能三个原因都不成立”都是本解答基于计数器形状的推理。该 issue 根因未定。</p>
+</details>
+
+<details><summary>题 4</summary>
+<p><strong>(a)</strong>　至少三种：<br />
+① <strong>命中 N 个 token</strong>——这些 token 可以从下层加载，调度器据此分配块并等待；<br />
+② <strong>本轮不命中（返回 0）</strong>——在途的加载我不等，本轮照常重算，但也不重复发起第二次加载；<br />
+③ <strong>延后整个请求（返回 <code>None</code>）</strong>——判断这次加载确有必要，请求回到等待队列、下一个调度周期再查。<br />
+vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <strong>RETRY</strong> 是同一种三分：RETRY 表示该层正在把 chunk 异步提升进 host，调度器下个周期重查。关键是②和③不能合并成一个返回值。</p>
+<p><strong>(b)</strong>　先看两种“无条件”做法在两档上的得失（数字均为相对各自 no-offload 基线的吞吐变化）：</p>
+<ul>
+<li><strong>无条件返回 <code>None</code></strong>（即未修版的行为）：并发 20 时 −20.5%，并发 50 时 −40.7%。它在并发 20 下反而是三者中最好的，因为那时命中块确实不在 GPU 里、等待是对的；但到并发 50 就暴露出护航——50 个共享同一前缀的请求排在一次加载后面，并发加载退化成 O(n) 串行。</li>
+<li><strong>无条件返回 <code>0</code></strong>（简单修法）：并发 20 时 −38.0%，<strong>比不改还差得多</strong>，因为此时放弃命中就等于白白重算；并发 50 时 −33.8%，优于未修版的 −40.7%。</li>
+</ul>
+<p>所以两种静态选择各有一档会输。上下文相关版本的结果是：并发 20 时 −32.0%，优于简单修法的 −38.0%，<strong>但仍不如未修版的 −20.5%</strong>；并发 50 时从 −40.7% 改善到 −32.4%。</p>
+<p>机制上，标志 <code>_gpu_kv_cache_under_pressure</code> 在 <code>update_state_after_alloc</code> 中<strong>当上一步有任何请求的 <code>num_external_tokens &gt; 0</code> 时置位</strong>，并在每步的 <code>build_connector_meta</code> 中重置；<strong>置位时返回 <code>None</code></strong>（GPU 确有压力，这次加载确有必要，延迟是对的），<strong>未置位时返回 <code>0</code></strong>（命中块多半还在 GPU 里，延迟只会制造护航）。注意这是<strong>按步动态判断</strong>，不是按并发档位静态二选一——同一个部署在不同时刻会落到不同分支。</p>
+<p>另外，并发 100+ 这一档<strong>只测了 v0.17.1 与 v0.19.1 未修版</strong>（分别约 −22～26% 与 −22～25%），两种修法都没有测，所以不能据此断言深度溢出下三种做法没有差别。</p>
+<p><strong>(c)</strong>　还需要<strong>“已就位但尚未被读”</strong>这个状态。持有者应当是提升动作本身：落地时在完成写入之后立刻取一个引用（<code>ref_cnt</code> 0→1 并标记不可淘汰），真正的读者取得自己的引用后再释放这个临时引用，请求结束时兜底释放以免被遗弃的提升长期占容量。不设置它的现象就是 5.3 节（vLLM issue #49902）报告的抖动：刚落地的块 <code>ref_cnt = 0</code>、立刻可被淘汰，被后续的投机性提升挤掉，于是 pin→淘汰→再 pin，读盘量被放大约一个数量级。必须给被 pin 的总量设上限，否则足够多的未读提升会把可淘汰余量吃光，导致新的写入分配失败——相当于把一个淘汰问题换成一个分配失败问题。<br />
+<em>说明</em>：以上返回值与状态的归纳是本页对多个来源的综合；5.2 与 5.3 两节引用的两个 issue 中讨论的改法当时都未合并；RETRY 来自 vLLM 分层框架的公开接口描述。</p>
+</details>
+</section>
+
+<section id="source-evidence">
+<h2 id="sources">来源与适用边界</h2>
+
+<div class="table-scroll"><table>
+<thead><tr><th>来源</th><th>本页用它说明什么</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr>
+<td>LMCache 技术报告，arXiv 2510.09665（<a href="https://arxiv.org/pdf/2510.09665">链接</a>）</td>
+<td>分页内存导致小 I/O；Table 1 的消息大小–带宽曲线；chunk 化与批量搬运；延迟解码期存储；引用计数零拷贝；Fig 15 的加载/prefill 交叉点；Table 5 的 400 对 88 Gbit/s；截断使命中率 85%→45%</td>
+<td>Table 1 是两台 AMD 节点 + 8 张 Thor-2 400 Gbit/s 网卡上的 RCCL 网络曲线，<strong>不是 PCIe 或 RDMA 单边读曲线</strong>，49 GB/s 是该配置的饱和点。Fig 15 是 B200 上该模型组合的曲线，256K 不是常数。Table 5 的 vLLM 基线是 v0.10.2 / v0.11.0，已被后续布局改动作废，只作版本敏感性案例。生产统计来自匿名客户 trace，不可复现。本页不引用该文中 62.5 KB 这个页大小值（与可复算的 32 KiB / 64 KiB 口径不一致）。</td>
+</tr>
+<tr>
+<td>CachedAttention / AttentionStore，USENIX ATC 2024（<a href="https://www.usenix.org/system/files/atc24-gao-bin-cost.pdf">链接</a>）</td>
+<td>KV 生成速度与容量压力；分阶段异步保存与 HBM 写缓冲；不完全重叠判据与 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>S</mi><mtext>buf</mtext></msub></math> 公式；预取窗口与淘汰前瞻窗口；命中分布 86% / &gt;99.6% 对 LRU 的 0.5–0.6%；位置编码解耦及 PPL / 准确率对照</td>
+<td>端到端测试床为 4 张 A100 80 GB + 128 GB DRAM + 10 TB SSD + PCIe Gen4；负载是 ShareGPT 派生的 9K 会话（Poisson λ=1.0，前 10K 轮预热、后约 42K 轮评估），会话级粒度建立在多轮对话上，前缀共享型负载不适用。<strong>层间预加载的消融实验（PL-B0 降 35%、PL-B15 降 61%）用的是 LLaMA-13B、单张 A100、batch=16</strong>，与 4.1 节算例所用的 LLaMA-65B 参数不是同一个实验。公式把每 token 时间当常数。位置编码解耦要求模型使用相对位置编码。本页不使用该文 LLaMA-13B 的 0.78 MB/token（疑似与整模型口径混用）。</td>
+</tr>
+<tr>
+<td>vLLM 博客《KV Offloading Connector》2026-01-08（<a href="https://vllm.ai/blog/2026-01-08-kv-offloading-connector">链接</a>）</td>
+<td>物理块放大 2 × num_layers 与 32 KB→2 MB 表；DMA 与自写 kernel 的单向约 50 GB/s、双向 83.4 对 68.5 GB/s；0.5 MB 块下的端到端对照；TTFT 2–22× 与吞吐 ×9 并存；0.12.0 布局改动的提升</td>
+<td>H100 80 GB + Intel Xeon SapphireRapids（限 8 核）+ 500 GB DRAM + CUDA 12.9 + FlashAttention，<strong>GPU 前缀缓存关闭</strong>，GPU/CPU 块大小均为 16 token。块大小表未逐行标注并行配置，只有 Llama-3.1-8B 一行与手算口径对上。该文时点 hybrid 模型尚未针对该连接器优化。</td>
+</tr>
+<tr>
+<td>vLLM 博客《Tiered KV Cache Offloading》2026-09-10（<a href="https://vllm-project.github.io/2026/09/10/tiered-kv-offloading.html">链接</a>）</td>
+<td>“所有数据流经 host”的设计原则与四条理由；t2 释放加速器内存；consolidated I/O 与规范 host 布局；chunk 与 <code>blocks_per_chunk</code>；host 主层是 LRU/ARC 缓存；lookup 的 HIT/MISS/RETRY；P2P 与 PD 用例；<code>/metrics</code> 暴露的四类指标</td>
+<td>这是 vLLM 该框架的设计文档（自述框架自 v0.22 起可用），不是通用定律，也未经源码核对。“不同加速器类型、后端、并行配置映射到同一表示”是文档承诺。性能部分的会话池拐点（约 64 / 64–128 / &gt;128）绑定 Qwen3.6-35B-A3B + 2×H100 TP=2 + 本地 NVMe + 12K 初始 prompt/每轮 4K/8 轮的负载，<strong>只测 prefiller 吞吐</strong>，且“会话池规模”与“最大请求并发 64”是两个不同的量。</td>
+</tr>
+<tr>
+<td>NVIDIA Dynamo KVBM 设计文档 v1.4.1（<a href="https://docs.nvidia.com/dynamo/v1.4.1/knowledge-base/modular-components/kvbm/kvbm-design">链接</a>）</td>
+<td>G1–G4 分层与四条传输路径；Disk→Device 直连与可选 GDS；块状态机 Reset/Partial/Complete/Registered 与 RAII 句柄；NIXL 元数据交换桥接 TP 差异；事件面与约 100 字节的 KVEvent、约 10 秒批量发布</td>
+<td>v1.4.1 文档，文中自述 NIXL Storage 接口仍在定稿；是否真走 GDS 取决于部署。块状态机是进程内块池的，与跨节点对象发布不是同一层。约 100 B 与约 10 s 是文档给的量级与举例，不是实测；事件批量发布意味着外部索引滞后，这一点是本页的推论。</td>
+</tr>
+<tr>
+<td>Mooncake Store 元数据管理文档（live，<a href="https://kvcache-ai.github.io/Mooncake/design/store/metadata-management.html">链接</a>）</td>
+<td>元数据面与数据面分离；两阶段 Put 与 PROCESSING 不可读；generation 与 ObjectRef；副本状态机；读租约与四种副本描述符；租户配额在 PutStart 生效</td>
+<td>live 文档，无版本号或 commit，与本项目固定基线（Mooncake <code>dd1217b</code>）的关系未确认，不得用它改写基于固定 commit 的既有结论。文档自述主要源文件为 <code>master_service.h</code>、<code>replica.h</code>、<code>storage_backend.h</code>，本页未核源码。</td>
+</tr>
+<tr>
+<td>SGLang HiCache 系统设计文档（live，<a href="https://docs.sglang.io/docs/advanced_features/hicache_design">链接</a>）</td>
+<td>L1/L2 私有、L3 可能共享；HiRadixTree 与不为 L3 维护常驻元数据；预取阈值 256 token、三种终止策略与超时公式；两次 <code>all_reduce(op=min)</code>；三种 host 布局与 page_first 的反向代价；MLA 单 rank 写回；GPU 辅助 I/O kernel 最高 3 倍；<code>--hicache-size</code> 以 GB（1 GB = 10⁹ B）、每 rank 计；<code>--hicache-ratio</code> 必须大于 1；外部路由器的对象命名与 <code>enabled: false</code> 条件</td>
+<td>live 文档，无版本号，默认值随版本变动；与固定基线 SGLang <code>30dc2f9430</code> 的差异须按“live 文档可能更新”标注，不改写基于该 commit 的既有结论。3 倍是相对 <code>cudaMemcpyAsync</code> 基线，未给测试床参数。</td>
+</tr>
+<tr>
+<td>SGLang HiCache 工程文章 2025-09-10（<a href="https://www.lmsys.org/blog/2025-09-10-sglang-hicache/">链接</a>）</td>
+<td>GPU 辅助 I/O kernel 最高 3 倍、page-first 布局配合零拷贝最高 2 倍；对 GDS 的态度</td>
+<td>厂商博客，未给块大小、GPU 型号、是否与计算并发；“典型部署”未定义。文中的 Novita AI、Ant Group 数据属用户自报，本页未引用为性能结论。</td>
+</tr>
+<tr>
+<td>vLLM issue #44294（<a href="https://github.com/vllm-project/vllm/issues/44294">链接</a>）</td>
+<td>in-flight 去重实现成“延迟整个请求”导致的护航；<code>_blocks_being_loaded</code> 与 <code>return None</code> 的语义；三档修法的并发扫描；在护航修法之上再去掉 store 串行链反而更差与背压解释</td>
+<td>单一环境：2 张 L40S、Qwen3-8B BF16、TP=2、<code>cpu_bytes_to_use≈57.6 GB</code>、<code>gpu_memory_utilization=0.9</code>、50 并发、10,000 token 共享前缀、128 输出 token。吞吐百分比相对各自的 no-offload 基线；标题的约 12 倍是相对 v0.17.1，相对不开卸载是 1.92 倍。并发 100+ 一档只测了 v0.17.1 与 v0.19.1 未修版。“背压有用”是对该实现的解释，不能推广。<strong>该 issue 因不活跃被自动关闭，相关 PR 未合并。</strong>代码位置引自贡献者（HEAD <code>8a9eb408</code>），本页未核源码。</td>
+</tr>
+<tr>
+<td>vLLM issue #65515（<a href="https://github.com/vllm-project/vllm/issues/65515">链接</a>）</td>
+<td>描述符数在带宽不变时单独决定提交停顿；三行 161k/40k/10k 的对照；现有 <code>VLLM_KV_OFFLOAD_MAX_BATCH_DESCRIPTORS</code> 为何不解决；按步限流的提案与约 20 步的代价</td>
+<td>v0.31.0 镜像 + 8 张 B200 + <code>nvidia/GLM-5.2-NVFP4</code> + 880 GB CPU 层；报告者自测，<strong>提案未合并</strong>，默认 8192 与“约 20 步”绑定该机型与模型。“DMA 时间基本不变”说明瓶颈在提交侧，这只在块本身够大时成立。单描述符成本与等效带宽是本页从该表推导的。</td>
+</tr>
+<tr>
+<td>vLLM issue #49902（<a href="https://github.com/vllm-project/vllm/issues/49902">链接</a>）</td>
+<td>“已就位但未被读”缺少持有者导致的提升抖动；落地即 pin 的修法讨论；pin 总量上限；<code>should_promote(...)</code> 式决策点的设计讨论</td>
+<td>vLLM 0.22、H100、CUDA 13、Qwen3-4B-Instruct-2507、<code>max-model-len 262144</code>、64 GiB CPU 层、<code>eviction_policy=arc</code>、<code>block_size=256</code>、<code>fs_python</code> 层、轮转执行的 SCBench 20 场景、并发 50（刻意制造下盘）。报告者明确说明因果链是“数据 + 粗读代码”的推断；讨论中的 PR 当时未定，该 issue 后被标记 stale，<strong>不能写成 vLLM 已这样做</strong>。</td>
+</tr>
+<tr>
+<td>SGLang issue #12092（<a href="https://github.com/sgl-project/sglang/issues/12092">链接</a>）</td>
+<td>“写路径全绿、读回为零”的故障形态；写/存在性/读三个计数器的比例；维护者给的三个候选原因与 <code>/flush_cache</code> 判别方法</td>
+<td>SGLang 0.5.2rc2 + Mooncake Transfer Engine 0.3.6.post1、4 张 H100、DeepSeek-R1-Distill-Llama-8B、TP=4、<code>page_first_direct</code>、<code>direct</code> I/O 后端、<code>timeout</code> 预取策略、RDMA 四张网卡、输入 16000/输出 10000、QPS 8–64。<strong>根因未定</strong>，issue 因不活跃关闭，另有人数月后跟帖称遇到同样现象；只能作为“候选原因 + 判别方法”使用，不能写成某组合不能读回。“查得到但没取”的解读是本页基于计数器比例的推论。</td>
+</tr>
+</tbody>
+</table></div>
+
+<p>本页没有源码核验、GPU 或 RDMA 实测，也没有真实读者反馈；所有标为“推导”的数值都是按上表来源给定参数做的算术，换环境即失效。</p>
+</section>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#tiers-and-paths">1. 层次与必经路径</a><a class="level-2" href="#granularity-across-layers">2. 粒度贯穿五层</a><a class="level-3" href="#layout-and-block-size">2.1 从引擎页到物理块：一个可复算的例子</a><a class="level-3" href="#bandwidth-vs-message-size">2.2 带宽是消息大小的函数</a><a class="level-3" href="#consolidated-io">2.3 consolidated I/O 与规范 host 布局</a><a class="level-3" href="#page-first-tradeoff">2.4 page_first 的反向代价</a><a class="level-3" href="#descriptor-stall">2.5 第五种粒度：描述符数单独决定提交停顿</a><a class="level-2" href="#save-path">3. 保存路径：写也在关键路径上</a><a class="level-2" href="#load-and-overlap">4. 加载与重叠：异步不等于隐藏</a><a class="level-3" href="#buffer-worked-example">4.1 一个完整算例（推导）</a><a class="level-3" href="#load-vs-prefill-crossover">4.2 远端加载并不总是赢</a><a class="level-2" href="#inflight-states">5. in-flight 状态与三种异步失败</a><a class="level-3" href="#too-many">5.1 发得太多：提交停顿</a><a class="level-3" href="#too-conservative">5.2 发得太保守：请求护航</a><a class="level-3" href="#too-early">5.3 发得太早或没人持有：提升抖动</a><a class="level-3" href="#state-summary">5.4 归纳：in-flight 至少需要四个状态</a><a class="level-2" href="#prefetch-and-eviction">6. 预取与淘汰：决定质量的是“看得见多远的未来”</a><a class="level-3" href="#scheduler-aware">6.1 用调度器队列里的未来信息</a><a class="level-3" href="#hit-distribution">6.2 命中率要看落在哪一层</a><a class="level-3" href="#two-sources-of-future">6.3 两种未来信息：本地队列与全局事件</a><a class="level-3" href="#prefetch-budget">6.4 HiCache 的预取预算</a><a class="level-3" href="#position-encoding">6.5 “能搬运”不等于“能复用”</a><a class="level-2" href="#observability">7. 观测与故障：写路径全绿、命中为零</a><a class="level-2" href="#gains-and-versions">8. 收益怎么说，以及为什么数字会过期</a><a class="level-2" href="#exercises">练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#sources">来源与适用边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

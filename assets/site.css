@@ -156,3 +156,12 @@ dialog::backdrop { background: rgb(20 38 58 / .45); }
 .stepper-captions li { cursor: pointer; padding: 3px 0; }
 .stepper-captions li.st-current { color: var(--ink); font-weight: 600; }
 @media print { .stepper-controls { display: none; } .st-hidden { display: initial !important; } }
+
+/* anim-e2e: 开篇端到端动图 */
+.anim-e2e .st-row { padding-left: 8px; border-left: 3px solid #d7e2ec; }
+.anim-e2e .st-row.lane-cpu { border-left-color: #7aa3cf; }
+.anim-e2e .st-row.lane-gpu { border-left-color: #e0a63c; }
+.anim-e2e .st-row.lane-kv { border-left-color: #6db389; }
+.anim-e2e .st-label { width: 8.5em; font-weight: 600; }
+@media (max-width: 560px) { .anim-e2e .st-label { width: 100%; } }
+

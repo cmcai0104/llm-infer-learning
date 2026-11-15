@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV 压缩、量化与选择性保留：字节账、精度与复用条件 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="compression-and-selection.html" aria-current="page">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
+<article>
+
+<section id="learner-content">
+<h1 id="compression-and-selection">KV 压缩、量化与选择性保留：字节账、精度与复用条件</h1>
+
+<p>一份 K/V 被算出来之后，要先被写进 GPU 上的块，再可能被写进主机内存或远端对象，之后被读回来、被同一条序列的后续 token 读取，还可能被另一个请求当作前缀复用。压缩手段会插在这条链路的不同位置上：有的改变 GPU 里每个 token 占多少字节，有的改变"到底保留哪些 token"，有的只改变网络上传了多少字节。三类手段省下的东西不同，付出的代价不同，对"两段相同的前缀是否产生相同字节"的破坏程度也完全不同。把它们混成一句"KV 压缩"，就会得到错误的容量规划和错误的复用规则。</p>
+
+<p><strong>本页定位</strong>：<a href="model-variants.html#6-kv-量化省一半也多一层格式">复杂模型与 KV 存储</a>的第 6 节只给了 KV 量化的结论（元素减半、缩放因子必须进格式身份），本页是它的展开，把粒度、字节账、失败模式和复用条件补全。容量公式、复用的五项检查、TTFT 的分段，分别在<a href="semantics-and-costs.html#2-容量公式和它的例外">KV 原理与容量推导</a>的第 2、4、6 节，本页直接引用不再重讲。传输态压缩与重算之间的成本账（含同起点同终点的口径、解码放 GPU 还是 CPU）在<a href="../05-transfer/transport-and-lifetime.html#6-compression-on-the-wire">远端 KV 的搬运与就绪</a>第 6 节，本页只讲编码机制和它对格式身份的影响。</p>
+
+<p>本页所有算例都是按明确给定的前提做的算术推导，<strong>没有 GPU 实测、没有源码全量核对</strong>。引用的论文结果都带上模型、任务和配置；引用的社区报告写明是报告者在某个版本上的观测。</p>
+
+<h2 id="1-three-levers">1. 三类手段作用在哪里</h2>
+
+<h3 id="1-1-runtime-vs-wire">1.1 先把"运行态尺寸"和"传输态尺寸"分开</h3>
+
+<p>这两个概念的区分来自 CacheGen 论文的自述。它把已有工作归为一类：丢 token 或对 KV 张量做量化，目的是"减小 KV cache 在 GPU 显存里的<strong>运行时尺寸</strong>（run-time size），以适配显存上限或模型的输入上限"。它自己要做的是另一件事："我们想减小 KV cache 的<strong>传输时尺寸</strong>（transmission-time size）以降低网络时延。因此我们不需要保持 KV cache 的张量格式，而可以把它编码成更紧凑的比特流。"</p>
+
+<p>这句话里"不需要保持张量格式"是关键。运行态量化改变的是注意力 kernel 真正要读的那份数据的数据类型和布局，所以 GPU 占用、网络字节、主机到设备（host to device，下称 H2D）拷贝字节、以及 decode 每一步的注意力访存<strong>同时</strong>变小。传输态编码只改变线上那一段字节，解码之后交给引擎的仍然是原来的数据类型和布局，所以运行态占用一点没省，还多出一次解码。</p>
+
+<p>第三类是选择性保留（H2O、SnapKV、StreamingLLM 这类基于注意力分数或位置的淘汰）：它不改变每个 token 的字节数，而改变"保留哪些 token"。字节数按保留的 token 数等比减少，但"哪些 token 被保留"可能依赖这条请求的 query，这一条会直接撞上前缀复用的前提。</p>
+
+<h3 id="1-2-where-each-acts">1.2 一张表：各自作用在哪一项</h3>
+
+<p>下表里的 TTFT 分项沿用<a href="semantics-and-costs.html#6-什么时候复用才划算">容量推导页第 6 节</a>的切法（排队、查找、关键路径加载、剩余 prefill、首个输出；其中加载又分查询、读取、网络、解码、H2D）。ITL 指 token 间时延（inter-token latency），即 decode 阶段每生成一个 token 的时间。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>手段</th><th>改变哪一份字节</th><th>影响 TTFT 的哪几项</th><th>是否改变 ITL</th><th>是否需要额外解码</th><th>对"相同前缀⇒相同字节"的影响</th></tr></thead>
+<tbody>
+<tr><td>运行态量化（FP8、INT8/4/2）</td><td>GPU 块、主机副本、远端对象、网络、H2D 全都变小</td><td>网络、H2D、剩余 prefill 的访存部分</td><td>是。每个 decode 步要读的 KV 字节变少，ITL 对上下文长度的斜率下降</td><td>不需要额外解码步，但有量化/反量化的 kernel 开销</td><td>per-tensor、per-head、离线校准的 per-channel 都不破坏；在线分组量化要求组边界与 chunk 边界对齐</td></tr>
+<tr><td>选择性保留（H2O、SnapKV、StreamingLLM）</td><td>按保留的 token 数等比减少各处字节</td><td>按 SnapKV 作者自述，它<strong>不减少 prompt 本身的 prefill 代价</strong>；省的是后续生成阶段要读的 KV</td><td>是，cache 变小则每步访存变少</td><td>不需要</td><td>依赖 query 的选择（H2O、SnapKV）在定义上不是前缀的函数；StreamingLLM 按 cache 内位置重新编号，产生的是某条流的运行时状态</td></tr>
+<tr><td>传输态编码（CacheGen）</td><td>只减小线上比特流；运行态字节不变</td><td>网络项变小，<strong>解码项变大</strong></td><td>不改变（运行态表示没变）</td><td>需要，而且必须还原成引擎能消费的数据类型与布局</td><td>比特流与"同一模型的同一套概率表"绑定（见第 7 节，标为推导）</td></tr>
+</tbody>
+</table></div>
+
+<p>这张表要带走的是：三者作用在不同项上，<strong>不能互相替代</strong>。想降 decode 的 ITL 斜率，传输态编码帮不上；想在带宽受限的链路上降 TTFT，运行态量化只能按压缩比线性地省网络时间，再往下就得靠编码。</p>
+
+<h2 id="2-granularity-asymmetry">2. 量化粒度，以及 K 和 V 的不对称</h2>
+
+<h3 id="2-1-four-granularities">2.1 四种粒度，以及 scale 个数怎么长</h3>
+
+<p>量化要把一批浮点数映射到低位宽整数或低位宽浮点，这批数共享一个缩放因子（scale），非对称量化还要共享一个零点（zero-point）。"粒度"就是指"一批"指哪一批。K/V 张量的轴是 [层, KV head, token, channel]（channel 指 head 内的那 <code>head_dim</code> 维），四种常见粒度分别沿不同的轴取：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>粒度</th><th>一个 scale 覆盖什么</th><th>scale 总数怎么长</th><th>能否随 token 流增量更新</th></tr></thead>
+<tbody>
+<tr><td>per-tensor</td><td>整个 K 张量或整个 V 张量（每层各一个）</td><td>与层数成正比，与 token 数无关</td><td>不能在线更新；通常来自离线校准或固定为 1.0</td></tr>
+<tr><td>per-head（vLLM 文档称 per-attention-head）</td><td>一个注意力 head 的 K 或 V</td><td>层数 × KV head 数，与 token 数无关</td><td>同上</td></tr>
+<tr><td>per-token</td><td>一个 token 在一个 head 内的若干个 channel（可再按每 G 个元素细分）</td><td>与 token 数成正比</td><td>能。新 token 到了就算它自己的 scale，直接追加</td></tr>
+<tr><td>per-channel</td><td>一个 channel 上跨多个 token 的值</td><td>与 channel 数成正比（若按每 G 个 token 分组，则也随 token 数增长）</td><td>困难。按 KVQuant 的说法，每来一个新 token，对应 channel 的 scale 都可能要更新；而且 scale 一变，该 channel 此前已缓存的所有历史 Key 都得跟着重新量化（KVQuant 原文：all the prior cached Keys will need to be updated），这正是它被迫改用离线校准的原因</td></tr>
+</tbody>
+</table></div>
+
+<p>两件事要分开看：粒度决定<strong>精度</strong>（误差被关在哪个范围内），也决定<strong>元数据的增长阶</strong>（scale 个数是常量还是随 token 线性增长）。第 3 节会看到后者能把"2 bit"变成实际 3 bit。</p>
+
+<h3 id="2-2-kivi-evidence">2.2 K 要沿 channel、V 要沿 token：重建误差小不等于输出误差小</h3>
+
+<p>KIVI 论文用模拟量化（fake quantization，即先量化再反量化、不改 kernel）做了一组对照。条件是 Llama-2-13B、group size 32、CoQA 与 TruthfulQA 两个任务，C 表示 per-channel、T 表示 per-token：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>配置</th><th>CoQA</th><th>TruthfulQA</th></tr></thead>
+<tbody>
+<tr><td>16 bit 基线</td><td>66.37</td><td>29.53</td></tr>
+<tr><td>4 bit（K per-token，V per-token）</td><td>66.48</td><td>29.51</td></tr>
+<tr><td>2 bit（K per-token，V per-token）</td><td>52.93</td><td>24.98</td></tr>
+<tr><td>2 bit（K per-channel，V per-channel）</td><td>2.88</td><td>0.74</td></tr>
+<tr><td>2 bit（K per-token，V per-channel）</td><td>2.80</td><td>0.26</td></tr>
+<tr><td>2 bit（K per-channel，V per-token）</td><td>63.53</td><td>28.60</td></tr>
+</tbody>
+</table></div>
+
+<p>读法是：到 INT4 为止，两边都用 per-token 就够；降到 INT2 时，只有"K 沿 channel、V 沿 token"这一种配置还能用，而 V 一旦沿 channel 量化，无论 K 怎么做都崩。</p>
+
+<p>论文给的机制有两半，第二半相当反直觉。K 的一半好理解：可视化显示 K 的某些<strong>固定 channel</strong> 幅值特别大，而 V 没有这种 channel 离群模式；沿 channel 分组能把大幅值关在它自己的 channel 里，不去挤压其他 channel 的量化区间。论文的误差统计（Llama-2-13B，按所有层、所有 head 平均）如下：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>度量</th><th>per-token</th><th>per-channel</th></tr></thead>
+<tbody>
+<tr><td>K 的相对重建误差</td><td>13.67</td><td>4.55</td></tr>
+<tr><td>注意力分数的相对误差</td><td>47.00</td><td>9.60</td></tr>
+<tr><td>V 的相对重建误差</td><td>4.57</td><td>3.73</td></tr>
+<tr><td>注意力输出的相对误差 Δ</td><td>3.55</td><td>49.89</td></tr>
+</tbody>
+</table></div>
+
+<p>V 这两行是重点：<strong>V 的重建误差其实 per-channel 更小（3.73 &lt; 4.57），但注意力输出的误差 per-token 远小（3.55 对 49.89，约 15 倍）。</strong>论文的解释是，注意力输出是"按注意力分数对各 token 的 V 加权求和"，而分数高度稀疏（该配置下报告为 84.3%）；沿 token 量化把误差关在单个 token 里，于是误差大多落在权重很小的 token 上，被分数直接压掉了。沿 channel 量化则把误差抹到所有 token 的同一个 channel 上，包括那些权重很大的 token。</p>
+
+<p>这条教训可以脱离 KIVI 单独记：<strong>选量化维度要看误差落在哪个求和轴上，而不是看张量自身的重建误差。</strong>重建误差是对张量本身的度量，输出误差才是模型关心的量，两者可以反向。</p>
+
+<p>边界也要一起记：这是 Llama-2-13B 与 Falcon-7B 上的观测，group size 固定为 32，用的是模拟量化而不是端到端 kernel。不能推广成"任何模型任何位宽下 K 都必须 per-channel"。论文同表里 Falcon-7B（只有 1 个 KV head）在 2 bit 下掉得明显，作者对它建议用 4 bit。</p>
+
+<h3 id="2-3-online-vs-offline">2.3 同一个结论，两种相反的实现形态</h3>
+
+<p>"K 沿 channel"和"KV cache 沿 token 增长"是直接矛盾的：channel 是跨 token 的轴，而 KV 是流式结构，新 token 不断追加。两篇论文给了两条完全不同的解法，而决定权在一个问题上——<strong>scale 能不能随 token 流更新</strong>。</p>
+
+<p><strong>KIVI 的在线分组</strong>：把 K 沿 token 方向每 G 个一组（论文取 G = 32），凑满一组才量化并追加；凑不满的尾巴保持全精度，长度上限是残差长度 R（论文取 R ≤ 128）。V 同样分成已量化部分和一个长度 R 的全精度队列，出队的 V 按 per-token 量化后拼到已量化部分。论文说明，这样 K 的全精度滑窗期望长度是 R/2，V 是 R；并且 prefill 阶段传给下一层的是精确的 K/V，只有留在显存里的那份是量化的。这个全精度窗口不是可选项：固定 R = 128 时 G 取 32/64/128 在 Llama2-13B 的 GSM8K 上分别是 20.77 / 21.00 / 17.29；而完全没有残差窗口的模拟 2 bit（K-C，V-T）在同一模型同一任务上只有 12.21，KIVI-2 是 20.77，16 bit 是 22.67。论文自己说残差长度在 {32, 96, 128} 之间看不出显著差别，但"有一个足够大的残差窗口"对 GSM8K 这类难任务很关键。</p>
+
+<p><strong>KVQuant 的离线校准</strong>：既然 per-channel 的 scale 在线更新代价高，就在校准集上离线定好，运行时不再更新，于是不需要分组。代价换了个地方：校准产物成了格式的一部分（这一句是推导，论文只讲精度），而且离群值要单独处理——它用"每个向量各自的离群阈值"把少量离群值拿出来按稀疏格式（CSR 或 CSC，取决于哪种更适合追加新 token）单独存。反过来，V 的 per-token scale 难以离线标定（存在离群 token），所以 KVQuant 对 V 走在线路径，并把离群阈值的计算 offload 到 CPU。论文的校准配置是 Wikitext-2 训练集的 16 条、长度 2K 的样本；校准集与线上分布不一致时会退化多少，这份材料没有测。</p>
+
+<p>所以同一个"K per-channel"结论，在两篇论文里长成了两套系统：一套有组元数据和全精度滑窗，另一套有校准产物和稀疏离群表。<strong>量化维度的选择由误差落在哪个求和轴上决定，实现形态由 scale 能否随 token 流更新决定，这是两件独立的事。</strong></p>
+
+<h3 id="2-4-rope-and-first-token">2.4 pre-RoPE 量化，以及第一个 token</h3>
+
+<p>旋转位置编码（RoPE）会按位置对成对的 channel 做旋转。KVQuant 指出，旋转之后同一 channel 在不同位置被混入了不同的分量，K 的离群 channel 幅值不再一致，这让 per-channel 量化变难。于是它选择在 RoPE <strong>之前</strong>量化 K，反量化之后再用融合 kernel 把 RoPE 加上。收益是 LLaMA-7B、3 bit、Wikitext-2 上 0.82 的困惑度改善——这是一个单点，不是通用常数；该论文对所有 baseline 用的是 post-RoPE，因为 per-token 量化时 post-RoPE 更准。</p>
+
+<p><strong>推导</strong>：论文只讲精度收益，但这件事直接改变格式身份。"这份 K 存的是旋转前还是旋转后"决定了消费方该不该再施加位置变换，弄错会得到完全错误的注意力分数。所以它必须进入缓存对象的格式标识，和 dtype、scale 粒度并列。这一条正好补上<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">复用五项检查</a>里"换了前文能不能把 K 重新旋转一下就复用"那一问的另一面：那一问说的是不能靠重旋转实现非前缀复用，这里说的是连"存的是旋转前还是旋转后"都得写进格式。</p>
+
+<p>还有一个位置敏感点。KVQuant 报告，由于注意力 sink 现象（模型倾向于把大量注意力分数分配给第一个 token，即使它在语义上并不重要），模型对<strong>第一个 token</strong> 的量化误差不成比例地敏感；只把第一个 token 保留 fp16 就能拿到困惑度收益，2 bit 时尤其明显。而且保留它的时候，校准阶段要把这个 token 排除在数据类型与 scale/zero-point 的标定之外。具体的困惑度数值在该论文的附录里，本页没有读到，所以这一条只能作定性结论用。它的含义是：<strong>第 0 个 token 所在的那一段在格式上与其他段不完全等价</strong>，写入和读取两侧都要知道这件事。</p>
+
+<h2 id="3-byte-accounting">3. 字节账：标称位宽不等于实际字节</h2>
+
+<h3 id="3-1-metadata-table">3.1 元数据占 payload 多少</h3>
+
+<p>用和<a href="semantics-and-costs.html#21-算一个例子">容量推导页 2.1 节</a>相同的参考模型：L = 32 层，H<sub>KV</sub> = 8，<code>head_dim</code> D = 128。每个 token 的 K+V 元素数是</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>2</mn><mo>&#215;</mo><mn>32</mn><mo>&#215;</mo><mn>8</mn><mo>&#215;</mo><mn>128</mn><mo>=</mo><mn>65536</mn><mtext>&#160;个元素/token</mtext></math>
+</div>
+
+<p>BF16 下就是 131,072 B = 128 KiB/token。下表把几种方案的 payload 和元数据分开列。<strong>依赖的假设</strong>：scale 与 zero-point 各按 FP16 存，一组 4 B（KIVI 原文没有声明 scale 的存储精度，所以这是本页的假设，不是论文给的数）；per-head FP8 的 scale 按每个 4 B 估算，存在模型参数里而不是每个块里；对称量化只有 scale 时元数据减半。表中 G 指"每 G 个元素共享一套 scale/zero-point"。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>方案</th><th>payload / token</th><th>元数据 / token</th><th>元数据占 payload</th><th>等效位宽</th></tr></thead>
+<tbody>
+<tr><td>BF16 基线</td><td>131,072 B = 128 KiB</td><td>—</td><td>—</td><td>16 bit</td></tr>
+<tr><td>FP8，per-tensor 或 per-head</td><td>65,536 B = 64 KiB</td><td>0；整个模型共 2 × 32 × 8 = 512 个 scale，约 2,048 B，与 token 数无关</td><td>8,192 token 时约为 payload（512 MiB）的 0.0004%</td><td>8 bit</td></tr>
+<tr><td>INT8，G = 128（同 token 同 head 内整个 head_dim 一组）</td><td>65,536 B</td><td>512 组 × 4 B = 2,048 B</td><td>3.125%</td><td>8.25 bit</td></tr>
+<tr><td>INT8，G = 32</td><td>65,536 B</td><td>2,048 组 × 4 B = 8,192 B</td><td>12.5%</td><td>9 bit</td></tr>
+<tr><td>INT4，G = 32</td><td>32,768 B = 32 KiB</td><td>8,192 B</td><td>25%</td><td>5 bit</td></tr>
+<tr><td>INT2，G = 32</td><td>16,384 B = 16 KiB</td><td>8,192 B</td><td>50%</td><td>3 bit</td></tr>
+</tbody>
+</table></div>
+
+<p>表注：上表"INT8，G = 128（同 token 同 head 内整个 head_dim 一组）"那一行是 <strong>token 内分组</strong>——一组的 G 个元素取自同一个 token、同一个 head 的 <code>head_dim</code> 维；而练习题 1 的低位宽分组按 KIVI 式方向取，K 的一组跨 G 个 token。序列长度能被 G 整除时，两种取法摊到每 token 的组数相同，元数据占比的算法也一样；区别在复用一侧：只有跨 token 分组会约束前缀共享的对齐粒度（组边界要与块或 chunk 边界对齐，见 6.4 节第 2 条）。</p>
+
+<p>以 INT2 / G = 32 为例复算一遍：组数 = 65,536 ÷ 32 = 2,048；元数据 = 2,048 × 4 B = 8,192 B；payload = 65,536 × 2 ÷ 8 = 16,384 B；合计 24,576 B/token；等效位宽 = 24,576 × 8 ÷ 65,536 = 3 bit/元素。</p>
+
+<p>表里最该记住的是两端的对比：<strong>per-head FP8 的元数据是与 token 数无关的常量，可以忽略；per-group INT2 的元数据能占到 payload 的 50%。</strong>所以"量化就是省一半或更多"这句话对 FP8 成立，对低位宽分组量化要先把元数据算进去。</p>
+
+<h3 id="3-2-two-bit-is-three-bit">3.2 "2 bit"实际约 3 bit，以及一个互证</h3>
+
+<p>上面那行 INT2 的结果可以写成一个通式。设标称位宽 B、每组元素数 G、每组元数据 m 比特，则</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>b</mi><mtext>eff</mtext></msub><mo>=</mo><mi>B</mi><mo>+</mo><mfrac><mi>m</mi><mi>G</mi></mfrac></math>
+</div>
+
+<p>代入 B = 2、m = 32（FP16 的 scale 加 FP16 的 zero-point）、G = 32，得 3 bit/元素，也就是 <strong>50% 的元数据开销</strong>。KIVI 还有一个全精度残差窗口要摊进来：K 的期望窗口长度是 R/2 = 64 个 token，V 是 R = 128 个 token，这些 token 按 16 bit 存，相对 3 bit 每元素多 13 bit。在 32,768 token 的上下文里摊薄：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>b</mi><mi mathvariant="normal">K</mi></msub><mo>=</mo><mn>3</mn><mo>+</mo><mn>13</mn><mo>&#215;</mo><mfrac><mn>64</mn><mn>32768</mn></mfrac><mo>&#8776;</mo><mn>3.025</mn><mo>,</mo><mo>&#160;</mo><msub><mi>b</mi><mi mathvariant="normal">V</mi></msub><mo>=</mo><mn>3</mn><mo>+</mo><mn>13</mn><mo>&#215;</mo><mfrac><mn>128</mn><mn>32768</mn></mfrac><mo>&#8776;</mo><mn>3.051</mn></math>
+</div>
+
+<p>平均约 3.04 bit/元素。作为互证：KVQuant 论文在它的 Table 2 里把 KIVI-2-gs32-r128 列为平均位宽 <strong>3.05 bit</strong>（按 32K 上下文估算），同表 nuq4-1% / nuq3-1% / nuq2-1% 分别是 4.33 / 3.33 / 2.33。两个数字落在一起，但<strong>这不是对它们估算方法的复现</strong>：KVQuant 的 KV 大小估算方法写在它的附录里，本页没有读到；本页这个 3.04 是在"scale 与 zero-point 按 FP16 存"这个假设下的独立推导。两者吻合只能说明这个量级是对的。</p>
+
+<p>同样的加法也解释了 KVQuant 自己那 0.33 bit：它把 1% 的离群值单独按高精度加索引存，摊到每个元素上就是小数位的那一截。</p>
+
+<h3 id="3-3-capacity-planning">3.3 容量规划里的 3.2×，不是 4×</h3>
+
+<p>把元数据带上，容量规划的结论会变。参考模型、8,192 token、INT4 + G = 32：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>payload</mtext><mo>=</mo><mn>8192</mn><mo>&#215;</mo><mn>32768</mn><mtext>&#160;B</mtext><mo>=</mo><mn>268435456</mn><mtext>&#160;B</mtext><mo>=</mo><mn>256</mn><mtext>&#160;MiB</mtext></math>
+</div>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>元数据</mtext><mo>=</mo><mn>8192</mn><mo>&#215;</mo><mn>8192</mn><mtext>&#160;B</mtext><mo>=</mo><mn>67108864</mn><mtext>&#160;B</mtext><mo>=</mo><mn>64</mn><mtext>&#160;MiB</mtext></math>
+</div>
+
+<p>合计 320 MiB。相对 BF16 的 1 GiB（1,024 MiB），实际压缩比是 1,024 ÷ 320 = <strong>3.2×，而不是标称位宽暗示的 4×</strong>。同样条件下 per-head FP8 是 512 MiB 加上约 2 KiB 的常量，是干净的 2.0×。</p>
+
+<p>由此得到一条选型判据：<strong>当 scale 的个数随 token 数增长时，元数据必须进块大小、对象大小和网络字节的预算</strong>，否则块放不下预期的 token 数、对象比估算的大、网络时间按错误的压缩比算。</p>
+
+<h3 id="3-4-reverse-check">3.4 用结构参数反推论文表格，顺便分清 MB 与 MiB</h3>
+
+<p>读到论文里的容量数字时，可以用模型结构反推它对应多少 token，判断这个数字是否自洽、以及它的单位口径。CacheGen 的 Table 1 给出 Mistral-7B 在 LongChat 数据集上、8-bit 量化后的 KV 为 622 MB（同表 CacheGen 自己是 176 MB，H2O 282 MB，CacheGen 叠在 H2O 上 71 MB，LLMLingua 492 MB）。</p>
+
+<p><strong>这一步依赖一个假设</strong>：Mistral-7B 取 L = 32、H<sub>KV</sub> = 8、D = 128。这组参数不在本页读到的材料里，要用的时候必须去核对模型配置文件。在这个假设下，INT8 每 token 是 2 × 32 × 8 × 128 × 1 B = 65,536 B = 64 KiB，于是</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>622</mn><mo>&#215;</mo><msup><mn>10</mn><mn>6</mn></msup><mtext>&#160;B</mtext></mrow><mrow><mn>65536</mn><mtext>&#160;B/token</mtext></mrow></mfrac><mo>&#8776;</mo><mn>9491</mn><mtext>&#160;token</mtext></math>
+</div>
+
+<p>该数据集的上下文长度在 9.2K–9.6K 这个区间，对得上。若把 MB 当成 MiB 来算，622 × 2<sup>20</sup> ÷ 65,536 = 9,952 token，超出区间上沿——说明论文这里的 <strong>MB 是 10<sup>6</sup> 字节，不是 2<sup>20</sup> 字节</strong>。顺便，622 ÷ 176 = 3.53×，落在论文声称的 3.5–4.3× 区间内，自洽。</p>
+
+<p>这个方法的价值不在这一个数字，而在于：拿到任何一张"压缩后多大"的表，先用结构参数把它换回 token 数，再决定要不要信它、以及它的单位是什么。</p>
+
+<h2 id="4-fp8-in-serving">4. FP8 KV 在服务里的实际情况</h2>
+
+<h3 id="4-1-vllm-knobs">4.1 两种 scale 粒度、默认值，以及按层跳过</h3>
+
+<p>vLLM 的量化 KV 文档（抓取时页面标注 2026-11-02，属于 latest developer preview，不是固定提交；本项目的源码基线 vLLM <code>f3871c3cbf</code> 是否已有这些选项没有核对）说明了三件事。</p>
+
+<p>第一，两种 scale 粒度：<strong>per-tensor</strong>，每个 Q、K、V 张量各一个 scale（<code>q/k/v_scale</code> 形状为 <code>[1]</code>）；<strong>per-attention-head</strong>，每个 scale 对应一个 head（<code>q_scale = [num_heads]</code>，<code>k/v_scale = [num_kv_heads]</code>）。文档注明 per-head 目前只在 Flash Attention 后端可用，并且需要 llm-compressor 提供的校准通路。</p>
+
+<p>第二，<strong>两种 scale 来源，外加一组另行列出的 <code>kv_cache_dtype</code> 取值</strong>。scale 来源只有两种：<strong>不校准</strong>——所有 scale 设为 1.0，也就是只写 <code>kv_cache_dtype="fp8"</code> 时的默认行为；<strong>用数据集经 llm-compressor 校准</strong>（文档标为推荐，示例用 512 条样本、<code>max_seq_len</code> 2048、ultrachat_200k 数据集）。文档在同一节里另列的 <code>kv_cache_dtype</code> 取值（<code>auto</code> 用模型原生 dtype，<code>fp8_e4m3</code> 支持 CUDA 11.8+ 与 ROCm，<code>fp8_e5m2</code> 支持 CUDA 11.8+）不是第三种 scale 来源，而是另一个维度上的选项：dtype 决定每个元素用哪种编码格式，scale 来源决定缩放因子从哪里来，两者正交——同一个 <code>fp8_e4m3</code> 既可以配固定为 1.0 的 scale，也可以配校准出来的 scale。还有一条容易被忽略：文档注明在 Flash Attention 3 后端配 FP8 KV 时，注意力计算本身也在 FP8 域里做，<strong>query 也会被量化成 FP8</strong>，不只是 K 和 V。</p>
+
+<p>第三，<code>--kv-cache-dtype-skip-layers</code>：接受层号或层类型名（例如 <code>sliding_window</code>），被跳过的层保持模型原生 dtype。文档原话是，当被跳过的层造成混合精度 KV cache 时，"vLLM 会在使用前自动清空新分配的注意力块"，并且在流水并行下这一行为会在所有 stage 之间协调，包括本地 KV 只有一种精度的 stage。<strong>这是文档描述的设计</strong>，本页没有核对源码实现。为什么需要清零，第 5.3 节讲。</p>
+
+<h3 id="4-2-break-even">4.2 盈亏点可以从斜率和截距算出来</h3>
+
+<p>FP8 KV 在 decode 侧的收益模型很直接：每生成一个 token 都要把整个 KV cache 读一遍，KV 字节减半则这一段访存减半，于是 ITL 对输入长度的斜率下降。vLLM 的一篇工程博客（2026-04-22，作者来自 AWS 与 Red Hat AI）在并发 1、输出 128 token、输入长度从 256 扫到 125k 的条件下，用线性模型拟合 ITL：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>ITL</mtext><mo>=</mo><mi>s</mi><mo>&#215;</mo><msub><mi>L</mi><mtext>in</mtext></msub><mo>+</mo><mi>b</mi></math>
+</div>
+
+<p>量化同时带来一点固定开销，表现为截距略微上升。两条直线相交的地方就是盈亏点：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>x</mi><mtext>be</mtext></msub><mo>=</mo><mfrac><mrow><msub><mi>b</mi><mtext>FP8</mtext></msub><mo>&#8722;</mo><msub><mi>b</mi><mtext>BF16</mtext></msub></mrow><mrow><msub><mi>s</mi><mtext>BF16</mtext></msub><mo>&#8722;</mo><msub><mi>s</mi><mtext>FP8</mtext></msub></mrow></mfrac></math>
+</div>
+
+<p>代入该博客在 <strong>H100 + FlashAttention-3（vLLM fork）+ Llama-3.1-8B、vLLM v0.19.1</strong> 上的拟合系数（斜率 4.37×10<sup>−5</sup> → 2.37×10<sup>−5</sup> ms/token，截距 6.44 → 6.58 ms）：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>x</mi><mtext>be</mtext></msub><mo>=</mo><mfrac><mrow><mn>6.58</mn><mo>&#8722;</mo><mn>6.44</mn></mrow><mrow><mn>4.37</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup><mo>&#8722;</mo><mn>2.37</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup></mrow></mfrac><mo>=</mo><mfrac><mrow><mn>0.14</mn><mtext>&#160;ms</mtext></mrow><mrow><mn>2.00</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup><mtext>&#160;ms/token</mtext></mrow></mfrac><mo>=</mo><mn>7000</mn><mtext>&#160;token</mtext></math>
+</div>
+
+<p>博客表格给的是 7,010，吻合。注意单位：ms 除以 ms/token 得到 token，这是量纲自检的一环。同样的算法套到它给的另两组系数上：B200 + FlashInfer + Llama-3.1-8B（1.80×10<sup>−5</sup> → 9.72×10<sup>−6</sup>，截距 3.93 → 3.96）得 0.03 ÷ 8.28×10<sup>−6</sup> ≈ 3,623 token，博客称"大约 4k"；B200 + gpt-oss-20b（3.56×10<sup>−6</sup> → 2.06×10<sup>−6</sup>，截距 3.15 → 3.17）得 0.02 ÷ 1.50×10<sup>−6</sup> ≈ 13,333 token，博客称"大约 13k"。</p>
+
+<p>这个公式还能反着用。博客列出 H100 上 gpt-oss-20b 全 FP8 的盈亏点是 22,109 token，斜率差是 8.94×10<sup>−6</sup> − 7.14×10<sup>−6</sup> = 1.80×10<sup>−6</sup>，于是反推截距差约 22,109 × 1.80×10<sup>−6</sup> ≈ 0.040 ms——与博客说"截距全部落在 4.03–4.07 ms"自洽。</p>
+
+<p>混合注意力模型的滑窗层在这里有一个清楚的因果。gpt-oss-20b 的滑窗层窗口只有 128 个 token，KV 字节本来就有界，量化它在长上下文下省不到访存，却照付量化开销。博客的数据是：BF16 斜率 8.94×10<sup>−6</sup>，全 FP8 为 7.14×10<sup>−6</sup>（BF16 的 80%），跳过滑窗层后 6.34×10<sup>−6</sup>（71%）。这正是 <code>--kv-cache-dtype-skip-layers sliding_window</code> 存在的理由。</p>
+
+<h3 id="4-3-version-table">4.3 同一个模型，盈亏点随版本改了三倍以上</h3>
+
+<p>博客自己给了一张版本对照表，说明这些系数绑定在具体 kernel 与版本上：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>模型</th><th>版本</th><th>FP8 变体</th><th>盈亏点（token）</th><th>FP8 斜率占 BF16 的比例</th></tr></thead>
+<tbody>
+<tr><td>Llama-3.1-8B</td><td>改进前（v0.10.2）</td><td>FP8</td><td>24,889</td><td>63%</td></tr>
+<tr><td>Llama-3.1-8B</td><td>改进后（v0.19.1）</td><td>FP8</td><td>7,010</td><td>54%</td></tr>
+<tr><td>gpt-oss-20b</td><td>改进前（v0.10.2）</td><td>FP8</td><td>741,565</td><td>96%</td></tr>
+<tr><td>gpt-oss-20b</td><td>改进后（v0.19.1）</td><td>FP8</td><td>22,109</td><td>80%</td></tr>
+<tr><td>gpt-oss-20b</td><td>改进后（v0.19.1）</td><td>FP8 跳过滑窗层</td><td>7,659</td><td>71%</td></tr>
+</tbody>
+</table></div>
+
+<p>"96% 斜率"和"盈亏点 74 万 token"是修复前的状态，<strong>不是 FP8 的固有性质</strong>；7,000 也不是一个可以搬到其他模型或硬件上的常数。所以看到这类数字时，要问的是硬件、后端、模型和版本这四项，缺一项就无法判断它在本地是否成立。</p>
+
+<h3 id="4-4-long-context-accumulation">4.4 长上下文的累加精度，以及 head_dim 256 的代价</h3>
+
+<p>博客记录了一个只在长上下文下暴露的精度问题。Hopper 的 FP8 Tensor Core 文档上说累加进 FP32 寄存器，但实际在收缩维很大时中间累加会丢精度；当收缩维达到 10 万以上，这种不精确累加会造成剧烈的数值错误。而在长上下文推理里，Softmax(注意力分数) · V 这个矩阵乘的收缩维<strong>就是上下文长度</strong>。实测后果是 128k 的 needle-in-a-haystack 任务从 BF16 的 91% 掉到 FP8 的 13%。</p>
+
+<p>他们的修法是两级累加：把部分累加结果写进真正的 FP32 寄存器，精度回到 89%。代价是寄存器压力上升、prefill 变慢；通过调整 tiling 配置部分补回，但 head_dim 大于 128 时 prefill 仍落后于 BF16。gemma-4-E2B（head_dim = 256，H100）就是这个代价的例子：ITL 斜率从 5.30×10<sup>−5</sup> 降到 3.60×10<sup>−5</sup>（68%，decode 明确受益），但 TTFT 的二次项系数从 6.93×10<sup>−7</sup> 升到 1.12×10<sup>−6</sup> ms/token<sup>2</sup>，约 1.6 倍，长上下文下 prefill 明显变慢。顺带一个对照：该模型的滑窗是 512，是 gpt-oss-20b 的 128 的四倍，窗口里有足够数据摊薄量化开销，所以博客说它的滑窗层值得一起量化——<strong>"滑窗层要不要跳过"取决于窗口大小，不是一个固定答案</strong>。</p>
+
+<h3 id="4-5-throughput-under-load">4.5 单请求斜率减半，不等于吞吐翻倍</h3>
+
+<p>并发 1 的斜率是为了把注意力成本单独隔离出来，不是服务收益。博客另做了一组负载测试：150 个请求、并发 8、每个约 20k 输入和 2k 输出（±15% 波动）。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>模型 / 配置</th><th>中位 TTFT（ms）</th><th>中位 ITL（ms）</th><th>总时长（s）</th><th>输出 token/s</th></tr></thead>
+<tbody>
+<tr><td>Llama-3.1-8B，BF16</td><td>763.6</td><td>15.18</td><td>672.6</td><td>450.3</td></tr>
+<tr><td>Llama-3.1-8B，FP8</td><td>742.8</td><td>12.93</td><td>585.2</td><td>517.5</td></tr>
+<tr><td>gpt-oss-20b，BF16</td><td>468.9</td><td>8.09</td><td>364.2</td><td>831.6</td></tr>
+<tr><td>gpt-oss-20b，FP8</td><td>451.7</td><td>7.90</td><td>355.1</td><td>853.0</td></tr>
+<tr><td>gpt-oss-20b，FP8 跳过滑窗层</td><td>456.4</td><td>7.70</td><td>347.4</td><td>871.8</td></tr>
+</tbody>
+</table></div>
+
+<p>复算一遍：517.5 ÷ 450.3 = 1.149，即 +14.9% 输出吞吐；585.2 ÷ 672.6 = 0.870，总时长 −13.0%；12.93 ÷ 15.18 = 0.852，中位 ITL −14.8%。gpt-oss-20b 跳滑窗层相对 BF16 是 871.8 ÷ 831.6 = +4.8%。</p>
+
+<p>把这组数和 4.2 节放在一起看：<strong>并发 1 下斜率降到 54%，在并发 8 的负载下变成 +14.9% 的输出吞吐</strong>。博客给的解释有两层：FP8 不只让每个 token 解得更快，显存减半还让调度器能塞进更多并发请求；而 gpt-oss-20b 收益小（4.8%），是因为它的滑窗层限制了显存节省。博客同时说"在更高并发或更长上下文下 FP8 的显存节省会更有影响"，这是预期而不是测量，不能当成已有数据。</p>
+
+<h3 id="4-6-accuracy-protocol">4.6 精度评测的口径，以及两个反例</h3>
+
+<p>读精度结论前先看口径。该博客明确声明：<strong>所有精度评测用的都是 per-tensor 未校准（scale = 1.0）</strong>，理由是这是最简单的配置、任何用户写 <code>--kv-cache-dtype fp8</code> 就能复现，并且构成一个下界——"用了校准的结果只会更好"。评测用模型创建者建议的默认非贪心采样参数。在这个口径下的结果：</p>
+
+<ul>
+<li>推理类（短 prefill、长 decode）：Qwen3-30B-A3B-Thinking-2507 最多掉 1–2 分，最低恢复率 97%（GPQA:Diamond，BF16 模型）；Qwen3.5-27B 最多掉 0.7 分，最低恢复率 99%（AIME25，BF16 模型）。</li>
+<li>长上下文（openai/mrcr，重 prefill）：Llama-3.3-70B-Instruct 恢复基线 AUC@128k 的 97–98%；Qwen3-30B-A3B-Instruct-2507 的 AUC@256k 恢复约 94%（BF16 模型）到 98%（FP8 模型）；Qwen3.5-27B 在 1M 上完全恢复聚合 AUC。</li>
+</ul>
+
+<p>两个反例必须和上面的结论一起记。第一个是 <strong>Kimi-K2.5 配 FlashMLA 后端</strong>（H200）：未校准时各个长度桶上出现<strong>一致向下的偏移</strong>，聚合 AUC 降幅不大、误差带还重叠，但方向系统性为负。博客给的判据是：先用未校准的，因为简单且常常够用；但如果在真实负载上看到这种持续向下的偏移（而不是个别桶的噪声），就该做校准，尤其是用非标准注意力后端的模型。第二个反例就是 4.4 节的 head_dim = 256：decode 赢、prefill 输。</p>
+
+<p>所以"FP8 KV 精度无损"这句话在这份材料里是站不住的——94% 的 AUC 和 Kimi-K2.5 的系统性下移都写在同一篇里。</p>
+
+<h3 id="4-7-when-to-avoid">4.7 博客给的四条"什么时候别用"</h3>
+
+<p>这四条判据直接照引，因为它们正好对应前面各小节的机制：</p>
+
+<ol>
+<li><strong>上下文短（小于约 7k token）</strong>：FP8 有一个小的固定开销（截距差），短上下文下 BF16 的 ITL 可能还略快。</li>
+<li><strong>模型 head_dim = 256 且在意 prefill 时延</strong>：两级累加让长上下文的 TTFT 升到约 1.6 倍；关掉它能恢复速度，但必须仔细做精度验证。</li>
+<li><strong>未校准精度在你的负载上低于基线 95%</strong>：某些模型（例如 Kimi-K2.5 配 FlashMLA）用未校准 scale 会持续退化，应考虑在目标数据上校准。</li>
+<li><strong>模型有很多小窗口的滑窗层</strong>：FP8 的开销在那里摊不开；混合注意力模型优先用 <code>--kv-cache-dtype-skip-layers sliding_window</code>。</li>
+</ol>
+
+<p>第 1 条里的"约 7k"要按 4.3 节理解：它是 Llama-3.1-8B 在 H100 + FA3 + v0.19.1 上的盈亏点，换环境要重算。</p>
+
+<h2 id="5-silent-numerical-failures">5. "能跑但数值错"的三类故障</h2>
+
+<p>量化 KV 的典型失败不是报错，而是服务正常启动、请求返回 HTTP 200、答案却是错的。这类故障的共同结构是：<strong>字节本身完整，长度和 key 都对，但描述这些字节该怎么解释的元数据错了。</strong>它既不属于"没写完"，也不属于通常说的"错误数据"，而是"可解释，但解释错了"。<a href="semantics-and-costs.html#5-缓存不是持久化数据库">容量推导页第 5 节</a>讲的底线是不能把没写完或错误的数据当成命中；这里是第三种情形。</p>
+
+<h3 id="5-1-scale-dropped">5.1 scale 被静默丢弃，而启动日志区分不出来</h3>
+
+<p>一位报告者在 vLLM issue #54623 里记录了这样一个缺口。背景是：带校准 scale 的 checkpoint 会把 <code>k_scale</code>/<code>v_scale</code> 作为张量发出来（例子是 <code>unsloth/Qwen3.8-27B-NVFP4</code>，带 32 个这样的张量——每个全注意力层一对，并声明 <code>kv_cache_scheme: {dynamic: false, num_bits: 8, type: float}</code>）。但 checkpoint 里的名字是 <code>model.language_model.layers.11.self_attn.k_scale</code> 这种形式，运行时参数名是 <code>...self_attn.attn.k_scale</code>，中间需要一次改名映射。报告者定位到三处都没有做这件事：该模型家族的 <code>load_weights</code> 全部直接用裸的 <code>AutoWeightsLoader</code>、没有调用 <code>maybe_remap_kv_scale_name</code>；<code>AutoWeightsLoader</code> 自身也不调用它；对应的量化配置也不处理 KV scale 名字。结果是启动时只打印一条</p>
+
+<pre><code class="language-text">WARNING [kv_cache.py:151] Using KV cache scaling factor 1.0 for fp8_e4m3.
+If this is unintended, verify that k/v_scale scaling factors are properly set in the checkpoint.</code></pre>
+
+<p>然后就按 scale = 1.0 对外提供服务。</p>
+
+<p><strong>诊断陷阱在这里</strong>：报告者指出那条 warning 是 <code>warning_once</code>，而开启 MTP 投机解码时，draft 模型的注意力层本来就没有 scale——所以<strong>即使所有 target 层都正确加载了 scale，这条 warning 也会出现</strong>。启动日志无法区分"全部加载成功"和"一个都没加载"。能区分的只有 DEBUG 级别的逐权重加载日志：把 scale 张量改名到 vLLM 接受的路径后，<code>VLLM_LOGGING_LEVEL=DEBUG</code> 下能看到 32 条 <code>Loaded weight layers.N.self_attn.attn.k_scale with shape torch.Size([])</code>；用原始命名则一条都没有，也没有任何抱怨。</p>
+
+<p>报告者测得的影响（GSM8K、贪心、每组 n = 300、同镜像同 seed、MTP k = 3 全程开启，vLLM v0.27.1、RTX 5090、TP = 1、FLASHINFER 后端、Qwen3.8-27B NVFP4）：fp8 且 scale = 1.0 为 92.3%（两次不同启动精确复现）；fp8 加载校准 scale 为 93.7%；BF16 KV 对照为 94.5%（合并 n = 600）。他给的解释是，这个模型的校准 scale 约在 1.06–1.63（两份独立发布的校准结果小数点后 3–4 位一致），意味着各全注意力层的 K/V 幅值上界超过了 e4m3 能表示的 ±448，取 scale = 1.0 就会把超出部分截断。</p>
+
+<p>两条边界：这是<strong>社区报告的、在该版本上可复现的现象</strong>，该 issue 记录里只有报告者和一条贡献者评论（提供了一个 side-car 绕过方案），没有维护者确认，也没有合并记录，<strong>不要当成 vLLM 的当前行为</strong>。另外，1.4 个百分点不是"FP8 未校准的普遍代价"——它是一个模型、一个数据集、一种后端、一个 n = 300 的点。</p>
+
+<h3 id="5-2-encoding-variant">5.2 同名不同编码：HTTP 200，答案全错</h3>
+
+<p>vLLM issue #45562 是更极端的一例。环境是 8 张 MI300X（ROCm gfx942）、MiniMax-M3-MXFP8、TP = 8、TRITON_ATTN 后端、关闭前缀缓存。加上 <code>--kv-cache-dtype fp8</code> 后服务正常启动、请求全部返回 HTTP 200，但输出严重损坏：夹杂无关的题目片段、算术错误、重复到生成上限。</p>
+
+<p>根因不是未校准的 scale（报告者明确说那条 warning 一开始被怀疑，但不是原因），而是<strong>字节被按另一种 FP8 编码变体解释</strong>。在 gfx942 上平台的 FP8 类型是 <code>torch.float8_e4m3fnuz</code>，但该模型的稀疏注意力后端在重新解释按字节存放的 KV cache 时硬编码了 <code>torch.float8_e4m3fn</code>，而且 prefill/decode 的 wrapper 只把 <code>float8_e4m3fn</code> 和 <code>float8_e5m2</code> 当作 FP8。报告者的原话是：这两种编码不一样（FN and FNUZ do not have the same encoding），把 FNUZ 的字节按 FN 解释，会在稀疏注意力消费它们之前就改变了它们代表的数值。直接的 kernel 对照：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>KV 的解释方式</th><th>相对 L2 误差</th><th>余弦相似度</th><th>输出范数比</th></tr></thead>
+<tbody>
+<tr><td>按 FNUZ 正确解释</td><td>0.0387</td><td>0.9993</td><td>0.999×</td></tr>
+<tr><td>按 FN 硬编码解释</td><td>3.227</td><td>0.8748</td><td>4.066×</td></tr>
+</tbody>
+</table></div>
+
+<p>端到端（GSM8K、5-shot、temperature 0、全量 1,319 题）：FP8 KV 未修时 strict 0.0099 / flexible 0.0296；热修补这两个 Python 模块（同一镜像、不改其他配置）后 0.9575 / 0.9568；BF16 KV 参照 0.9666 / 0.9659。</p>
+
+<p>这个 issue 里最值得抄走的是<strong>验证方法</strong>。贡献者在后续的回归运行里，在 8 个 TP rank 上都加了运行时断言：backing storage 是 <code>torch.uint8</code>、<code>element_size = 1</code>、可以 view 成 <code>torch.float8_e4m3fnuz</code>；并且把编译好的 ROCm <code>reshape_and_cache_flash</code> kernel 写入的 128 个 K 值和 128 个 V 值，与 <code>input.to(torch.float8_e4m3fnuz).view(torch.uint8)</code> 的原生转换做<strong>逐字节零容差比较</strong>。同一次运行里采样到的 cache 张量是 634,355,712 B，BF16 等价物是 1,268,711,424 B，比值正好 2.0000——这也是"FP8 真的在用"的一个旁证。该运行的 GSM8K 是 strict 0.960576、flexible 0.959818。</p>
+
+<p>同样的边界：这是社区报告的、在该版本和该分支上可复现的现象；issue 里有贡献者提出的根因修复 PR 和 MI300X 回归测试，但<strong>本页不写它已合并</strong>。</p>
+
+<h3 id="5-3-mixed-precision-blocks">5.3 混合精度块里的残留字节</h3>
+
+<p>第三类来自按层跳过量化。一旦同一个块池里同时存在两种精度的块，一块被释放再分配给另一种精度的层时，残留字节就会被按新的 dtype 重新解释——这和 5.2 是同一种错误，只是触发源在块回收路径上。vLLM 文档给出的防护是：<strong>混合精度 KV cache 下，新分配的注意力块在使用前被自动清空</strong>，并且在流水并行下这一行为在所有 stage 间协调，包括本地 KV 只有一种精度的 stage。</p>
+
+<p>这一条标为<strong>文档描述的防护</strong>：本页没有核对实现，也不推断块池的内部组织方式。要在本地确认它，手段仍然是固定 seed 的精度对照加上对分配路径的检查。</p>
+
+<h3 id="5-4-checklist">5.4 怎样证明量化真的按预期生效</h3>
+
+<p>把上面三节的手段合成一张清单。顺序是从"配置说了什么"走到"数值真的对"，每一级都能独立失败：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>要证明什么</th><th>怎么看</th><th>为什么不能用更弱的证据</th></tr></thead>
+<tbody>
+<tr><td>请求的粒度与 dtype 生效了</td><td>核对启动参数与模型侧声明（如 <code>kv_cache_scheme</code> 的 <code>num_bits</code>、<code>type</code>、<code>dynamic</code>），以及 per-head 是否满足后端限制</td><td>配置被接受不代表权重侧的产物被用上</td></tr>
+<tr><td>校准 scale 真的加载了</td><td>DEBUG 级别的逐权重日志，<strong>数条数</strong>（例如应有 32 条 <code>k_scale</code>/<code>v_scale</code>），而不是看有没有 warning</td><td>那条 warning 是 <code>warning_once</code>，且投机解码的 draft 层本来就没有 scale，成功与失败会打出同一条</td></tr>
+<tr><td>字节宽度与编码变体与平台一致</td><td>运行时断言：backing storage 是 <code>uint8</code>、<code>element_size = 1</code>、能 view 成平台的 FP8 dtype；再把 kernel 写入的若干 K/V 值与原生转换逐字节零容差比较</td><td>名字里都写着"fp8"的两种编码会让同样的字节代表不同数值，而服务不会报错</td></tr>
+<tr><td>容量真的省了</td><td>比对同配置下 cache 张量的字节数与 BF16 等价物（例如比值 2.0000），并把分组元数据按第 3 节的方法算进去</td><td>标称位宽不等于实际字节；低位宽分组量化的元数据能占 payload 的 25%–50%</td></tr>
+<tr><td>输出质量没塌</td><td>固定 seed 的端到端对照：短任务（如 GSM8K，贪心）加长上下文检索（如 needle-in-a-haystack 或 MRCR 的 AUC），并与 BF16 同配置对照</td><td>短任务正常不能排除长上下文的累加精度问题（91% → 13% 就是只在 128k 上暴露的）</td></tr>
+<tr><td>混合精度下没有残留字节</td><td>按 5.3 节核对新分配块的清零行为，并在开关 skip-layers 的两种配置下各做一次精度对照</td><td>这类错误只在块被跨精度复用时出现，概率性地影响部分请求</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="6-selection-vs-prefix-reuse">6. 选择性保留与前缀复用的冲突</h2>
+
+<p>前缀缓存的前提只有一句：<strong>同一段前缀在任何请求里产生的 KV 字节都相同</strong>。只有这样才能按 hash 命中、按块共享。下面三种方法各自以不同的方式破坏这个前提。</p>
+
+<h3 id="6-1-h2o">6.1 H2O：累计注意力分数，预算一半给 heavy hitter、一半给最近 token</h3>
+
+<p>H2O 的出发点是注意力矩阵很稀疏。论文用预训练 OPT 在 Wiki-Text-103 验证集上做零样本推理，把每一行最大值的 1% 作为阈值统计稀疏度，发现几乎所有层的稀疏度都超过 95%。进一步，它观察到各 token 的<strong>累计注意力分数</strong>服从幂律分布，存在一小批对生成至关重要的 token，论文称为 heavy hitter（H2）；把这批 token 遮掉，精度会急剧下降。</p>
+
+<p>算法把淘汰形式化为：保留集合大小恒定（|S<sub>i</sub>| = k），每一步最多淘汰一个（|S<sub>i</sub> \ S<sub>i−1</sub>| ≤ 1），被淘汰的那个是使保留集合得分最大化的选择。实际用的是<strong>局部统计</strong>——每个 decode 步只把已经出现过的 token 的注意力分数累加起来；论文说这与用上未来 token 的信息同样有效。预算的分配是：<strong>H2O 把缓存预算均分给 H2 和最近的 KV</strong>。消融证明两半都要：OPT-30B、20% 预算下，只用"最近窗口"（Local）这一半，或在其他稀疏注意力模式上不加 H2，都会显著掉点（论文报告 strided 与 fixed 两种稀疏注意力在 20% 预算下相对全量最多掉 35%，加上 H2 后才追平全量）。实现上有一个值得注意的细节：淘汰时不做内存搬移，直接把新来的 KV 填进空出的槽位。</p>
+
+<p>"20% 预算追平全量"这个结论的适用范围要写清：它来自 OPT、LLaMA、GPT-NeoX（6.7B–175B）在 lm-eval-harness 与 HELM 的八个任务上的评测，<strong>这些是短序列任务</strong>。吞吐数字的前提更要注意：H2O 的实现建在 FlexGen 之上，T4（16GB）与 A100（80GB）上用提示填充到同长度的合成负载；"相比 FlexGen / DeepSpeed / Accelerate 最高快 3× / 29× / 29×"的收益来源被论文自己写明是两条——<strong>可以用更大的 batch</strong>，以及<strong>从需要 CPU offload 变成不需要</strong>，而不是注意力算得更快。同 batch 下相对 FlexGen 的延迟改善是 1.1–1.9×。</p>
+
+<p>对存储来说，关键的一点是：保留集合由累计注意力分数决定，而分数来自 query，query 取决于整条序列（包括后面的问题和已生成的 token）。于是"这份文档保留了哪些 token"是<strong>请求相关</strong>的。</p>
+
+<p>还有一个与 kernel 的约束值得讨论，但材料里没有正面陈述，所以只能停在讨论层面：H2O 在<strong>每个 decode 步</strong>都需要当前 query 对 cache 内各 key 的归一化注意力分数并累加，也就是需要显式的注意力分数；而高性能注意力实现的一条主要思路是不物化完整的注意力矩阵。H2O 的参考实现建在 FlexGen / HuggingFace 之上这一点与这个方向一致，但本页读到的六篇论文和两个 issue 里没有任何一句直接给出兼容性结论，所以不要写成"H2O 不能用某种融合 kernel"。</p>
+
+<h3 id="6-2-snapkv">6.2 SnapKV：观察窗投票，选择结果随指令变化</h3>
+
+<p>SnapKV 把代价压到了一次。它的观察是：把输入按 128 token 分窗后统计，<strong>最后一个窗口</strong>识别出的重要注意力特征，与真正生成时用到的高度重合，并且在生成的若干个 128-token 窗口内保持一致。于是算法只做一次：对观察窗内的 query（实验用 16 或 32 条）在 prefix 的 key 上算一次注意力权重，沿 query 维求和得到每个 prefix 位置的"票数"，做一次 1D pooling 做聚类，取 top-k（k 由目标容量减去观察窗大小决定），最后把选中的 prefix KV 与<strong>整个观察窗的 KV</strong> 拼起来作为新的 cache。伪代码里还有一个前置判断：prompt 长度小于目标容量时原样返回，不压缩。</p>
+
+<p>效率是真的。LWM-Text-Chat-1M、单张 A100-80GB、原生 HuggingFace 实现，prompt KV 容量设 1024、pooling kernel 5、观察窗 16 时，文档长度能推到 380k token（论文称这是单卡能处理的最长内容），而原实现在 33k 输入时就 OOM。</p>
+
+<p>但对存储最要紧的是它的一个<strong>负面观测</strong>（§4.2.1，Mistral-7B-Instruct-v0.2，QMSum / Openreview / SPACE 三个长文档 QA 数据集）：用<strong>同一份文档配不同指令</strong>，分别按各自的"指令+回答"观察窗选出重要特征，再两两计算命中率，结果呈下降趋势。论文的结论句是：重要注意力特征会随指令改变，这"挑战了那些依赖固定重要性权重或固定策略的静态压缩方法的有效性"。另一方面（§4.2.2），指令放在长上下文的开头还是结尾，命中率都很高——所以变量是<strong>指令内容</strong>，不是指令位置。</p>
+
+<p>推论很直接：<strong>文档 A 配指令甲压出来的 KV，不能安全地给文档 A 配指令乙用。</strong>作者自己还声明了两条边界：SnapKV 只作用于生成阶段使用的 KV，<strong>不减少 prompt 本身的 prefill 代价</strong>；它也不能让本来长上下文能力差的模型变好。</p>
+
+<h3 id="6-3-streamingllm">6.3 StreamingLLM：sink 是位置，不是语义</h3>
+
+<p>StreamingLLM 处理的是另一个问题：纯窗口注意力在文本长度超过 cache 容量、首个 token 被淘汰的那一刻就崩。Llama-2-13B 在 PG19 测试集第一本书（65K token）上，0 + 1024 配置（纯窗口）的困惑度是 5158.07，而保留 4 个初始 token 的 4 + 1020 是 5.40。</p>
+
+<p>崩溃的原因是 softmax 的分母：初始 token 的 KV 被移除后，分母里少了一大块，注意力分数的分布被整体改变。论文把这个现象命名为 attention sink——softmax 要求所有被关注 token 的权重和为 1，模型必须把多余的注意力"倒"到某处；而由于自回归的顺序性，初始 token 对所有后续位置都可见，最容易被训练成这个水槽。</p>
+
+<p>两组实验把"位置"和"语义"分开了。第一，把前四个 token 换成换行符 <code>\n</code>，困惑度仍恢复到 5.60，说明起作用的是<strong>绝对位置</strong>而不是语义内容。第二，sink 的数量有门槛：Llama-2-7B 在 0 + 4096 / 1 + 4095 / 2 + 4094 / 4 + 4092 / 8 + 4088 下分别是 3359.95 / 11.88 / 10.51 / 9.59 / 9.54——一个或两个不够，四个基本够，再加收益很小。论文还验证了假设的另一面：预训练时在所有样本开头加一个可学习的 sink token，之后只留这一个 sink 就能稳定流式生成。</p>
+
+<p><strong>对存储最关键的一条</strong>是位置的赋值方式：StreamingLLM 按 <strong>cache 内的位置</strong>而不是原文位置赋予位置信息。论文的例子是，cache 里是 [0, 1, 2, 3, 6, 7, 8] 且正在解码第 9 个 token 时，赋予的位置是 [0, 1, 2, 3, 4, 5, 6, 7]，而不是原文位置 [0, 1, 2, 3, 6, 7, 8, 9]。对 RoPE，它缓存的是<strong>旋转之前</strong>的 K，每个解码步再对 rolling cache 里的 key 施加位置变换。于是同一个 token 最终参与计算的 K，取决于在它之前淘汰掉了多少个 token，也就是取决于淘汰历史。</p>
+
+<p>作者自己强调的边界必须一起写：StreamingLLM <strong>不扩展模型的上下文长度</strong>，它做到的是"从 cache 里的 token 稳定地生成连贯文本"。它的消融表还显示增大 cache 并不单调降低困惑度，论文把这归为"模型可能没有充分利用它收到的全部上下文"。所以"能处理 400 万 token"指的是流式困惑度稳定，<strong>不等于</strong>能检索 400 万 token 里任意位置的信息。效率上，相对唯一质量可接受的基线（滑窗 + 重算）报告了最高 22.2× 的每 token 加速（A6000、Llama-2-7B/13B、HuggingFace 实现），显存与该基线相当。</p>
+
+<h3 id="6-4-four-conclusions">6.4 四条兼容性结论（推导）</h3>
+
+<p>还有一条外部证据把"依赖 query 的淘汰不能离线做"钉得很死。CacheGen 在实验里要和 H2O 比较，于是它写明：H2O 需要 prompt 的 query 张量来算注意力分数以决定丢哪些 token，而<strong>这些 query 在离线压缩阶段并不存在</strong>；因此他们实现了一个<strong>理想化版本</strong>的 H2O，在离线压缩阶段就把 prompt 的 query 张量拿来用。论文在相关工作一节里把这类方法整体概括为"都需要知道 query，否则有丢掉重要 token 的风险"，并把"自己的压缩不需要知道 query/prompt"列为区别。</p>
+
+<p>把以上材料合起来，得到四条结论。<strong>这四条是本页的推导，不来自任何单篇论文</strong>：</p>
+
+<ol>
+<li>与分页和前缀缓存最兼容的，是"每个 token 的字节只由它自己和模型级常量决定"的方案——per-token 量化、离线校准的 per-channel 量化、per-tensor / per-head FP8 都满足。</li>
+<li>需要跨 token 分组统计的方案（如 KIVI 的 K 组）要求<strong>组边界与块或 chunk 边界对齐</strong>（G 整除 chunk 的 token 数）；否则同一段前缀在不同切分下会被分到不同的组里，产生不同的字节。这正是<a href="model-variants.html#1-总览六类差异一张表">model-variants 总览表</a>里"KV 量化：同原结构，但格式必须一致"那一格需要补的条件子句。顺带，KIVI 的全精度残差窗口是一段随流前进的运行时状态，不是前缀的函数，落盘时要和已量化部分分开对待。</li>
+<li>依赖 query 的选择（H2O、SnapKV）在定义上不是前缀的函数，<strong>不应该作为可共享对象落盘</strong>，除非把"选择结果"连同 query 或指令的指纹一起纳入 key——那样做之后它也就不再是一个能被广泛共享的前缀对象了。</li>
+<li>重新编号位置的方案（StreamingLLM）产生的不是"前缀的 KV"，而是"某一条流的运行时状态"。它和混合状态模型的处境相同：按<a href="model-variants.html#4-混合状态模型只能存检查点">model-variants 第 4 节</a>的说法，这类状态只能在边界存检查点，不能按 chunk 拼接。</li>
+</ol>
+
+<p>第 3 条和<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">复用五项检查</a>的关系是：那五项默认了"同样的输入产生同样的 KV"。本节给出的三种情况破坏的正是这个默认前提——KV 内容依赖后文或 query、依赖淘汰历史、以及 K 存的是旋转前还是旋转后。</p>
+
+<h2 id="7-wire-format-coding">7. 传输态编码</h2>
+
+<h3 id="7-1-cachegen-encoder">7.1 三步编码，以及它依赖的三条分布性质</h3>
+
+<p>CacheGen 的编码器不保持张量格式，三步各对应一条经验观察。本页只讲机制与它对格式身份的影响，成本账见<a href="../05-transfer/transport-and-lifetime.html#6-2-same-start-same-end">传输页 6.2 节</a>。</p>
+
+<p><strong>第一步，锚点与差值。</strong>观察是 token 维局部性：同层同 channel 内相邻 token 的 K/V 取值更接近，差值的方差比原值低 2.4–2.9×（在两个 Llama 模型、LongChat 的 100 条 9.2K–9.6K 上下文上测得）。于是把上下文按<strong>每 10 个连续 token 一组</strong>，组内第一个 token 作为锚点（anchor token）独立压缩，其余 token 只记录相对锚点的差值。论文特别说明这与视频编码的区别：<strong>不是逐对相邻 token 做差分，而是组内所有 token 都参照同一个锚点</strong>，这样组内的编码和解码可以并行。</p>
+
+<p><strong>第二步，按层差异化量化。</strong>观察是浅层的损失对输出质量影响远大于深层。于是把 transformer 层等距分成三组（前 1/3、中 1/3、后 1/3），量化 bin 由浅到深逐渐变大（论文给的默认参数是 0.5、1、1.5）。锚点 token 仍用 8-bit 这类较高精度，因为它影响同组所有差值的分布。</p>
+
+<p><strong>第三步，算术编码。</strong>算术编码要高效就需要准确的、低熵的概率分布。观察是按 channel 或按 layer 分组比按 token 位置分组更能降低熵。于是编码器<strong>离线为每个 channel-layer 组合各统计一套概率分布</strong>（差值张量一套，锚点张量另一套），并对同一个 LLM 产出的所有 KV 都用这套分布；论文用修改过的算术编码库配 CUDA 加速，并实测这比"用一个全局分布"最多小 53%。</p>
+
+<p>论文自己说明这三条是经验观察，"本质上很难证明它们适用于任何 LLM"。<strong>推导</strong>：概率表是模型级产物，所以同一段比特流只对"同一模型的同一套概率表"有效。换模型、重新统计概率表、改了层分组或量化等级，比特流都不可互换。这意味着传输态对象的 key 里必须带上模型身份与概率表版本，而这几项都不在运行态 KV 的格式身份里——<strong>传输态对象和运行态 KV 需要两套格式描述</strong>。</p>
+
+<h3 id="7-2-streaming-and-fallback">7.2 分块流式与降级重算，以及降级路径的串行依赖</h3>
+
+<p>上下文被切成 chunk（论文实验默认 1.5K token），每个 chunk 离线编成多个压缩等级的比特流。运行时逐块发送，按上一块实测的吞吐为下一块选配置——可以选某个编码等级，也可以<strong>选"发文本、让 LLM 重算这一块"</strong>。论文说这种反应最多滞后一个 chunk，因为每个 chunk 只是整份 KV 的一小部分。chunk 之间独立可解码的条件是"chunk 比一个 token 组更长"：一个 token 的编码只依赖它自己和它与所在组锚点的差值，所以不同 chunk 可以用不同的编码等级发送。</p>
+
+<p>但是<strong>重算路径不独立</strong>。论文写明：某个 chunk 以文本形式发送时，LLM 要基于<strong>前面已经收到并解码的 chunk 的 KV</strong> 来计算它的 K 和 V。所以降级不是"这一块变便宜了"，而是"这一块必须等前面的块就位之后才能开始算"。这一点在排时间线时很容易漏掉：前面还在传，后面这块就算有了文本也动不了。</p>
+
+<p>论文也给了另一头的退路：上下文短于 1K token 时，CacheGen 会自动退回直接加载文本，因为那样 TTFT 更低。</p>
+
+<h3 id="7-3-results-and-boundaries">7.3 结果，以及作者自己列的边界</h3>
+
+<p>硬件与数据集条件：一台装四张 NVIDIA A40 的服务器，384GB 内存，两颗 Intel Xeon Gold 6130；评测覆盖 7B 到 70B 的多个模型和四个长上下文数据集，共 662 条上下文（1.4K 到 16K token）。</p>
+
+<p>在<strong>固定 3 Gbps</strong> 带宽下的结果：相对"直接传文本让模型重算"的基线，TTFT 降低 3.1–4.7×；相对默认量化基线降低 3.2–3.7×；<strong>即使相对 8-bit 量化这种几乎无损的压缩，仍有 1.67–1.81×</strong>。带宽占用方面，相对默认量化基线把 KV 尺寸降低 3.5–4.3×，质量相当。质量退化的口径是：accuracy 下降不超过 2%，F1 低于 0.1%，困惑度低于 0.1。叠加在已被 context 压缩方法处理过的 KV 之上还能再压：相对 H2O 的量化 KV 小 3.5–4×，相对 LLMLingua 的小 3.3–4.2×。离线编码延迟约 200 ms，且尽管要存多个压缩等级，总存储量与量化基线相当。自适应的效果：在每个 chunk 的带宽从 0.1–10 Gbps 的分布中采样的 trace 下（每点对 20 条 trace 平均，LongChat 数据集），TTFT 的服务目标设为 1 s 时，违约率从 81% 降到 8%（质量相同）；目标设为 0.5 s 时，违约率比量化基线低 60%。</p>
+
+<p>作者在讨论与局限一节里自己写明的边界，必须和上面的倍数一起记：</p>
+
+<ul>
+<li><strong>没有在很高端的 GPU 配相对低带宽的组合上验证优势</strong>——作者承认那种情形下 CacheGen 可能不会显著优于直接传文本的基线。</li>
+<li><strong>没有在 OPT-175B 这类超大模型上评测</strong>（受显存限制）。</li>
+<li>与 H2O 的对比用的是<strong>理想化的 H2O</strong>（离线阶段就能看到 prompt 的 query，见 6.4 节）。</li>
+<li>他们也声明与运行态量化是互补关系：量化之后 CacheGen 仍然可以做差值编码和算术编码。</li>
+</ul>
+
+<p>最后一条带来一个实践上的要点：<strong>两类压缩可以叠加</strong>，8-bit 量化之上还有 1.67–1.81× 的 TTFT 收益；但叠加之后对象的格式身份要同时包含运行态的量化描述和传输态的编码描述，缺一边都会在跨实例复用时出错。</p>
+
+<h2 id="exercises">练习</h2>
+<p>四题的数值和前提都写在题干里，方法分别对应第 3 节、第 4 节、第 5 节和第 6 节。</p>
+
+<p><strong>题 1（字节账与实际压缩比）</strong><br />
+一个同构全注意力模型：L = 64 层，H<sub>KV</sub> = 8，<code>head_dim</code> = 128，BF16 基线每元素 2 B。沿用本页第 3.1 节的记账假设：scale 与 zero-point 各按 FP16 存、一组共 4 B；per-head FP8 的 scale 存在模型参数里，按每个 4 B 估算。<br />
+(a) 算出每 token 的 K+V 元素数与 BF16 字节数；再分别算出 per-head FP8、INT4（G = 32）、INT2（G = 32）、INT2（G = 128）四种方案的每 token payload、元数据、等效位宽和相对 BF16 的实际压缩比。本题的低位宽分组采用 KIVI 式方向：K 沿 token 轴每 G 个 token 一组，V 沿 channel 轴每 G 个元素一组；序列长度能被 G 整除时，两者摊到每 token 的组数都是"每 token 元素数 ÷ G"，按这一式算组数即可。<br />
+(b) 把 (a) 的四种方案换算成 16,384 token 的总字节（用 GiB 或 MiB 表示），并与 BF16 的总量对照。<br />
+(c) 按 (a)(b) 的结果，字节上最省的是哪一种？为什么不能只按字节选 G？请引用本页给出的具体消融数据，并说明"把 G 开大"除了精度之外还会影响什么复用条件。</p>
+
+<p><strong>题 2（FP8 盈亏点与是否该开）</strong><br />
+(a) 用本页 4.2 节给的 H100 + FA3（vLLM fork）+ Llama-3.1-8B、v0.19.1 的系数（BF16 斜率 4.37×10<sup>−5</sup> ms/token、截距 6.44 ms；FP8 斜率 2.37×10<sup>−5</sup>、截距 6.58 ms）算盈亏点，写出量纲，并与博客表格的 7,010 比较。<br />
+(b) 现在换一组<strong>为本题设定的</strong>测量结果（某硬件、某后端、某版本，条件自定但要在答案里写明它必须被记录）：BF16 斜率 9.00×10<sup>−6</sup> ms/token、截距 4.00 ms；FP8 斜率 7.20×10<sup>−6</sup>、截距 4.05 ms。求盈亏点。若线上输入长度中位 12,000 token、p95 为 40,000 token，分别算出这两个长度下两种配置的 ITL，判断"按单请求 ITL 看是否值得开 FP8"。<br />
+(c) 仅凭 (b) 的 ITL 结论就决定不开 FP8，会漏掉哪些收益与风险？请至少说明三项，并指出每一项需要什么证据才能定论。<br />
+(d) 为什么 7,000 这个数不能搬到别的模型或硬件上？用本页版本表里的具体数字说明。</p>
+
+<p><strong>题 3（症状判别）</strong><br />
+下面三组症状相互独立。对每一组：判断它属于本页第 5 节的哪一类故障，写出下一步要做的<strong>一项</strong>最有判别力的验证，并说明为什么更弱的证据不够。<br />
+甲：启用 <code>--kv-cache-dtype fp8</code>，启动日志里只有一条 "Using KV cache scaling factor 1.0 for fp8_e4m3" 的 warning；该部署同时开了 MTP 投机解码；HTTP 全部 200；GSM8K 比 BF16 对照低约 2 个百分点。<br />
+乙：HTTP 全部 200，服务无报错，但 GSM8K strict 接近 0，输出夹杂无关题目片段并重复到生成上限；去掉 <code>--kv-cache-dtype fp8</code> 后恢复正常；平台是 ROCm gfx942，用的是某个模型专用的稀疏注意力后端。<br />
+丙：用 <code>--kv-cache-dtype-skip-layers</code> 跳过了部分层之后，出现偶发的、只影响一部分请求的异常回答；相同输入重跑有时正常。<br />
+另外回答：这三组里哪一组的结论可以写成"某框架当前版本的行为"？为什么？</p>
+
+<p><strong>题 4（能不能当共享前缀对象落盘）</strong><br />
+一个跨实例的 KV 对象存储要决定哪些压缩后的 KV 可以作为<strong>可共享的前缀对象</strong>落盘。对下面四种产物分别回答：能否作为可共享前缀对象；如果能，key 或格式描述里必须补进哪些字段；如果不能，说明是哪一条前提被破坏。<br />
+甲：per-attention-head FP8，scale 来自离线校准产物。<br />
+乙：KIVI 式的在线分组量化——K 沿 channel、每 32 个 token 一组，外加一个长度 128 的全精度残差窗口。<br />
+丙：SnapKV 压过的 prompt KV（观察窗包含用户的指令）。<br />
+丁：CacheGen 编出来的比特流。<br />
+最后：把 KV 先做 8-bit 运行态量化、再做 CacheGen 编码，这个对象的格式描述需要包含哪两套信息？</p>
+</section>
+
+<section id="answers">
+<details><summary>参考解答（先独立做完再展开）</summary>
+
+<h3 id="ans-1">题 1</h3>
+<p><strong>(a)</strong> 每 token 的 K+V 元素数：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>2</mn><mo>&#215;</mo><mn>64</mn><mo>&#215;</mo><mn>8</mn><mo>&#215;</mo><mn>128</mn><mo>=</mo><mn>131072</mn><mtext>&#160;个元素/token</mtext></math>
+</div>
+<p>BF16：131,072 × 2 B = 262,144 B = 256 KiB/token。四种方案：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>方案</th><th>payload / token</th><th>元数据 / token</th><th>合计 / token</th><th>等效位宽</th><th>实际压缩比</th></tr></thead>
+<tbody>
+<tr><td>per-head FP8</td><td>131,072 B = 128 KiB</td><td>0（整模型 2 × 64 × 8 = 1,024 个 scale，约 4,096 B，与 token 数无关）</td><td>131,072 B</td><td>8 bit</td><td>2.0×</td></tr>
+<tr><td>INT4，G = 32</td><td>131,072 × 4 ÷ 8 = 65,536 B = 64 KiB</td><td>131,072 ÷ 32 = 4,096 组 × 4 B = 16,384 B = 16 KiB</td><td>81,920 B = 80 KiB</td><td>81,920 × 8 ÷ 131,072 = 5 bit</td><td>262,144 ÷ 81,920 = 3.2×</td></tr>
+<tr><td>INT2，G = 32</td><td>32,768 B = 32 KiB</td><td>16,384 B</td><td>49,152 B = 48 KiB</td><td>3 bit</td><td>262,144 ÷ 49,152 ≈ 5.33×</td></tr>
+<tr><td>INT2，G = 128</td><td>32,768 B</td><td>1,024 组 × 4 B = 4,096 B</td><td>36,864 B = 36 KiB</td><td>2.25 bit</td><td>262,144 ÷ 36,864 ≈ 7.11×</td></tr>
+</tbody>
+</table></div>
+<p>注意 INT4/G = 32 的 3.2× 与本页 3.3 节在 L = 32 的参考模型上得到的 3.2× 相同——因为压缩比只取决于位宽与 G，不取决于层数和 head 数。</p>
+<p><strong>(b)</strong> 乘 16,384 token：</p>
+<ul>
+<li>BF16：16,384 × 262,144 B = 4,294,967,296 B = 4 GiB。</li>
+<li>per-head FP8：16,384 × 131,072 B = 2,147,483,648 B = 2 GiB（加上约 4 KiB 的模型级常量）。</li>
+<li>INT4，G = 32：16,384 × 81,920 B = 1,342,177,280 B = 1.25 GiB。其中 payload 1 GiB、元数据 0.25 GiB。</li>
+<li>INT2，G = 32：16,384 × 49,152 B = 805,306,368 B = 768 MiB = 0.75 GiB，元数据占 256 MiB。</li>
+<li>INT2，G = 128：16,384 × 36,864 B = 603,979,776 B = 576 MiB = 0.5625 GiB，元数据占 64 MiB。</li>
+</ul>
+<p>对照 4 GiB 可复核压缩比：4 ÷ 1.25 = 3.2；4 ÷ 0.75 ≈ 5.33；4 ÷ 0.5625 ≈ 7.11，与 (a) 一致。</p>
+<p><strong>(c)</strong> 字节上最省的是 INT2 / G = 128（2.25 bit 等效位宽，7.11×），因为元数据从 16 KiB/token 降到 4 KiB/token。但不能只按字节选 G，有两类原因。</p>
+<p>精度上，KIVI 的消融给了具体数字：固定残差长度 R = 128，Llama2-13B 在 GSM8K 上 G 取 32 / 64 / 128 分别是 20.77 / 21.00 / 17.29——G 开到 128 明显掉点。同一篇还显示完全没有全精度残差窗口的模拟 2 bit（K per-channel、V per-token）在同模型同任务上只有 12.21，而 KIVI-2 是 20.77、16 bit 是 22.67。这些都是单模型单任务的消融，不能外推成"G = 128 一定不行"，但足以说明"省元数据"和"保精度"是在同一个旋钮上反向拉扯。</p>
+<p>复用上，按本页 6.4 节第 2 条：跨 token 分组的方案要求组边界与块或 chunk 边界对齐。G 变大意味着对齐的粒度变粗——能被共享的前缀长度必须是 G 的整数倍（并与 chunk 的 token 数相容），否则同一段前缀在不同切分下会落进不同的组，产生不同的字节。另外 KIVI 的全精度残差窗口是随流前进的运行时状态，不是前缀的函数，落盘时要与已量化部分分开处理。</p>
+
+<h3 id="ans-2">题 2</h3>
+<p><strong>(a)</strong></p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>x</mi><mtext>be</mtext></msub><mo>=</mo><mfrac><mrow><mn>6.58</mn><mo>&#8722;</mo><mn>6.44</mn></mrow><mrow><mn>4.37</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup><mo>&#8722;</mo><mn>2.37</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup></mrow></mfrac><mo>=</mo><mfrac><mn>0.14</mn><mrow><mn>2.00</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>5</mn></mrow></msup></mrow></mfrac><mo>=</mo><mn>7000</mn></math>
+</div>
+<p>量纲是 ms ÷ (ms/token) = token，所以结果是 7,000 token。博客表格给 7,010，吻合（差异来自拟合系数的有效位数）。</p>
+<p><strong>(b)</strong></p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>x</mi><mtext>be</mtext></msub><mo>=</mo><mfrac><mrow><mn>4.05</mn><mo>&#8722;</mo><mn>4.00</mn></mrow><mrow><mn>9.00</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>6</mn></mrow></msup><mo>&#8722;</mo><mn>7.20</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>6</mn></mrow></msup></mrow></mfrac><mo>=</mo><mfrac><mn>0.05</mn><mrow><mn>1.80</mn><mo>&#215;</mo><msup><mn>10</mn><mrow><mo>&#8722;</mo><mn>6</mn></mrow></msup></mrow></mfrac><mo>&#8776;</mo><mn>27778</mn><mtext>&#160;token</mtext></math>
+</div>
+<p>两个长度下的 ITL：</p>
+<ul>
+<li>12,000 token：BF16 = 9.00×10<sup>−6</sup> × 12,000 + 4.00 = 0.108 + 4.00 = 4.108 ms；FP8 = 7.20×10<sup>−6</sup> × 12,000 + 4.05 = 0.0864 + 4.05 = 4.1364 ms。<strong>FP8 略差</strong>（慢约 0.028 ms/token，0.7%）。</li>
+<li>40,000 token：BF16 = 0.36 + 4.00 = 4.360 ms；FP8 = 0.288 + 4.05 = 4.338 ms。<strong>FP8 略好</strong>（快约 0.022 ms/token，0.5%）。</li>
+</ul>
+<p>结论：中位长度 12,000 远低于盈亏点 27,778，p95 的 40,000 才刚过线，而且两侧的差都在 1% 以内。<strong>仅按单请求 ITL 看，这组系数下开 FP8 的收益可以忽略</strong>。还要写明必须一起记录的条件：GPU 型号、注意力后端、引擎版本、scale 粒度与是否校准、是否跳层——缺任何一项，这组斜率和截距都没法被别人复用或复核。</p>
+<p><strong>(c)</strong> 至少三项：</p>
+<ol>
+<li><strong>容量与并发收益</strong>。FP8 把每个缓存 token 的字节减半，调度器能塞进更多并发请求。本页 4.5 节的对照里，并发 1 下斜率降到 54% 的 Llama-3.1-8B，在并发 8、约 20k 输入的负载下得到 +14.9% 的输出吞吐和 −13.0% 的总时长。<strong>需要的证据</strong>：在目标并发与长度分布下的端到端吞吐、时长与 ITL 对照，而不是并发 1 的斜率。</li>
+<li><strong>存储与网络侧的字节</strong>。运行态量化同时减小远端对象、网络传输和 H2D 的字节（本页 1.2 节的表）。<strong>需要的证据</strong>：对象大小、网络段与 H2D 段的分段时延，按<a href="../05-transfer/transport-and-lifetime.html#7-observability">传输页第 7 节</a>的分段方式记录。</li>
+<li><strong>精度风险，而且分长短两种</strong>。未校准（scale = 1.0）是最坏情况口径；某些模型配非标准注意力后端会出现跨长度桶的系统性下移（Kimi-K2.5 配 FlashMLA 的例子）。长上下文还有累加精度问题：128k needle-in-a-haystack 曾从 BF16 的 91% 掉到 FP8 的 13%，两级累加修到 89%。<strong>需要的证据</strong>：固定配置下的短任务对照加长上下文检索对照，并记录是否校准、后端与版本。</li>
+<li>（补充）<strong>prefill 侧的代价</strong>。若模型 head_dim = 256，两级累加会把 TTFT 的二次项系数抬到约 1.6 倍。<strong>需要的证据</strong>：对 TTFT 拟合二次模型，而不是只看 ITL。</li>
+</ol>
+<p><strong>(d)</strong> 同一个 Llama-3.1-8B，在 v0.10.2 上盈亏点是 24,889 token（FP8 斜率为 BF16 的 63%），在 v0.19.1 上是 7,010（54%），差了三倍以上。gpt-oss-20b 更极端：v0.10.2 上盈亏点 741,565 token、斜率 96%（几乎拿不到任何 decode 收益），v0.19.1 上 22,109、80%，再跳过滑窗层后 7,659、71%。所以这些数字是"该硬件 + 该后端 + 该版本 + 该模型"的联合结果，"96% 斜率"是修复前的状态而不是 FP8 的固有性质；换任何一项都要重测。</p>
+
+<h3 id="ans-3">题 3</h3>
+<p><strong>甲：scale 被静默丢弃（本页 5.1 节）。</strong>症状全部对上：服务正常、返回 200、精度小幅下降（报告者测得 92.3% 对校准后 93.7%、BF16 94.5%，约 1.4 个百分点）。<strong>下一步验证</strong>：打开 DEBUG 级别的权重加载日志，<strong>数</strong> <code>Loaded weight ... k_scale / v_scale</code> 的条数，和 checkpoint 里声明的 scale 张量个数对比（报告者的例子是 32 个，对应 16 个全注意力层各一对）。<strong>为什么更弱的证据不够</strong>：那条 "scaling factor 1.0" 的 warning 是 <code>warning_once</code>，而开了 MTP 时 draft 模型的注意力层本来就没有 scale，所以成功和失败会打出同一条 warning——启动日志在这里没有判别力。若要进一步确认，可做报告者用过的对照：把 scale 张量改名到运行时参数路径，看是否出现加载日志且精度随之变化。</p>
+<p><strong>乙：字节被按另一种 FP8 编码变体解释（本页 5.2 节）。</strong>"启动正常、HTTP 200、答案近乎全错、去掉量化就恢复"正是这一类的指纹；精度不是小幅下降而是塌掉（报告者测得 strict 0.0099 对 BF16 的 0.9666）。<strong>下一步验证</strong>：加运行时断言——KV 的 backing storage 是 <code>torch.uint8</code>、<code>element_size = 1</code>、能 view 成<strong>平台返回的</strong> FP8 dtype；并把 kernel 实际写入的若干 K/V 值与 <code>input.to(平台 dtype).view(torch.uint8)</code> 的原生转换做逐字节零容差比较。<strong>为什么更弱的证据不够</strong>：配置里写了 fp8、日志里没有报错、甚至 cache 张量的大小正好是 BF16 的一半（本页引的那次运行是 634,355,712 B 对 1,268,711,424 B，比值 2.0000），这些都只能说明"确实在用 8 位存"，不能说明"读的时候按正确的编码解释"。</p>
+<p><strong>丙：混合精度块里的残留字节（本页 5.3 节）。</strong>"偶发、只影响部分请求、重跑可能正常"与"块被跨精度复用"这个触发条件一致——只有当一块先被一种精度的层用过、释放后又分给另一种精度的层时才会出问题。<strong>下一步验证</strong>：核对新分配的注意力块在使用前是否被清零（vLLM 文档描述在混合精度下会自动清空新分配块，并在流水并行各 stage 间协调），并在"开 skip-layers"与"不开 skip-layers"两种配置下各做一次固定 seed 的精度对照。<strong>为什么更弱的证据不够</strong>：单次请求正常不能排除这类故障，因为它依赖块的复用历史；必须要么验证清零这条防护，要么用能反复触发块回收的负载去压。</p>
+<p><strong>哪一组能写成"框架当前版本的行为"</strong>：三组都不能。甲和乙都是<strong>社区报告者在特定版本、特定硬件和特定模型上的观测</strong>——甲只有报告者和一条贡献者评论，没有维护者确认或合并记录；乙有贡献者提出的根因修复 PR 和回归测试，但本页不认定它已合并。丙则是<strong>文档描述的防护</strong>，本页没有核对源码实现。要把任何一条写成当前行为，都必须先核对目标版本的源码与发布记录。</p>
+
+<h3 id="ans-4">题 4</h3>
+<p><strong>甲（per-head FP8 + 离线校准 scale）：可以。</strong>每个 token 的字节只由它自己和模型级常量（层、head、scale 向量）决定，满足"相同前缀产生相同字节"。key 或格式描述要补上：KV 的 dtype 及其<strong>编码变体</strong>（同名的 E4M3 变体编码不同，这正是乙类故障的根源）、scale 的粒度（per-tensor 还是 per-head）、scale 的来源与身份（是否校准、校准产物的版本；未校准的 1.0 与某次校准结果不是同一种格式）、以及是否按层跳过量化与跳了哪些层（混合精度下各层的 dtype 不同）。</p>
+<p><strong>乙（KIVI 式在线分组）：有条件地可以，但要拆成两部分。</strong>已量化的那部分要求<strong>组边界与 chunk 边界对齐</strong>：G = 32 必须整除对象的 token 粒度，否则同一段前缀在不同切分下会被分进不同的组，scale 不同、字节不同，hash 相同却内容不等价。key 里要写进分组参数 G、<strong>分组所沿的轴</strong>（K 沿 channel、V 沿 token 是两种不同的格式）、位宽、以及 scale/zero-point 的存储精度。而长度 128 的全精度残差窗口<strong>不是前缀的函数</strong>——它是随流前进的运行时状态，内容取决于当前到了第几个 token。要么只把"已凑满组、已量化"的部分当共享对象、让消费方自己重建残差，要么把残差窗口的起止位置写进对象身份并接受它几乎不会被别人命中。</p>
+<p><strong>丙（SnapKV 压过的 prompt KV）：不能。</strong>被破坏的前提是"相同前缀产生相同字节"：选择由观察窗内的 query 投票决定，而观察窗通常包含用户的指令。SnapKV 作者自己的实验证明，同一份文档配不同指令会选出不同的重要位置。要让它可共享，只能把指令或 query 的指纹纳入 key——但那之后它就只对"同文档同指令"的重复请求有效，失去了作为广泛共享前缀对象的意义。H2O 的情况更强：它的保留集合依赖整条序列的累计注意力分数，CacheGen 为了做离线对比只能实现一个"离线阶段就能看到 prompt query"的理想化版本，这本身就是"依赖 query 的淘汰无法离线完成"的直接证据。</p>
+<p><strong>丁（CacheGen 比特流）：可以作为"传输态对象"共享，但它不是运行态 KV。</strong>key 与格式描述要绑定：模型身份与<strong>概率表版本</strong>（概率表是按 channel-layer 组合离线统计的模型级产物，换模型或重统计后比特流不可互换，这一条是本页的推导）、层分组方式与各组的量化参数、锚点组的大小与锚点的精度、chunk 边界与该 chunk 所用的压缩等级（同一上下文的不同 chunk 可以用不同等级）。还有两条使用约束：消费方必须有能把比特流解码到目标运行态格式的能力；而且<strong>它不减小运行态占用</strong>，解码后 GPU 上的字节和未压缩时一样。另外，降级到文本重算的那条路径依赖前面 chunk 已经解码完成，排时间线时不能当成"这一块变便宜了"。</p>
+<p><strong>叠加（8-bit 运行态量化 + CacheGen 编码）：需要两套格式描述。</strong>一套是运行态的——位宽、量化粒度与分组轴、scale/zero-point 的精度与来源、K 存的是旋转前还是旋转后（pre-RoPE 还是 post-RoPE，这一条标为推导：论文只讲精度收益，但消费方若弄错会不该施加位置变换时施加、或反之）；另一套是传输态的——模型与概率表版本、层分组与量化等级、锚点组大小、chunk 边界。两套都要带，因为它们描述的是同一份数据在两个不同阶段的解释规则；缺运行态那一套，解码出来的张量会被按错误的 dtype 消费，缺传输态那一套，比特流根本解不开。</p>
+</details>
+</section>
+
+<section id="source-evidence">
+<h2 id="sources">来源与适用边界</h2>
+<p>本页的机制叙述来自下列公开材料，字节账与盈亏点是按材料中给定的前提做的算术推导。<strong>没有源码核对，没有 GPU 或硬件实测，也没有真实读者的学习效果数据。</strong>凡标为"推导"的结论（元数据占比表中 scale 按 FP16 存储的假设、KIVI 等效位宽的摊薄算法、pre-RoPE 对格式身份的影响、概率表的模型级绑定、6.4 节的四条兼容性结论、第 3.4 节反推论文表格所用的 Mistral-7B 结构参数）都不是来源中的原文主张。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>来源</th><th>本页用它说明什么</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr><td><a href="https://arxiv.org/abs/2402.02750">KIVI（arXiv 2402.02750）</a></td><td>K 沿 channel、V 沿 token 的不对称；重建误差与输出误差可以反向；在线分组（G = 32、R ≤ 128 残差窗口）的结构与 G/R 的消融</td><td>Table 1/2 的精度数字是 Llama-2-13B、group size 32、模拟量化下的 CoQA / TruthfulQA 结果；G/R 消融是 Llama2-13B 在 GSM8K 上的单任务单模型结果；Falcon-7B 在 2 bit 下掉点明显，作者建议用 4 bit。论文未声明 scale 的存储精度</td></tr>
+<tr><td><a href="https://arxiv.org/pdf/2401.18079">KVQuant（arXiv 2401.18079）</a></td><td>per-channel 的 scale 为何要离线校准（scale 更新还要重新量化该 channel 已缓存的历史 Key）、per-token 为何要在线计算；pre-RoPE 量化 K；第一个 token 对量化误差的敏感性；第三方报告的 KIVI-2-gs32-r128 平均位宽 3.05 bit</td><td>0.82 的困惑度改善是 LLaMA-7B、3 bit、Wikitext-2 的单点；校准用 Wikitext-2 训练集 16 条长度 2K 的样本；平均位宽按 32K 上下文估算，其估算方法在本页未读到的附录中；第一个 token 的具体困惑度收益也在附录，本页只作定性引用</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2306.14048">H2O（arXiv 2306.14048）</a></td><td>注意力稀疏度与累计注意力分数的幂律；预算均分给 heavy hitter 与最近 token；两半都不可少；吞吐收益的真实来源</td><td>20% 预算追平全量是 OPT / LLaMA / GPT-NeoX（6.7B–175B）在 lm-eval-harness 与 HELM 八个<strong>短序列</strong>任务上的结论；吞吐实验在 T4(16GB) 与 A100(80GB) 上、提示填充到同长度的合成负载，实现建在 FlexGen 之上，收益被作者归为"能用更大 batch"与"从需要 offload 变成不需要"；同 batch 下相对 FlexGen 是 1.1–1.9×。该论文的理论界以"注意力是 submodular"为假设</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2404.14469">SnapKV（arXiv 2404.14469）</a></td><td>观察窗投票与 1D pooling 聚类的算法；同一文档配不同指令会选出不同位置；作者自述的两条边界</td><td>指令相关性实验用 Mistral-7B-Instruct-v0.2，数据集为 QMSum / Openreview / SPACE；380k token 的压力测试是单张 A100-80GB 上的原生 HuggingFace 实现，prompt KV 容量 1024、pooling kernel 5、观察窗 16；作者声明它不减少 prompt 的 prefill 代价，也不能改善本身长上下文能力差的模型</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2309.17453">StreamingLLM（ICLR 2024）</a></td><td>attention sink 是位置而不是语义；四个 sink 的门槛；按 cache 内位置重新编号、缓存旋转前的 K</td><td>5158.07 对 5.40 是 Llama-2-13B 在 PG19 测试集第一本书（65K token）、0+1024 对 4+1020 的困惑度；sink 数量的消融在 400K token 的拼接 PG19 测试集上；22.2× 是相对"滑窗 + 重算"基线、在 A6000 上用 HuggingFace 实现测得。作者强调它<strong>不扩展上下文长度</strong>，且增大 cache 不单调降低困惑度</td></tr>
+<tr><td><a href="https://arxiv.org/pdf/2310.07240">CacheGen（SIGCOMM 2024）</a></td><td>"传输态尺寸"与"运行态尺寸"的原始定义；锚点与差值编码、按层量化、按 channel-layer 的概率表；分块流式与降级重算及其串行依赖；理想化 H2O 这一方法学声明</td><td>硬件为四张 A40、384GB 内存、两颗 Xeon Gold 6130；3 Gbps 下 TTFT 降 3.1–4.7×（对文本基线）、3.2–3.7×（对量化基线）、1.67–1.81×（对 8-bit 量化）；KV 尺寸降 3.5–4.3×；质量退化不超过 2% accuracy、0.1% F1、0.1 困惑度；SLO 实验的带宽从 0.1–10 Gbps 采样、每点 20 条 trace。作者自述未在超高带宽与超大模型（如 OPT-175B）上评测，且高端 GPU 配低带宽时可能不显著优于文本基线。该表的 MB 是 10<sup>6</sup> 字节</td></tr>
+<tr><td><a href="https://docs.vllm.ai/en/latest/features/quantization/quantized_kvcache/">vLLM 量化 KV cache 文档</a></td><td>per-tensor 与 per-attention-head 两种 scale 粒度及其后端限制；两种 scale 来源（默认 1.0 与数据集校准）及 <code>kv_cache_dtype</code> 取值；FA3 下 query 也被量化；<code>--kv-cache-dtype-skip-layers</code> 与混合精度下清空新分配块</td><td>抓取时为 latest developer preview，页面标注 2026-11-02，不是固定提交；本项目的源码基线 vLLM <code>f3871c3cbf</code> 是否已有这些选项未核对；清空新分配块属于<strong>文档描述的设计</strong>，本页未核对实现</td></tr>
+<tr><td><a href="https://vllm.ai/blog/2026-04-22-fp8-kvcache">vLLM 博客：FP8 KV-cache 与注意力量化现状（2026-04-22）</a></td><td>ITL 线性模型与盈亏点；版本对照表；两级累加与 head_dim 256 的 prefill 代价；负载下的吞吐；未校准口径与两个反例；四条"什么时候别用"</td><td>所有系数绑定具体 GPU（H100 + FA3 的 vLLM fork，或 B200 + FlashInfer）、具体模型与 vLLM 版本（v0.10.2 与 v0.19.1 之间盈亏点变化超过三倍）；精度评测统一用 per-tensor 未校准（scale = 1.0），作者声明这是最坏情况下界；"更高并发或更长上下文下收益更大"是作者的预期而非测量</td></tr>
+<tr><td><a href="https://github.com/vllm-project/vllm/issues/54623">vLLM issue #54623</a></td><td>校准 scale 因权重名字未映射而被静默丢弃；<code>warning_once</code> 配 MTP 造成启动日志无判别力；用 DEBUG 逐权重日志计数来观测</td><td><strong>社区报告的、在该版本上可复现的现象</strong>（vLLM v0.27.1、RTX 5090、TP = 1、FLASHINFER、Qwen3.8-27B NVFP4、MTP k = 3）；该 issue 记录里只有报告者与一条贡献者评论，无维护者确认与合并记录，不得写成 vLLM 的当前行为。92.3% / 93.7% / 94.5% 是 GSM8K、贪心、每组 n = 300（BF16 合并 n = 600）的单点；1.06–1.63 的 scale 取值只对该 checkpoint 成立</td></tr>
+<tr><td><a href="https://github.com/vllm-project/vllm/issues/45562">vLLM issue #45562</a></td><td>FP8 编码变体被错误解释导致"HTTP 200 但答案全错"；用 uint8 / element_size / view 的运行时断言与逐字节零容差对照来发现</td><td><strong>社区报告的、在该分支与版本上可复现的现象</strong>（8× MI300X / gfx942、TP = 8、TRITON_ATTN、MiniMax-M3-MXFP8、关闭前缀缓存）；issue 中有贡献者提出的根因修复 PR 与 MI300X 回归测试，但本页<strong>不写它已合并</strong>。GSM8K 为 5-shot、temperature 0、全量 1,319 题</td></tr>
+<tr><td>本库 <a href="model-variants.html">复杂模型与 KV 存储</a>、<a href="semantics-and-costs.html">KV 原理与容量推导</a>、<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪</a></td><td>参考模型的结构参数、容量公式、复用五项检查、TTFT 分段、传输态压缩与重算的成本账</td><td>本页不重复这些推导，只在它们的结论上追加量化与选择性保留带来的条件</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="open-questions">可测的未知参数</h2>
+<p>下面几项都会改变本页结论的方向，而且无法靠推导得到：</p>
+<ul>
+<li><strong>在线量化与反量化 kernel 在连续批处理服务下的额外时延</strong>。KIVI 的吞吐数据是 A100-80GB、Llama-2-7B、基于 ShareGPT 的合成负载（平均 prompt 161、输出 338 token）下"把 batch 加到 OOM 为止"的对比（最高 4× batch、2.35–3.47× 吞吐）；KVQuant 的加速数据来自单 batch 的矩阵-向量微基准。两者都不能外推成"在你的服务里 decode 会快多少"。测法是在目标并发与长度分布下做端到端对照。</li>
+<li><strong>本地硬件上 FP8 KV 的 ITL 斜率与截距</strong>。本页引用的全部系数绑定 H100 + FA3（vLLM fork）或 B200 + FlashInfer，并且在 v0.10.2 与 v0.19.1 之间发生过三倍以上的盈亏点变化。换 GPU、换后端、换版本都必须重测，并且 TTFT 要单独拟合二次模型。</li>
+<li><strong>分组元数据的实际存储精度</strong>。第 3 节的全部占比都建立在"scale 与 zero-point 各按 FP16 存"这个假设上。实现若用更省的表示，占比会按 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>m</mi><mo>/</mo><mi>G</mi></math> 这一项等比变化，容量规划要跟着改。测法是直接读实现里的元数据布局。</li>
+<li><strong>熵编码的本地解码吞吐能否跟上链路速率</strong>。CacheGen 的"解码开销可忽略"是在 A40、3 Gbps 带宽档、并与传输流水的条件下得到的；作者自述没有在极高带宽下评测。在高速链路上解码是否还能被掩盖，材料里没有数据。</li>
+<li><strong>校准集与线上分布不一致时的退化</strong>。KVQuant 的离线校准用 16 条长度 2K 的 Wikitext-2 样本；分布偏移的代价这份材料没有测，而它直接决定"校准产物能否跨负载复用"。</li>
+<li><strong>混合精度 KV 下块回收路径的实际行为</strong>。文档只说会清空新分配块并在流水并行各 stage 间协调；要确认必须对照目标版本的源码，本页没有做。</li>
+<li><strong>选择性保留在长序列任务上的表现</strong>。H2O 的 20% 预算结论来自短序列任务，SnapKV 的指令相关性只在三个长文档 QA 数据集上验证过。要把它们用在具体负载上，必须在目标任务上重测保留预算与质量的关系。</li>
+</ul>
+</section>
+
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-three-levers">1. 三类手段作用在哪里</a><a class="level-3" href="#1-1-runtime-vs-wire">1.1 先把"运行态尺寸"和"传输态尺寸"分开</a><a class="level-3" href="#1-2-where-each-acts">1.2 一张表：各自作用在哪一项</a><a class="level-2" href="#2-granularity-asymmetry">2. 量化粒度，以及 K 和 V 的不对称</a><a class="level-3" href="#2-1-four-granularities">2.1 四种粒度，以及 scale 个数怎么长</a><a class="level-3" href="#2-2-kivi-evidence">2.2 K 要沿 channel、V 要沿 token：重建误差小不等于输出误差小</a><a class="level-3" href="#2-3-online-vs-offline">2.3 同一个结论，两种相反的实现形态</a><a class="level-3" href="#2-4-rope-and-first-token">2.4 pre-RoPE 量化，以及第一个 token</a><a class="level-2" href="#3-byte-accounting">3. 字节账：标称位宽不等于实际字节</a><a class="level-3" href="#3-1-metadata-table">3.1 元数据占 payload 多少</a><a class="level-3" href="#3-2-two-bit-is-three-bit">3.2 "2 bit"实际约 3 bit，以及一个互证</a><a class="level-3" href="#3-3-capacity-planning">3.3 容量规划里的 3.2×，不是 4×</a><a class="level-3" href="#3-4-reverse-check">3.4 用结构参数反推论文表格，顺便分清 MB 与 MiB</a><a class="level-2" href="#4-fp8-in-serving">4. FP8 KV 在服务里的实际情况</a><a class="level-3" href="#4-1-vllm-knobs">4.1 两种 scale 粒度、默认值，以及按层跳过</a><a class="level-3" href="#4-2-break-even">4.2 盈亏点可以从斜率和截距算出来</a><a class="level-3" href="#4-3-version-table">4.3 同一个模型，盈亏点随版本改了三倍以上</a><a class="level-3" href="#4-4-long-context-accumulation">4.4 长上下文的累加精度，以及 head_dim 256 的代价</a><a class="level-3" href="#4-5-throughput-under-load">4.5 单请求斜率减半，不等于吞吐翻倍</a><a class="level-3" href="#4-6-accuracy-protocol">4.6 精度评测的口径，以及两个反例</a><a class="level-3" href="#4-7-when-to-avoid">4.7 博客给的四条"什么时候别用"</a><a class="level-2" href="#5-silent-numerical-failures">5. "能跑但数值错"的三类故障</a><a class="level-3" href="#5-1-scale-dropped">5.1 scale 被静默丢弃，而启动日志区分不出来</a><a class="level-3" href="#5-2-encoding-variant">5.2 同名不同编码：HTTP 200，答案全错</a><a class="level-3" href="#5-3-mixed-precision-blocks">5.3 混合精度块里的残留字节</a><a class="level-3" href="#5-4-checklist">5.4 怎样证明量化真的按预期生效</a><a class="level-2" href="#6-selection-vs-prefix-reuse">6. 选择性保留与前缀复用的冲突</a><a class="level-3" href="#6-1-h2o">6.1 H2O：累计注意力分数，预算一半给 heavy hitter、一半给最近 token</a><a class="level-3" href="#6-2-snapkv">6.2 SnapKV：观察窗投票，选择结果随指令变化</a><a class="level-3" href="#6-3-streamingllm">6.3 StreamingLLM：sink 是位置，不是语义</a><a class="level-3" href="#6-4-four-conclusions">6.4 四条兼容性结论（推导）</a><a class="level-2" href="#7-wire-format-coding">7. 传输态编码</a><a class="level-3" href="#7-1-cachegen-encoder">7.1 三步编码，以及它依赖的三条分布性质</a><a class="level-3" href="#7-2-streaming-and-fallback">7.2 分块流式与降级重算，以及降级路径的串行依赖</a><a class="level-3" href="#7-3-results-and-boundaries">7.3 结果，以及作者自己列的边界</a><a class="level-2" href="#exercises">练习</a><a class="level-3" href="#ans-1">题 1</a><a class="level-3" href="#ans-2">题 2</a><a class="level-3" href="#ans-3">题 3</a><a class="level-3" href="#ans-4">题 4</a><a class="level-2" href="#sources">来源与适用边界</a><a class="level-2" href="#open-questions">可测的未知参数</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

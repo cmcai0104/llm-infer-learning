@@ -38,6 +38,7 @@
 <a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
@@ -48,6 +49,7 @@
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -58,6 +60,7 @@
 <details open><summary>05 数据传输</summary>
 <a href="index.html" aria-current="page">05 数据传输：搬得动、搬得快，还要搬得安全</a>
 <a href="transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
 <a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
 </details>
 <details><summary>06 Serving 与性能</summary>
@@ -65,6 +68,7 @@
 <a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
 <a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
 <a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
 <a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
 <a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
@@ -189,7 +193,7 @@
 <p><code>理想传输时间 = 字节数 / 链路字节速率</code>。例如 1 GiB 在 400 Gbit/s 链路上的理想下界约 21.47 ms，还没有算协议、排队、源/目标内存、拷贝和同步。</p>
 <p>端到端吞吐受最窄环节限制。串行阶段耗时相加；能重叠的阶段要按实际时间线估计关键路径，不能先假设全部重叠，也不能用峰值网络带宽代替实际 KV 加载速度。</p>
 <h2 id="5-实现与实验">5. 实现与实验</h2>
-<p>本页定位：<a href="transport-and-lifetime.html">远端 KV 的搬运与就绪</a>是通用机制页，沿远端对象 S → 主机内存 H → GPU 块 B 的五个时刻（定位、提交、字节移动、主机发布、设备就绪并被调度使用）走完一次恢复，并给出“搬还是重算”的可复算成本模型；<a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine</a> 是这条数据流的具体实现案例。</p>
+<p>本页定位：<a href="transport-and-lifetime.html">远端 KV 的搬运与就绪</a>是通用机制页，沿远端对象 S → 主机内存 H → GPU 块 B 的五个时刻（定位、提交、字节移动、主机发布、设备就绪并被调度使用）走完一次恢复，并给出“搬还是重算”的可复算成本模型；<a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine</a> 是这条数据流的具体实现案例；<a href="pd-handoff.html">PD 分离中的 KV 交接</a>是同类传输在 PD 拆分下的特化，讲预填实例到解码实例一次交接的握手时序、租约与释放、缓冲背压和失败恢复。</p>
 <p>先读 <a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine 实现专题</a>，再看<a href="../07-practice/implementations/mooncake/labs.html">传输与 Store 实验</a>。TE 用作具体案例；一般的内存寿命、完成边界和成本模型适用于其他传输方案。</p>
 <p>实验分别记录注册/连接成本、稳态 payload 带宽、小对象延迟、CPU 开销、部分失败和目标设备可用时间。把传输 microbenchmark、Store 对象读写和最终推理指标分开报告。</p>
 <h2 id="6-验收">6. 验收</h2>

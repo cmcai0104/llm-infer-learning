@@ -39,6 +39,7 @@
 <a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
@@ -49,6 +50,7 @@
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -59,6 +61,7 @@
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
 <a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
 <a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
 </details>
 <details><summary>06 Serving 与性能</summary>
@@ -66,6 +69,7 @@
 <a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
 <a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
 <a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
 <a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
 <a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
@@ -113,9 +117,102 @@
 <main id="content"><div class="breadcrumbs">02 推理运行时 · 专注 KV Cache 存储</div>
 <article><h1 id="page-title">推理过程动态图解：张量变化、连续批处理与 PagedAttention</h1>
 <p><a href="index.html">推理运行时</a> · <a href="implementations/vllm/request-walkthrough.html">vLLM 请求源码</a> · <a href="../03-kv-cache/block-manager.html">块管理器深入</a> · <a href="../06-serving/framework-comparison.html">vLLM 与 SGLang 对比</a></p>
-<p>推理里最难想象的三件事：一次前向中张量的形状怎么变、几十个请求怎样在每一轮动态拼成一个 batch、KV Cache 怎样被分页存放和读取。这一页用三个可以逐步播放的演示把它们画出来。点“下一步”或“自动播放”，也可以直接点说明跳到某一步；黄色框是这一步的重点。</p>
+<p>推理里最难想象的几件事：一轮调度怎样变成一次前向的批次元数据、一次前向中张量的形状怎么变、几十个请求怎样在每一轮动态拼成一个 batch、KV Cache 怎样被分页存放和读取。这一页用四个可以逐步播放的演示把它们画出来。点“下一步”或“自动播放”，也可以直接点说明跳到某一步；黄色框是这一步的重点。</p>
 <p><strong>读完应该能回答</strong>：为什么 Decode 受带宽限制？为什么连续批处理比静态批处理吞吐高？PagedAttention 到底省了什么、代价是什么？</p>
 
+<h2 id="一轮调度怎样变成批次元数据">0. 一轮调度怎样变成一次前向的批次元数据</h2>
+<p>调度器的输出不是“这些请求跑一下”，而是一组数字：每个请求本轮算几个 token，这些 token 的绝对位置是多少，K、V 该写进显存的哪个槽位，注意力该读到哪里为止，哪几行的输出需要采样。把这组数字算对，一次前向才能同时服务处于不同阶段的请求。下面用同一轮里的三个请求把它们逐个算出来。</p>
+<p>三个请求分别处于三种典型状态：<strong>A</strong> 是一个长 prompt 的中间一块（prompt 共 20 个 token，之前已算 8 个，本轮算位置 8–15）；<strong>B</strong> 刚被放行，prompt 10 个 token，前缀命中 8 个，本轮只算剩下的 2 个；<strong>C</strong> 在 Decode（prompt 12 个 token，已生成 6 个 token，其中前 5 个连同 prompt 共已算 17 个），本轮算刚生成的第 6 个（位置 17）。块大小仍取 4 个 token。批次里的行号不是请求到达顺序，而是由 <code>sort_batch_req_ids()</code> 排出来的：每轮一个 token 的 decode 行排在前，其余按本轮 token 数从少到多，所以本例是 C = 0、B = 1、A = 2。下面每一项仍是逐行算的，换一种行顺序只会让同样的数字换位置。</p>
+
+<figure class="stepper anim-e2e"><div class="stepper-stage">
+
+<div class="st-row" data-on="1"><span class="st-label">请求状态</span><span class="st-box cached" data-hl="1">C<small>decode，prompt 12，已算 17</small></span><span class="st-box free" data-hl="1">B<small>prompt 10，等待队列</small></span><span class="st-box used" data-hl="1">A<small>prompt 20，已算 8</small></span></div>
+<div class="st-row" data-on="1"><span class="st-label">本轮预算</span><span class="st-box warn">token_budget = 16</span><span class="st-box warn">long_prefill_token_threshold = 8</span></div>
+
+<div class="st-row" data-on="2"><span class="st-label">先排运行中</span><span class="st-box used" data-hl="2">A：20 − 8 = 12，被阈值压到 8</span><span class="st-box cached" data-hl="2">C：1</span></div>
+<div class="st-row" data-on="2"><span class="st-label">预算余额</span><span class="st-box warn">16 → 8 → 7</span></div>
+
+<div class="st-row" data-on="3"><span class="st-label">再排等待中</span><span class="st-box cached" data-hl="3">B 前缀命中 8（2 个满块）</span><span class="st-arrow">→</span><span class="st-box used" data-hl="3">B 本轮 10 − 8 = 2</span></div>
+<div class="st-row" data-on="3"><span class="st-label">调度输出</span><span class="st-box used">num_scheduled_tokens = {A: 8, B: 2, C: 1}</span><span class="st-box warn">合计 11 ≤ 16</span></div>
+
+<div class="st-row" data-on="4"><span class="st-label">批次行顺序</span><span class="st-box cached" data-hl="4">行 0 = C<small>1 个 token</small></span><span class="st-box used" data-hl="4">行 1 = B<small>2 个</small></span><span class="st-box used" data-hl="4">行 2 = A<small>8 个</small></span></div>
+<div class="st-row" data-on="4"><span class="st-label">query 起止</span><span class="st-box used" data-hl="4">query_start_loc<small>[0, 1, 3, 11]</small></span><span class="st-arrow">C 占第 0 行，B 占 1–2，A 占 3–10</span></div>
+<div class="st-row" data-on="4"><span class="st-label">拼平输入</span><span class="st-box used">input_ids<small>[11]，int32</small></span><span class="st-arrow">prefill 行从请求 token 数组切片，decode 行取自上一轮采样结果</span></div>
+
+<div class="st-row" data-on="5"><span class="st-label">已算 token 数</span><span class="st-box cached">num_computed_tokens<small>[17, 8, 8]</small></span></div>
+<div class="st-row" data-on="5"><span class="st-label">绝对位置</span><span class="st-box used" data-hl="5">positions<small>[17 | 8 9 | 8 9 10 11 12 13 14 15]</small></span><span class="st-arrow">= 本行已算数 + 行内序号</span></div>
+
+<div class="st-row" data-on="6"><span class="st-label">各自序列长</span><span class="st-box cached" data-hl="6">seq_lens<small>[18, 10, 16]</small></span><span class="st-arrow">= 已算数 + 本轮数，含命中的部分</span></div>
+<div class="st-row" data-on="6"><span class="st-label">同一个 kernel</span><span class="st-box used" data-hl="6">positions 与 seq_lens 一起算</span><span class="st-arrow">输入是 query_start_loc 和各行的 num_computed_tokens</span></div>
+
+<div class="st-row" data-on="7"><span class="st-label">C 的块表</span><span class="st-box cached" data-hl="7">6</span><span class="st-box cached" data-hl="7">1</span><span class="st-box cached" data-hl="7">10</span><span class="st-box cached" data-hl="7">8</span><span class="st-box cached" data-hl="7">11</span><span class="st-arrow">逻辑块 0–4，覆盖 pos 0–17</span></div>
+<div class="st-row" data-on="7"><span class="st-label">B 的块表</span><span class="st-box cached" data-hl="7">7</span><span class="st-box cached" data-hl="7">2</span><span class="st-box used" data-hl="7">4</span><span class="st-box free">—</span><span class="st-box free">—</span><span class="st-arrow">7、2 是命中后共享的块，4 是新分配的</span></div>
+<div class="st-row" data-on="7"><span class="st-label">A 的块表</span><span class="st-box used" data-hl="7">12</span><span class="st-box used" data-hl="7">5</span><span class="st-box used" data-hl="7">3</span><span class="st-box used" data-hl="7">9</span><span class="st-box free">—</span><span class="st-arrow">逻辑块 0–3，覆盖 pos 0–15</span></div>
+
+<div class="st-row" data-on="8"><span class="st-label">槽位公式</span><span class="st-box warn" data-hl="8">slot = 块表[位置 ÷ 4] × 4 + 位置 % 4</span></div>
+<div class="st-row" data-on="8"><span class="st-label">A 的三例</span><span class="st-box used">pos 8 → 块表[2] = 3 → 3×4+0 = 12</span><span class="st-box used">pos 11 → 3×4+3 = 15</span><span class="st-box used">pos 12 → 块表[3] = 9 → 9×4+0 = 36</span></div>
+<div class="st-row" data-on="8"><span class="st-label">B、C 各一例</span><span class="st-box used">B pos 9 → 块表[2] = 4 → 4×4+1 = 17</span><span class="st-box cached">C pos 17 → 块表[4] = 11 → 11×4+1 = 45</span></div>
+<div class="st-row" data-on="8"><span class="st-label">slot_mapping</span><span class="st-box warn" data-hl="8">[45 | 16 17 | 12 13 14 15 36 37 38 39]</span></div>
+
+<div class="st-row" data-on="9"><span class="st-label">每层张量</span><span class="st-box used" data-hl="9">X<small>[11, 4096]</small></span><span class="st-arrow">QKV 投影 →</span><span class="st-box used">Q<small>[11, 32, 128]</small></span><span class="st-box cached">K<small>[11, 8, 128]</small></span><span class="st-box cached">V<small>[11, 8, 128]</small></span></div>
+<div class="st-row" data-on="9"><span class="st-label">RoPE</span><span class="st-arrow">按 positions 旋转 Q、K：C 用 17，B 用 8–9，A 用 8–15</span></div>
+
+<div class="st-row" data-on="10"><span class="st-label">写 KV</span><span class="st-box cached" data-hl="10">K、V 的第 i 行 → 槽位 slot_mapping[i]</span><span class="st-arrow">11 行写 11 个槽位，每层一次</span></div>
+<div class="st-row" data-on="10"><span class="st-label">落点</span><span class="st-box cached">物理块 11 的第 1 格</span><span class="st-box used">物理块 4 用 2 格</span><span class="st-box used">物理块 3 全满</span><span class="st-box used">物理块 9 用 4 格</span></div>
+
+<div class="st-row" data-on="11"><span class="st-label">query 切分</span><span class="st-box used" data-hl="11">按 query_start_loc 把 11 行切成 1 / 2 / 8</span></div>
+<div class="st-row" data-on="11"><span class="st-label">key 读取范围</span><span class="st-box warn" data-hl="11">C 读 pos 0–17</span><span class="st-box warn" data-hl="11">B 读 pos 0–9</span><span class="st-box warn" data-hl="11">A 读 pos 0–15</span><span class="st-arrow">上界就是 seq_lens</span></div>
+<div class="st-row" data-on="11"><span class="st-label">隔离</span><span class="st-arrow">每行只按自己的块表取块，A 看不到 B、C 的任何 K、V</span></div>
+
+<div class="st-row" data-on="12"><span class="st-label">取 logits 的行</span><span class="st-box used" data-hl="12">logits_indices = [0, 2, 10]</span><span class="st-arrow">= 每行 query 的最后一行，即 query_start_loc[1:] − 1</span></div>
+<div class="st-row" data-on="12"><span class="st-label">张量</span><span class="st-box used">hidden[logits_indices]<small>[3, 4096]</small></span><span class="st-arrow">lm_head →</span><span class="st-box warn" data-hl="12">logits<small>[3, 128256]</small></span></div>
+<div class="st-row" data-on="12"><span class="st-label">谁的结果作数</span><span class="st-box warn" data-hl="12">num_sampled = [1, 1, 0]</span><span class="st-arrow">A 本轮 seq_len 16 &lt; prefill_len 20，采样结果不写回</span></div>
+
+<div class="st-row" data-on="13"><span class="st-label">推进进度</span><span class="st-box used" data-hl="13">num_computed_tokens<small>[17, 8, 8] → [18, 10, 16]</small></span></div>
+<div class="st-row" data-on="13"><span class="st-label">下一轮状态</span><span class="st-box cached">C 继续 Decode</span><span class="st-box cached">B 转 Decode</span><span class="st-box used">A 仍是 prefill 中间块<small>16 &lt; 20</small></span></div>
+
+</div><ol class="stepper-captions">
+<li>一轮开始时三个请求的状态如上。本轮 token 预算 <code>token_budget</code> 取 16；没有单独配置 <code>max_num_scheduled_tokens</code> 时它等于 <code>max_num_batched_tokens</code>。另外设了一个长 prefill 上限 <code>long_prefill_token_threshold = 8</code>，作用是不让一个长 prompt 一口气吃掉整轮预算、把别人饿死；它只在开启分块 prefill 且本轮候选请求多于一个时才生效。</li>
+<li>调度器先遍历正在运行的请求。A 还差 20 − 8 = 12 个 token，但被长 prefill 上限压到 8，预算从 16 降到 8；C 是 Decode，本轮固定 1 个 token，预算降到 7。先排运行中的请求，是为了让已经在生成的请求每轮都能前进，输出间隔（ITL）更稳。</li>
+<li>然后才轮到等待队列里的 B。查前缀缓存命中 8 个 token，于是 B 本轮只需算 10 − 8 = 2 个。这里有个容易忽略的约束：命中长度的上限是 <code>num_tokens − 1</code> = 9，因为至少要留一个 token 参与计算才能得到用于采样的 logits；再向下对齐到块边界，就是 8。三个请求合计 11 个 token，没有超过预算 16，剩下的 5 个预算这一轮用不掉，因为队列已经空了。</li>
+<li>有了“每个请求算几个”，才能把批次拼平，而拼平的第一件事是定行号：<code>sort_batch_req_ids()</code> 把“本轮只算 1 个 token”的 decode 行排在最前，其余按本轮 token 数从少到多，于是行 0 是 C、行 1 是 B、行 2 是 A。<code>query_start_loc</code> 是各行 query 在这 11 行里的起点前缀和 [0, 1, 3, 11]，在 CPU 上用一次 <code>cumsum</code> 算出再拷到 GPU。<code>input_ids</code> 也不是先在 CPU 上拼好再搬的，而是在 GPU 上分两步填进这 11 格一维缓冲区，不补齐、不分组：prefill 行（B、A）由一个 Triton kernel 按行并行，从各自的 token 数组里取 <code>[num_computed_tokens, num_computed_tokens + 本轮 token 数)</code> 这一段；decode 行（C）在那个 kernel 里因 <code>num_computed_tokens ≥ prefill_len</code> 直接跳过，随后由第 12 步算 <code>logits_indices</code> 的同一个 kernel 把它上一轮采出的 token（<code>last_sampled_tokens</code>）写进第 0 格。</li>
+<li>绝对位置 <code>positions</code> = 本行的 <code>num_computed_tokens</code> + 行内序号，这一步同样在 GPU kernel 里按行算：C 得到 17，B 得到 8、9（它的前 8 个位置虽然没参与计算，但位置编号照样从 8 接着走），A 得到 8–15。位置决定 RoPE 怎么旋转，也决定 K、V 写到哪个槽位，是连接“调度账本”和“显存布局”的那把钥匙。</li>
+<li>同一个 kernel 顺手算出 <code>seq_lens</code>：每行算完本轮后的总长度 = 已算数 + 本轮数 = [18, 10, 16]。它包含了 B 那 8 个命中而没重算的 token——这正是前缀复用能省时间的地方：少算，但历史一个不少。<code>query_start_loc</code> 则留给注意力 kernel：它靠这个数组知道第 0 行请求占第 0 行、第 1 行占 1–2、第 2 行占 3–10。</li>
+<li>块表每行记录“这个请求的第几个逻辑块放在哪个物理块”。C 用到 pos 0–17，需要 5 个逻辑块；B 用到 pos 0–9，需要 3 个，其中前两个直接指向命中的物理块 7 和 2（与别的请求共享，不拷贝），只有第三个是新分配的块 4；A 现在用到 pos 0–15，需要 4 个。三行存在同一个二维张量里，按最宽的一行补齐，没用到的位置是填充值。</li>
+<li>槽位号把“第几个 token”翻译成“显存里第几格”，公式是 <strong>物理块号 × 块大小 + 块内偏移</strong>。A 的位置 8：8 ÷ 4 = 2，查块表第 2 项得物理块 3，8 % 4 = 0，槽位 3×4+0 = 12；位置 11：仍在逻辑块 2，偏移 3，槽位 15；位置 12 跨进逻辑块 3，物理块 9，槽位 36——同一个请求的连续 token，槽位号在这里出现跳变，因为换块了。B 的位置 9 落在物理块 4 偏移 1，槽位 17；C 的位置 17 落在逻辑块 4、物理块 11、偏移 1，槽位 45。按行顺序排好，整条 <code>slot_mapping</code> 就是这 11 个槽位号。</li>
+<li>元数据齐了，前向开始。Embedding 得到 X：[11, 4096]；QKV 投影后 Q 是 [11, 32, 128]，K、V 各 [11, 8, 128]（GQA，KV 头数只有 query 头数的四分之一）。RoPE 按上一步算好的 <code>positions</code> 旋转 Q 和 K，所以三个请求的位置编码在同一个张量里互不干扰。</li>
+<li>每一层算完 K、V 后立刻按 <code>slot_mapping</code> 写进显存：第 i 行写到第 slot_mapping[i] 格。写完后 C 的物理块 11 多了 1 格，B 的块 4 填了 2 格，A 的物理块 3 被填满、块 9 填了 4 格。这一步在 32 层里各做一次，<code>slot_mapping</code> 每个 KV cache 组只算一次、组内所有层共用。</li>
+<li>注意力按 <code>query_start_loc</code> 把 11 行 query 切回三段，每段按自己那行块表取 K、V，读到 <code>seq_lens</code> 指定的长度为止：C 读位置 0–17，B 读 0–9，A 读 0–15（段内还要加因果掩码，位置 12 不能看见 13–15）。隔离不是靠掩码实现的，而是靠块表——一个请求的 kernel 根本拿不到别人的块号。</li>
+<li>接下来是整条链路里最容易被误解的一步。概念上只有“本轮跑完 prompt”的请求需要采样：B 和 C 要，A 是中间块、不该产出 token。但在没有投机解码时，<code>dadf740edf</code> 的实现给批次里<strong>每一个</strong>请求都留一行 logits（各行 logits 条数的前缀和 <code>cu_num_logits</code> 此时就是 <code>arange(num_reqs + 1)</code>，即每行 1 条），取的是该行 query 的最后一行，即 <code>logits_indices = [0, 2, 10]</code>；取出 [3, 4096] 的隐藏状态，过 lm_head 得到 [3, 128256]，照常采样三个 token。区别在事后：采样器再算一个每行的“有效采样数” <code>num_sampled</code>，条件是本轮算完后的序列长度仍小于该请求送进模型的 prefill 长度 <code>prefill_len</code>（A 的 16 &lt; 20 成立，取 0；B 的 10 &lt; 10、C 的 18 &lt; 12 都不成立，取 1），写回阶段只对 <code>num_sampled &gt; 0</code> 的行追加 token。所以“A 不采样”在账面上成立，在时间上则是多算了一行 logits。</li>
+<li>最后把进度推进：<code>num_computed_tokens</code> 变成 [18, 10, 16]。这件事两边各记一本账。调度器侧紧跟在第 3 步发车之后、前向结果回来之前就推进（第 4–6 步 worker 准备本轮输入时用的仍是推进前的 [17, 8, 8]），这样下一轮调度可以立刻接着给 A 派活，不必等 GPU；worker 侧则在采样之后，用同一个写回 kernel 按“本行 query 长度 − 被拒绝的 token 数”推进自己那份计数（无投机解码时拒绝数为 0，就是加上本轮 token 数）。A 的 16 仍小于 20，它继续被标记为 prefill 中间块；B 的 prompt 算完，从下一轮起每轮 1 个 token；C 照旧。下一轮回到第 1 步，只是数字换了。</li>
+</ol></figure>
+
+<p><strong>这张图做了哪些教学简化</strong>：块大小取 4 个 token，而 vLLM 在 <code>dadf740edf</code> 的配置默认值是 64，且未显式指定 <code>--block-size</code> 时还要由注意力后端确认（后端不接受 64 才改成它支持的块大小）；只画了一张卡、一个 KV cache 组，没有张量并行、没有多组块大小不同的混合模型——单组时前缀命中只能落在块边界上，多组模型才可能用 <code>prefix_match_unit</code> 把匹配粒度调得比物理块更细。还省略了 CUDA graph 需要的批次填充（真实的 <code>slot_mapping</code> 尾部会被填成固定无效值 −1）、投机解码（会让一个请求本轮出现多个待验证 token，每行的 logits 条数和 <code>logits_indices</code> 的构造方式随之不同）、以及 Decode 阶段真实可能上百的并发请求数。预算、阈值、块号和物理块编号都是为了算得清楚而取的，不是任何一次实测的采样。</p>
+<p>块怎样被命中、共享、释放和淘汰见<a href="../03-kv-cache/block-manager.html">块管理器深入</a>；命中的数据不在本机、要先搬过来时这一轮会发生什么，见<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪</a>。</p>
+
+<details><summary>源码对照（vLLM dadf740edf）</summary>
+<ul>
+<li><code>Scheduler.schedule()</code> → <code>vllm/v1/core/sched/scheduler.py:691</code>：一轮调度的入口，开头的注释（<code>:693–702</code>）写明调度器不区分 prefill / decode 两个阶段，只是让每个请求的 <code>num_computed_tokens</code> 追上它的总 token 数。</li>
+<li><code>token_budget</code> → <code>scheduler.py:717</code>；其取值 <code>max_num_scheduled_tokens</code> 在未单独配置时回落到 <code>max_num_batched_tokens</code> → <code>scheduler.py:140–143</code>。另有一个同步递减的 <code>input_budget = max_num_batched_tokens</code> → <code>scheduler.py:720</code>。</li>
+<li>运行中请求先排 → <code>scheduler.py:769</code>（<code>while req_index &lt; len(self.running) and token_budget &gt; 0</code>）；等待队列后排 → <code>scheduler.py:1059</code>（队列选择与退出条件 <code>:1066–1085</code>）。</li>
+<li><code>long_prefill_token_threshold</code> 的取值与生效条件 → <code>scheduler.py:755–765</code>；对运行中请求截断 → <code>scheduler.py:818–819</code>；对等待请求截断 → <code>scheduler.py:1357–1358</code>。</li>
+<li>等待请求本轮 token 数 <code>num_new_tokens = request.num_tokens − num_computed_tokens</code> → <code>scheduler.py:1331</code>；写入 <code>num_scheduled_tokens</code> 并扣预算 → <code>scheduler.py:979–981</code>（运行）与 <code>scheduler.py:1603–1605</code>（等待）；总量断言 → <code>scheduler.py:1656–1657</code>。</li>
+<li>前缀命中查找 <code>KVCacheManager.get_computed_blocks()</code> → <code>vllm/v1/core/kv_cache_manager.py:287</code>（调度侧调用点 <code>scheduler.py:1218</code>）；命中上限 <code>Request.get_max_cache_hit_length()</code> 取 <code>num_tokens − 1</code> → <code>vllm/v1/request.py:352–356</code>，“必须块对齐”的说明 → <code>kv_cache_manager.py:317–323</code>。分配新块 <code>allocate_slots()</code> → <code>kv_cache_manager.py:400</code>。</li>
+<li>命中块引用计数加一并移出空闲队列 <code>BlockPool.touch()</code> → <code>vllm/v1/core/block_pool.py:774–792</code>；释放时减一、归零后放回空闲队列（带 hash 的追加到队尾，FIFO 近似 LRU）→ <code>block_pool.py:798, 824–837</code>；真正淘汰发生在该块被重新分配时 <code>get_new_blocks()</code> → <code>block_pool.py:681, 696, 705, 713</code> 调用 <code>_maybe_evict_cached_block()</code>（<code>:751</code>）。</li>
+<li>批次行顺序 <code>sort_batch_req_ids()</code> → <code>vllm/v1/worker/gpu/model_runner.py:2629–2641</code>；判定“decode 行”的 <code>decode_query_len = num_speculative_steps + num_new_sampled_tokens_per_step</code> → <code>model_runner.py:459–462</code>。</li>
+<li>批次元数据装配 <code>GPUModelRunner.prepare_inputs()</code> → <code>model_runner.py:1462</code>（类定义 <code>:208</code>）。旧基线的 <code>_prepare_inputs()</code> 已不存在，CPU 侧的 <code>req_indices</code> / <code>query_pos</code> / <code>token_indices</code> 也随之消失。</li>
+<li><code>query_start_loc</code>：numpy 前缀和并异步拷到 GPU → <code>model_runner.py:1537–1544</code>；缓冲区 → <code>vllm/v1/worker/gpu/input_batch.py:32</code>。</li>
+<li><code>input_ids</code>：缓冲区 → <code>input_batch.py:29</code>；prefill 行（<code>num_computed &lt; prefill_len</code>）按 <code>all_token_ids[num_computed : num_computed + query_len]</code> 填入 → <code>input_batch.py:298–311</code>（调用处 <code>model_runner.py:1562–1570</code>）；decode 行（<code>seq_len &gt; prefill_len</code>）由 <code>combine_sampled_and_draft_tokens()</code> 把 <code>last_sampled_tokens</code>（投机解码时还有 <code>draft_tokens</code>）写入 → <code>input_batch.py:448–472</code>（调用处 <code>model_runner.py:1584–1595</code>）。</li>
+<li><code>positions</code> 与 <code>seq_lens</code> 由同一个 Triton kernel 在 GPU 上算：<code>seq_len = num_computed_tokens + query_len</code> → <code>input_batch.py:383–384</code>；<code>pos = num_computed_tokens + 行内偏移</code> → <code>input_batch.py:386–390</code>；调用处 <code>model_runner.py:1573–1579</code>；缓冲区 <code>input_batch.py:30, 35</code>。</li>
+<li><code>slot_mapping</code> 的计算入口 → <code>model_runner.py:1683–1688</code> → <code>BlockTables.compute_slot_mappings()</code> <code>vllm/v1/worker/gpu/block_table.py:242</code>；槽位公式本身 <code>slot_ids = block_numbers * kv_block_size + block_offsets</code> → <code>block_table.py:415–422</code>（无上下文并行时 <code>local_positions</code> 就是 <code>positions</code>，见 <code>:398–401</code>）。槽位缓冲区 → <code>block_table.py:106–108</code>，各组块大小 → <code>block_table.py:52, 127–129</code>。CUDA graph 的尾部填充值 <code>PAD_SLOT_ID = −1</code> → <code>block_table.py:370–378, 270</code>，常量定义 <code>vllm/v1/attention/backends/utils.py:55</code>。</li>
+<li>无投机解码时每个请求一行 logits（<code>cu_num_logits = arange(num_reqs + 1)</code>）→ <code>model_runner.py:1488–1495</code>；<code>logits_indices</code> 由 kernel 按 <code>query_end − num_logits</code> 起的连续行写出 → <code>input_batch.py:440–446</code>，调用处 <code>model_runner.py:1584–1595</code>；取隐藏状态 <code>hidden_states[logits_indices]</code> 并算 logits → <code>model_runner.py:1733–1734</code>。</li>
+<li>分块 prefill 的中间块不产出 token：<code>num_sampled</code> 在 <code>seq_len &lt; prefill_len</code> 时置 0 → <code>input_batch.py:517–542</code>，采样器调用处与注释 → <code>vllm/v1/worker/gpu/sample/sampler.py:187–196</code>；<code>prefill_len</code> 的定义（送进模型的 token 数，通常等于 prompt 长度，抢占恢复后可能更大）→ <code>vllm/v1/worker/gpu/states.py:43–53, 106–110</code>。旧基线的 <code>discard_request_mask</code> 在新基线不存在。</li>
+<li>写回时跳过 <code>num_sampled = 0</code> 的行，并按 <code>query_len − num_rejected</code> 推进 worker 侧 <code>num_computed_tokens</code> → <code>input_batch.py:597–633</code>，调用处 <code>model_runner.py:1801–1814</code>。</li>
+<li>调度器侧在发车后立即推进 <code>num_computed_tokens</code> 并重算 <code>is_prefill_chunk</code> → <code>scheduler.py:1860–1886</code>（<code>:1861–1869</code> 的注释说明为什么在前向结果回来之前就推进）。</li>
+<li>远端 KV 未就绪时请求被挂起：状态枚举 <code>RequestStatus.WAITING_FOR_REMOTE_KVS</code> → <code>vllm/v1/request.py:427</code>；置位处 → <code>scheduler.py:1551–1554</code>（本轮不派 token，见 <code>:1311–1314</code>）；未收完就跳过该请求 → <code>scheduler.py:3614–3622</code>。</li>
+<li>默认块大小 <code>DEFAULT_BLOCK_SIZE = 64</code> → <code>vllm/config/cache.py:186</code>（未显式指定时套用 <code>:487–497</code>）；未显式指定时再由注意力后端确认或改写 → <code>vllm/platforms/interface.py:781–791</code> 与 <code>vllm/v1/attention/backend.py:168–176</code>。</li>
+</ul>
+</details>
 <h2 id="1-一次推理中张量怎样变化">1. 一次推理中张量怎样变化</h2>
 <p>模型参数取 Llama-3-8B 一类的公开配置，只为说明形状，不涉及具体实现细节。</p>
 <figure class="stepper"><div class="stepper-stage">
@@ -234,7 +331,7 @@
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-一次推理中张量怎样变化">1. 一次推理中张量怎样变化</a><a class="level-2" href="#2-连续批处理每一轮怎样组-batch">2. 连续批处理：每一轮怎样组 batch</a><a class="level-2" href="#3-pagedattention块表与物理块">3. PagedAttention：块表与物理块</a><a class="level-2" href="#4-继续深入">4. 继续深入</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#一轮调度怎样变成批次元数据">0. 一轮调度怎样变成批次元数据</a><a class="level-2" href="#1-一次推理中张量怎样变化">1. 一次推理中张量怎样变化</a><a class="level-2" href="#2-连续批处理每一轮怎样组-batch">2. 连续批处理：每一轮怎样组 batch</a><a class="level-2" href="#3-pagedattention块表与物理块">3. PagedAttention：块表与物理块</a><a class="level-2" href="#4-继续深入">4. 继续深入</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

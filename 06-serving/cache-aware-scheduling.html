@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>缓存感知调度：一条请求怎样被路由、排队、准入和分块执行 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details open><summary>06 Serving 与性能</summary>
+<a href="index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="cache-aware-scheduling.html" aria-current="page">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">06 Serving 与性能 · 专注 KV Cache 存储</div>
+<article>
+<section id="learner-content">
+<h1 id="page-title">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</h1>
+
+<p><strong>本页定位</strong>：块哈希链怎么算、<code>BlockPool</code> 和空闲队列怎么组织，已经在<a href="../03-kv-cache/block-manager.html">块管理器深入</a>讲过；radix tree（基数树，一种把公共前缀压缩成一条边的前缀树）的单机查找、插入、拆分在<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang 前缀复用</a>里；命中率的三种口径和容量公式在<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础</a>里。本页只用一两句回顾这些机制，重点讲另一件事：<strong>调度器在同一时刻要同时决定复用、负载和准入，这三件事互相冲突</strong>。手段的全景与算账框架见<a href="optimization-playbook.html">推理优化方法</a>。</p>
+
+<h2 id="request-path">1. 一条请求在调度上要过四道决定</h2>
+
+<p>把一条请求从进入系统到吐出第一个 token 的经历拆开，调度器一共替它做了四个决定，每个决定都可能让前一个决定失效：</p>
+
+<ol>
+<li><strong>路由</strong>（多实例部署才有）：网关要选一个实例。选"已经持有这条请求前缀 KV 的实例"能省 prefill 计算，但那台实例可能正好是队列最长的。</li>
+<li><strong>排队顺序</strong>：实例本地的等待队列按什么顺序出队。顺序决定了哪些请求能互相命中对方刚算出来的前缀。</li>
+<li><strong>准入</strong>：这一步放多少请求进批次、给它预留多少 KV 块。准入检查的口径不对，会出现"放进来又踢出去"的循环。</li>
+<li><strong>分块</strong>：长 prompt 的 prefill（预填充，一次并行处理全部输入 token 并产出第一个输出 token 的阶段）要不要切成若干 chunk 跨多个迭代执行。切了能保护正在解码的请求，但要付出重复读历史 KV 的代价。</li>
+</ol>
+
+<p>这四个决定共享同一份有限资源——GPU 上的 KV 块。<strong>复用要求状态"留着"，负载均衡要求请求"散开"，准入要求容量"留出来"</strong>，三者抢的是同一块显存。下面按单机、准入与分块、跨实例、迁移的顺序讲，最后看一个"命中率很高但 TTFT 很差"的真实观测。</p>
+
+<h2 id="single-instance">2. 单机：执行顺序就决定了命中</h2>
+
+<h3 id="dfs-order">2.1 最长共享前缀优先等价于深度优先遍历</h3>
+
+<p>先看最干净的情形。把一批请求的 prompt 全部插进一棵 radix tree，树上每条边对应一段 token 的 KV。SGLang 的 RadixAttention 论文证明了下面这条结论（Theorem 3.1，<a href="https://arxiv.org/pdf/2312.07104">arXiv 2312.07104</a>）：</p>
+
+<blockquote><p>对一批请求，按深度优先搜索（DFS）顺序访问这批请求的 radix tree，且缓存容量不小于单个请求的最大长度时，可以取得最优命中率；"最长共享前缀优先"顺序等价于 DFS 顺序。</p></blockquote>
+
+<p>证明的思路很直白：树上每条边的 KV 至少要算一次，所以总计算量有一个下界，即所有边的大小之和。按 DFS 走的时候，一条边第一次被算出来之后，紧接着被访问的是它的整个子树，在整个子树算完之前这条边一直在被命中；只要缓存容量不小于最长路径（也就是最大请求长度），这条边在子树算完之前不会被淘汰。于是每条边只算一次，正好取到下界。"最长共享前缀优先等价于 DFS"是用归纳法证的：已访问节点构成合法 DFS 时，未访问节点与已访问路径的最低公共祖先都在当前路径上，而选"共享前缀最长"的那个请求，恰好就是沿当前路径往下走。</p>
+
+<p>这条定理的三个假设必须一起看，少一个结论就不成立：</p>
+
+<ul>
+<li><strong>离线批次</strong>：请求集合在排序时已经全部已知。</li>
+<li><strong>缓存容量 ≥ 最大请求长度</strong>。容量更小时，公共前缀会在子树算完之前被挤掉，"每条边只算一次"就不再成立。</li>
+<li><strong>按"预填充 token 数"记账</strong>的命中率定义：已缓存 prompt token 数除以 prompt token 总数。它不等于时间上的收益。</li>
+</ul>
+
+<p>到了在线场景，新请求随时到达、输出长度事先未知，DFS 顺序必然被打断。论文自己的说法是：顺序会被打乱，但最长共享前缀优先在"新扩充出来的那部分树"上仍然近似 DFS 行为——每一批新请求到来时，调度先处理当前缓存集合中"路径最长且子树尚未遍历完"的那个节点的子树，中途发生淘汰就退到下一个仍被缓存的节点继续，直到回到一个合法的 DFS 状态。所以这是<strong>近似</strong>，不是"在线也最优"。</p>
+
+<p>还有一个代价是论文明确写出来的：贪婪的缓存感知调度虽然吞吐高，但会造成<strong>饥饿</strong>。没有共享前缀的请求匹配长度永远是 0，在"按匹配长度排序"的队列里永远排在最后；论文把它与公平调度的结合列为未来工作。同一套实现里还有一个更剧烈的动作：缓存 token 和运行请求共享同一个内存池，当等待队列里积累了足够多请求时，系统会淘汰掉全部缓存 token 去换一个更大的批次——这一刻命中率会被主动清零。</p>
+
+<h3 id="queue-fairness">2.2 按命中率分桶的优先级队列</h3>
+
+<p>Preble（<a href="https://arxiv.org/pdf/2407.00023">arXiv 2407.00023</a>）给了饥饿问题的一种做法。它的本地调度器既不用先来先服务（会丢掉共享机会），也不用纯粹的"共享最多者先行"（会饿死低共享请求），而是建 <code>P</code> 个优先级组（<code>P</code> 是可配参数），<strong>按请求的已缓存 token 百分比分桶</strong>：论文的例子是 prompt 共 100 个 token、其中 63 个已缓存、<code>P</code> 取 10，这条请求进第 6 组。组批次时按比例从各组取请求，高优先级组取得多：要选 55 条时，从第 10 组取 10 条、第 9 组取 9 条，依此类推。论文报告这样做改善了尾延迟而没有牺牲平均延迟。</p>
+
+<p>按比例出队缓解了饥饿，但不消除它：在高负载下，命中率为 0 的那一组每轮仍然只分到很少的执行槽位，它的排队延迟依然被高命中请求压着。这是配额制的性质，不是实现缺陷。</p>
+
+<h3 id="eviction-vs-queue">2.3 淘汰顺序只看过去，队列里写着未来</h3>
+
+<p>vLLM 的自动前缀缓存（Automatic Prefix Caching，APC）把"空闲"和"缓存失效"分成两件事：请求结束时，它的块按<strong>逆序</strong>（从最后一个块到第一个块）挂到空闲队列尾部，仍然留在哈希表里可以被命中；逆序的理由是最后一个块哈希了更多 token、更不容易被别人复用，所以应该先被淘汰（<a href="https://docs.vllm.ai/en/stable/design/prefix_caching/">vLLM APC 设计文档</a>）。真正的淘汰发生在这个块被重新分配出去的那一刻。细节见<a href="../03-kv-cache/block-manager.html#3-分配释放与命中">块管理器</a>。</p>
+
+<p>问题在于：这个顺序完全由"过去的访问时间"决定，而<strong>等待队列里恰好写着最近的未来</strong>。排在队首的请求马上要被调度，它命中的那些块此时引用计数为 0、躺在空闲队列里，一个正在运行的请求分配新块时就会从队头把它们取走并注销哈希；几十毫秒后队首请求被准入，前缀已经没了，只能重算。社区 RFC #48485（<a href="https://github.com/vllm-project/vllm/issues/48485">vLLM issue 48485</a>）就是针对这件事的提案，叫"队列感知 LRU"：</p>
+
+<ol>
+<li>只有在"按普通 LRU 分配就会淘汰到缓存数据"时才触发；如果用不含缓存数据的空闲块就能满足分配，走原来的快路径，不去看等待队列。</li>
+<li>触发时检查等待队列中最多前 <code>max_num_running_reqs</code> 条请求，对每条做<strong>只读</strong>的本地连续前缀查找，把命中的块号收进一个临时保留集。</li>
+<li>优先淘汰不在保留集里的块；非保留块不够时，回退到按原来的 LRU 顺序淘汰保留块。</li>
+</ol>
+
+<p>这个设计有两点必须讲清楚。第一，<strong>它是提案</strong>：RFC 里没有合并后的压测数字，抓取到的唯一评论是社区在问"是否已有人在实现、有没有命中率/TTFT 的实测对比"。不要把它当成某个版本的现有行为。第二，<strong>它只降低优先级，不做 pin（钉住）</strong>：保留块在容量不够时仍然可以被淘汰，因此不会让一个本来可行的分配失败；它也不改变请求的准入顺序，不额外预留容量。提案还对只读做了很严的界定：这次前缀查找不得修改引用计数、LRU 状态、最近访问时间、命中率指标、请求块表和缓存访问事件；保留集在一次 <code>KVCacheManager.allocate_slots</code> 事务里最多解析一次并被该事务内所有下层分配复用，事务结束时清理，抛异常也要清理。</p>
+
+<h3 id="preemption-recovery">2.4 抢占之后：换出还是重算</h3>
+
+<p>容量真的不够时，调度器会抢占。PagedAttention 论文（<a href="https://arxiv.org/pdf/2309.06180">arXiv 2309.06180</a>）的做法是：因为一个序列的所有块在注意力计算时会被一起访问，局部淘汰单个块没有意义，所以采用<strong>全有或全无</strong>的序列级驱逐；一个请求内部的多个序列（例如 beam search 的候选）作为一个序列组被联动抢占。被抢占的序列怎么恢复，有两条路：</p>
+
+<ul>
+<li><strong>换出（swapping）</strong>：把块拷到主机内存，等请求完成腾出空间后再搬回来。按该论文的设计描述，这条路有两个约束：换到主机的块数不会超过 GPU 上 KV 块总数，所以交换区的上界就是 GPU 的 KV 显存；并且一旦发生抢占并换出，系统会停止接受新请求，直到所有被抢占的序列完成。</li>
+<li><strong>重算（recomputation）</strong>：直接丢弃，重新调度时把已经生成的 token 拼回原 prompt，当成一个更长的 prompt 在一次 prefill 里并行算完——所以重算延迟远低于"逐 token 重新解码"。</li>
+</ul>
+
+<p>两者的优劣随 block 大小换方向，论文的原文结论分三档（微基准与 OPT-13B / ShareGPT 同请求率下的端到端对比）：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>block 大小</th><th>结论</th><th>原因</th></tr></thead>
+<tbody>
+<tr><td>小</td><td>重算更高效</td><td>小 block 产生大量小的 CPU↔GPU 传输，有效 PCIe 带宽被压低；而重算的开销与 block 大小无关（重算根本不用 KV 块）</td></tr>
+<tr><td>16–64（中等）</td><td>两者端到端性能相当</td><td>换出的传输已经足够大，摊薄了固定开销</td></tr>
+<tr><td>大</td><td>换出更高效</td><td>传输接近带宽上限，省掉了重算的算力</td></tr>
+</tbody></table></div>
+
+<p>论文还给了一条横跨所有测试的边界：<strong>重算带来的额外延迟从未超过换出延迟的 20%</strong>。注意这不是"大 block 下两者相当"——相当的是 16–64 这一档。这些结论的前提是该论文的硬件与数据集；重算的优势还依赖"一次长 prefill 没有把算力打爆"，上下文极长或集群算力已经饱和时可能反转。</p>
+
+<h2 id="admission-and-chunking">3. 准入与分块：保护解码的代价</h2>
+
+<h3 id="generation-stall">3.1 生成卡顿与"搭便车"</h3>
+
+<p>Sarathi-Serve（<a href="https://www.usenix.org/system/files/osdi24-agrawal.pdf">OSDI 2024</a>）给"长 prefill 插队"这个现象起了名字：<strong>生成卡顿（generation stall）</strong>。迭代级调度的引擎只要显存允许就积极安排新请求的完整 prefill，而一次长 prefill 的迭代可能要几百毫秒到几秒；在这段时间里，同一实例上正在解码的请求全部被挡住，表现为 TBT（Time-Between-Tokens，相邻输出 token 的间隔，与 ITL 同义）出现很长的尾部。论文的 Figure 1a 就是 Yi-34B 跑在两张 A100 上、服务 arxiv-summarisation 的 128 条请求时，一次持续数秒的卡顿。反过来，退化成"先把所有解码做完再安排新 prefill"（FasterTransformer 的做法）没有卡顿，但解码批次太小、吞吐很低。</p>
+
+<p>破局点是两个阶段的瓶颈不同。论文的 Takeaway-2 写得很明确：<strong>解码批次处在访存受限（memory-bound）区间，算力是闲着的，因此可以在解码批次里再塞进一些 token 而不显著增加这一步的执行时间</strong>。线性层的执行时间作为批内 token 数的函数，在小 token 数时由"从 HBM 取权重"决定，在 128–512 token 区间基本平坦（张量并行度越高越平坦），越过某个临界点之后才随 token 数线性上升。关于这个临界点，论文给了理论值和实测值两个数：A100 上理论预期约 200 token 进入算力受限，但实际观察到在较高张量并行维度下被推迟到约 500–600 token，原因是固定开销。</p>
+
+<p>于是有了两个配套机制。<strong>分块预填充（chunked-prefills）</strong>把长 prefill 切成接近等长的 chunk，分散到多个迭代；<strong>无卡顿批处理（stall-free batching）</strong>按用户的 TBT SLO 先算出每步的 <code>token budget</code>（token 预算 τ），然后按固定次序装批：先把所有在途解码各放 1 个 token，再放一个未完成的 prefill chunk，最后在剩余预算内接纳新请求，并按剩余预算计算能放多大的 chunk。论文报告：朴素的混合批次相对纯解码批次会把 TBT 抬高到 28.3 倍，而加上分块之后延迟被约束在一个紧得多的范围内。</p>
+
+<p>这里有个容易被忽略的记账细节：<strong>τ 是整批的预算，解码先占</strong>。在途解码越多，留给 prefill chunk 的额度越小，同一条长 prompt 要切的块数越多——这直接连到下面的代价。</p>
+
+<h3 id="chunking-cost">3.2 分块的三项代价</h3>
+
+<p><strong>第一项是历史 KV 被重复读。</strong>每个 chunk 做注意力时，都要读这条 prompt 之前所有 chunk 的 KV。论文的原话是：prefill 序列被切成 <code>N</code> 个 chunk 时，第 1 个 chunk 的 KV 被读 <code>N−1</code> 次，第 2 个被读 <code>N−2</code> 次，依此类推。设 chunk 大小为 <code>C</code>、prompt 长度 <code>S = N·C</code>，用 token 计量的历史读取总量是：</p>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mi>hist</mi></msub><mo>=</mo><mi>C</mi><mo>·</mo><mo stretchy="false">(</mo><mn>0</mn><mo>+</mo><mn>1</mn><mo>+</mo><mo>⋯</mo><mo>+</mo><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo stretchy="false">)</mo><mo>=</mo><mi>C</mi><mo>·</mo><mfrac><mrow><mi>N</mi><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><mn>2</mn></mfrac><mo>=</mo><mi>S</mi><mo>·</mo><mfrac><mrow><mi>N</mi><mo>−</mo><mn>1</mn></mrow><mn>2</mn></mfrac></math></div>
+
+<p>也就是说，相对"整条序列的 KV 读一遍"，放大倍数是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>/</mo><mn>2</mn></math>。算例：某 GQA 模型 32 层、8 个 KV head、head dim 128、FP16，每 token 的 KV 是 <code>2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB</code>；<code>S = 8192</code> token 的 KV 共 1 GiB。若有效预算让 <code>C = 1024</code>、<code>N = 8</code>，放大 3.5 倍，额外从 HBM 读进 3.5 GiB；<code>C = 2048</code>、<code>N = 4</code> 时降到 1.5 倍（1.5 GiB）；<code>C = 512</code>、<code>N = 16</code> 时升到 7.5 倍（7.5 GiB）。这段推导是本页按论文给的机制做的，模型结构参数是教学假设。</p>
+
+<p>但<strong>字节放大不等于时间放大</strong>。论文自己给了判断：即使在较小的 chunk 下，prefill 的注意力算子仍然是计算受限的，所以这些额外的 HBM 读不会按比例变成时间；实际的额外开销更多来自 kernel 启动等固定开销。它测出来的量级是：在 Yi-34B 上，最小的 chunk 512 带来至多约 25% 的 prefill 运行时开销，而 token 预算放大到 2048 时额外开销接近可忽略。<strong>这两个数只对 Yi-34B 的那组配置成立</strong>，换模型、换硬件、换 kernel 都要重测。</p>
+
+<p><strong>第二项是瓦片量化（tile-quantization）。</strong>GPU 做矩阵乘时把矩阵切成固定大小的 tile 分给线程块，矩阵维度不能被 tile 尺寸整除时，一部分线程块在做无用计算。论文的观测是：<strong>某些情况下把 chunk 大小从 256 改成 257，prefill 时间反而增加 32%</strong>。这不能推广成"所有奇数长度都慢 32%"——具体惩罚由底层 GEMM kernel 的 tile 配置决定，可推广的只有"预算要与 tile 边界对齐"这条工程纪律。</p>
+
+<p><strong>第三项是预算本身的两头为难。</strong>论文把它说清了：预算太大，批次滑进算力受限区，混在里面的解码延迟上升，用流水线并行时还会因为批次间运行时间波动更大而产生气泡；预算太小，算术强度不足、固定开销占比上升。它的建议是一次性离线扫描不同 token 数的批次，取"不违反 TBT SLO 的最大 token 数"作为预算。</p>
+
+<h3 id="admission-preemption-loop">3.3 准入检查的口径错了会变成活锁</h3>
+
+<p>分块还让准入检查多了一个陷阱。社区 PR #21793（<a href="https://github.com/vllm-project/vllm/pull/21793">vLLM PR 21793</a>）描述的机制是：当 KV 空间紧张、又开着分块预填充时，调度器允许一条请求准入的条件只检查了<strong>这一步</strong>所需的空间（<code>max_num_batched_tokens</code> 对应的那部分），而没有检查整条长 prompt 的 prefill 最终需要多少 KV。于是请求被放进来，跑了几个 chunk 之后引擎发现没有空间再分配下一个 chunk，只能把它抢占、扔回等待队列；下一轮因为释放出一点空间，它又通过了"单步检查"被重新准入，重算前面几个 chunk，再次被抢占——形成反复做无效计算的循环（活锁）。这不仅拖死这条请求，还连带拖慢正在解码的其他请求。</p>
+
+<p>作者给出的测试条件和数字是：单张 L40S，Llama-3.1-8B-Instruct，<strong>显式关闭前缀缓存</strong>，随机输入 120,000 token、输出 1,000 token，共 2 条请求、最大并发 2、请求速率不限；可用 KV 显存 24.55 GiB，对应 201,072 token 的 KV 池。修复前后对比：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>修复前</th><th>修复后</th></tr></thead>
+<tbody>
+<tr><td>基准总时长</td><td>519.73 s</td><td>148.11 s</td></tr>
+<tr><td>输出吞吐</td><td>3.85 tok/s</td><td>13.50 tok/s</td></tr>
+<tr><td>Mean TTFT</td><td>252,761 ms</td><td>66,931 ms</td></tr>
+<tr><td>P99 ITL</td><td>644.59 ms</td><td>44.79 ms</td></tr>
+</tbody></table></div>
+
+<p>修复方式是把准入逻辑改成：在判断一条请求能否被调度时，<strong>一次性检查并申请整个 prefill 所需的 KV 空间</strong>。有三件事必须一起记住。其一，<strong>这个 PR 没有被合并</strong>：它在 90 天无活动后被机器人标记为 stale，随后被自动关闭。不要把它写成某个版本的现有行为，也不要据此断言今天的调度器一定有或一定没有这个缺陷。其二，测试是在<strong>关闭前缀缓存</strong>下做的，所以这是分块预填充的准入口径问题，与前缀命中无关；两条 120k 的请求、24.55 GiB 的 KV 池是一个刻意构造的极端容量比。其三，这种修法有代价（本页的取舍判断）：在准入点就要求整条 prefill 的空间可用，等于把"按步增量分配"退回成"整请求准入保障"，长请求的并发准入数会下降、短请求插空的灵活性减少——它用确定性换掉了细粒度流水的一部分收益。</p>
+
+<h2 id="cross-instance-routing">4. 跨实例路由：调度器看到的缓存是一份"视图"</h2>
+
+<p>扩到多实例之后，前缀缓存被切散在各实例的显存里，网关必须先知道"谁手上有什么"。它手上永远只有一份<strong>视图</strong>，而视图和真实状态之间有延迟。现有做法大致是三种。</p>
+
+<h3 id="cache-views">4.1 三种视图</h3>
+
+<p><strong>近似树：无通信、惰性更新。</strong>SGLang v0.4 的 <code>sglang-router</code>（<a href="https://www.lmsys.org/blog/2024-12-04-sglang-v0-4/">LMSYS 博客，2024-12-04</a>）在网关侧维护一棵"worker 实际 radix tree 的近似树"，<strong>不与 worker 做任何缓存状态同步</strong>，只根据自己派发过的请求流量在本地推演，并惰性更新。博客给出的数字必须连测试条件一起读：硬件 8×A100 80GB，模型 Llama-3.1-8B-Instruct，<code>--dp-size 8</code>，数据集 <code>generated-shared-prefix</code>（由多个长前缀组构成、且<strong>组间严格均衡</strong>的合成负载），基线是不带 router 的同一框架上一版本——吞吐 82,665 token/s 提升到 158,596 token/s（约 1.9 倍），缓存命中率 20% 提升到 75%（约 3.8 倍）。博客自己也提示性能随负载特征而变。近似树的结构性弱点是：它无法感知 worker 内部因显存压力发生的真实淘汰。</p>
+
+<p><strong>精确事件索引：让分配器把物理事件广播出来。</strong>llm-d 的做法（<a href="https://llm-d.ai/blog/kvcache-wins-you-can-see">llm-d 博客，2025-09-24</a>）是每个 vLLM pod 在物理缓存块被创建或驱逐时实时发出 <code>KVEvents</code>，由 <code>llm-d-kv-cache</code> 库用两层索引消化：<code>kvevents.Pool</code> 消费事件流，维护底层的 KV-Block Index，把<strong>块哈希</strong>映射到"在哪个 pod、在哪种介质（GPU/CPU）"；<code>kvcache.Index</code> 在它之上，把<strong>逻辑 token 前缀</strong>映射到持有它的 pod，回答"这条请求的前缀有多大比例在各个可达 pod 上"。调度器里的 Precise Prefix-Cache Scorer 据此给每个 pod 打一个缓存亲和分，再与负载类评分组合成最终决策——博客明确说不单用亲和分，否则会把请求流不断灌给一个已经过载的 pod。</p>
+
+<p>元数据开销小到可以忽略，博客给了自己的推算：DeepSeek-R1 以 FP8 跑在 8×H200 上，专给 KV 池的显存是 <code>45.7 GB × 8 = 365 GB</code>（十进制 GB，下同），每个块放 128 个 token、约占 8.6 MB 显存，而全局索引里追踪一个块只需要一个 64 位哈希即 8 字节，于是管理整个 365 GB 的池子只要约 <strong>339 KB</strong>，数据与元数据之比超过 1,000,000:1。本页按同样参数复算：<code>365 × 10⁹ ÷ (8.6 × 10⁶) ≈ 42,500</code> 个块，乘 8 字节约 340 KB（约 332 KiB），与博客的 339 KB 吻合，差异来自显存池数值的取整。博客自己也说明这不含数据结构、锁和 RPC 缓冲的开销，只是说"高效实现下这部分开销微不足道"。</p>
+
+<p>性能数字同样必须连负载条件一起引用。测试环境是 8 个 vLLM pod、每个 2 张 H100（共 16 张），模型 Qwen-32B，每实例 307,328 token 的 KV 池；负载模拟 150 个企业客户，每个客户有 6,000 token 的独有共享上下文，每客户 5 个并发用户各提交 1,200 token 的不同问题，按泊松分布从 3 QPS 压到 60 QPS。关键前提是：<strong>理想情况下缓存住所有活跃客户的共享前缀需要约 73% 的集群 KV 容量，约等于单个 pod 容量（约 12.5%）的六倍</strong>，所以系统被迫把前缀打散到整个集群——这正是调度质量被放大的场景。四种策略的结果如下：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>策略</th><th>输出吞吐（tok/s）</th><th>P90 TTFT（s）</th><th>Mean TTFT（s）</th><th>等待队列均值</th></tr></thead>
+<tbody>
+<tr><td>precise-scheduling</td><td>8730.0</td><td>0.542</td><td>0.298</td><td>0.1</td></tr>
+<tr><td>approximate-scheduling</td><td>6944.4</td><td>31.083</td><td>13.316</td><td>8.1</td></tr>
+<tr><td>load-scheduling</td><td>4428.7</td><td>94.865</td><td>46.987</td><td>28.9</td></tr>
+<tr><td>random-scheduling</td><td>4428.7</td><td>92.551</td><td>45.281</td><td>27.3</td></tr>
+</tbody></table></div>
+
+<p>博客据此说"precise 比 approximate 快 57 倍、比 random 快 170 倍以上"，对应的就是 P90 TTFT 之比（31.083/0.542 ≈ 57.3，92.551/0.542 ≈ 170.8）；吞吐方面是比 approximate 高约 25%、比两种缓存无感知配置高一倍多。<strong>这两个倍数只属于上面这组负载</strong>：如果集群显存宽裕到单个 pod 就能装下全部前缀，或者请求之间几乎没有前缀重合，精确视图的优势会大幅收窄。表里还有一处值得留意：load- 与 random- 两行的输出吞吐被记成了同一个数值，来源没有解释这是巧合还是表格笔误，所以不要从这两行推导"负载感知无用"。</p>
+
+<p><strong>Meta-tree：弱一致，空闲期才更新。</strong>SGLang 论文的数据并行方案是：每个 worker 维护自己的 sub-tree，router 维护一棵 meta-tree（一棵记录所有 sub-tree 及其所在设备的 trie）；新批次到达 router 时先在 meta-tree 上做前缀匹配，按"与某 worker、以及与同组其他请求的共享前缀长度"衡量亲和度来派发。<strong>worker 发生淘汰时把淘汰事件提交到一个队列，router 在低活动期才消费这个队列去更新 meta-tree</strong>。论文在 4 个 worker、MMLU 上报告了线性扩展和接近最优的命中率，并明确说数据局部性与并行效率之间的折中仍待研究。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>视图</th><th>信息来源</th><th>同步代价</th><th>主要失真原因</th></tr></thead>
+<tbody>
+<tr><td>近似树</td><td>网关自己派发过的请求历史</td><td>无通信</td><td>完全看不到 worker 内部的真实淘汰</td></tr>
+<tr><td>精确事件索引</td><td>各实例上报的块创建/驱逐事件</td><td>事件流 + 两层索引</td><td>事件在途、消费滞后；实例不可达时视图残留</td></tr>
+<tr><td>Meta-tree</td><td>router 自己的插入 + worker 的淘汰事件队列</td><td>弱一致，低峰期批量消费</td><td>突发压力下淘汰事件积压，视图滞后最久</td></tr>
+</tbody></table></div>
+
+<h3 id="stale-view">4.2 视图过期的后果</h3>
+
+<p>三种视图共有一个失败模式：<strong>路由以为命中，实例上其实已经被淘汰</strong>。请求被送到那台实例，匹配长度远低于预期，于是要做一次完整的长 prefill；而这台实例之所以发生淘汰，往往正是因为它显存压力大、队列长——请求同时吃到了"重算"和"排队"两份代价，比随机派发还糟。失真程度与视图类型直接相关：近似树在 worker 显存剧烈抖动或负载不对称时失真最严重；事件索引的滞后只有事件在途和消费的时间；meta-tree 把更新推迟到低峰期，恰好在最需要准确视图的高峰期最不准。</p>
+
+<p>这类偏差无法从命中率指标里看出来，因为命中率是实例自己统计的"实际命中"。要发现它，必须把<strong>路由预测的命中长度</strong>和<strong>实例实际的命中长度</strong>分别记下来再比对，见下文的指标清单。</p>
+
+<h3 id="reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</h3>
+
+<p>Preble 把这个冲突写成了一条明确的阈值规则。调度器先在全局前缀树上匹配请求，然后比较两个量：匹配前缀长度 <code>cached_len</code>（省下的重算量）与剩余 prompt 长度 <code>missed_len</code>（新增的计算量）。</p>
+
+<ul>
+<li><strong>当 <code>missed_len &lt; cached_len</code> 时进入"利用"（exploitation）</strong>：省下的算力大于可以被均衡掉的负载，于是把请求派给持有"匹配前缀中最长那个树节点"的 GPU；<strong>如果有多台 GPU 都满足条件，选其中负载最低的那台</strong>。</li>
+<li><strong>否则进入"探索"（exploration）</strong>：按一个把三类代价统一折算成 GPU 计算时间的代价函数挑最小的那台。</li>
+</ul>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>Cost</mi><mi>i</mi></msub><mo>=</mo><msub><mi>L</mi><mi>i</mi></msub><mo>+</mo><msub><mi>M</mi><mi>i</mi></msub><mo>+</mo><msub><mi>P</mi><mi>i</mi></msub></math></div>
+
+<p>三项的含义按论文原文：</p>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>L</mi><mi>i</mi></msub><mo>=</mo><munder><mo>∑</mo><mrow><mi>r</mi><mo>∈</mo><mi>W</mi></mrow></munder><mo stretchy="false">(</mo><msub><mi>PT</mi><mi>r</mi></msub><mo>+</mo><msub><mi>DT</mi><mi>r</mi></msub><mo stretchy="false">)</mo><mo>,</mo><mspace width="1em"/><msub><mi>M</mi><mi>i</mi></msub><mo>=</mo><munder><mo>∑</mo><mrow><mi>j</mi><mo>∈</mo><mi>E</mi></mrow></munder><msub><mi>PT</mi><mi>j</mi></msub><mo>×</mo><msub><mi>N</mi><mi>j</mi></msub></math></div>
+
+<ul>
+<li><code>L_i</code> 是历史窗口 <code>H</code>（默认 3 分钟，论文说对 <code>H</code> 的长度不敏感）内落在这台 GPU 上的所有请求的计算负载之和。<code>PT_r</code> 由"该请求在这台 GPU 上未匹配任何前缀的 token 数"经回归函数估出，<code>DT_r</code> 由窗口内观察到的平均输出长度估出。用历史窗口而不用瞬时队列有两个理由：调度时刻的负载到真正运行时已经变了；前缀放在哪台机器的影响比一次瞬时负载更长远。</li>
+<li><code>M_i</code> 是"为了让这条新请求跑起来而腾显存"的机会成本。调度器先用淘汰算法找出会被淘汰的树节点集合 <code>E</code>，每个节点的代价是"重算这些 token 的 prefill 时间"乘以该节点的命中率 <code>N_j</code>（窗口 <code>H</code> 内共享该节点的请求数除以该 GPU 在窗口内的总请求数）。论文说明这里不计解码时间，因为解码时间不受前缀淘汰影响，而且已经计在 <code>L_i</code> 里。</li>
+<li><code>P_i</code> 是这条新请求在该 GPU 上未命中部分的 prefill 时间；同样不计解码时间，因为各 GPU 上都一样。</li>
+</ul>
+
+<p>两个前提要记住：<strong>全局调度器只维护 token 计数，不做运行时实测</strong>，所有时间都靠离线按 GPU 型号标定的回归函数换算，依赖的是"prefill 和解码的计算量分别与 prompt token 数、生成 token 数成正比"这条性质；以及 <code>missed_len &lt; cached_len</code>（等价于命中率过半）是一条启发式硬切分，底层算子有强非线性时（例如超长序列下注意力占主导），这个阈值就不再对应真正的收益拐点。</p>
+
+<p>派发之后还有两层兜底。第一层是<strong>重平衡阈值</strong> <code>Th_bal</code>：如果负载最重的 GPU 的负载超过最轻 GPU 的 <code>Th_bal</code> 倍，就把本该"利用"重载 GPU 的后续请求改导到轻载 GPU，直到差距落回阈值内；<code>Th_bal</code> 可配，可由 GPU 与模型型号的离线标定推出。第二层是<strong>热点前缀自动复制</strong>：如果某个前缀的请求负载在重平衡之后仍然过高（判据是该前缀的平均排队时间在窗口 <code>H</code> 内翻倍），就把这个前缀复制到别的 GPU 上，并按子树负载分流。复制的代价很直接：同一份前缀在多台 GPU 上各占一份显存，总显存紧张时会挤掉其他低频前缀的生存空间，使整体可复用的前缀多样性下降。</p>
+
+<p>Preble 还给了一个把"复用"直接换成调度资源的观察：<strong>一条前缀完全命中的请求，其计算行为退化为纯解码单元；一条长 prompt 完全未命中的请求则是纯预填充单元</strong>，部分命中的介于两者之间。于是在探索时可以优先把"要重算的请求"送给解码单元堆积的 GPU——那台机器的算力本来是闲着的。论文把这条判断排在代价比较之前，只有各 GPU 的预填充/解码构成大致均衡时才回到 <code>Cost</code> 比较。</p>
+
+<h3 id="routing-example">4.4 一个写明假设的路由算例</h3>
+
+<p>下面这个算例<strong>全部参数都是教学假设</strong>，只用来练习 E2 的记账口径，不能当作论文结论或任何实现的默认值。假设：prefill 与解码时间严格与 token 数成正比，<code>PT(n) = 0.01 ms × n</code>，<code>DT(n) = 0.02 ms × n</code>；窗口 <code>H</code> 内的平均输出长度为 200 token；窗口内"未命中 token 之和"指该 GPU 上所有历史请求各自未匹配 token 数的总和（正因为假设了线性，才能先求和再乘系数）。</p>
+
+<p>请求 prompt 长度 <code>S = 4096</code>。两台 GPU 的状态：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>　</th><th>GPU 1</th><th>GPU 2</th></tr></thead>
+<tbody>
+<tr><td>对本请求的匹配前缀长度</td><td>3072</td><td>1024</td></tr>
+<tr><td>窗口内未命中 token 之和</td><td>20,000</td><td>5,000</td></tr>
+<tr><td>窗口内服务的请求数</td><td>100</td><td>50</td></tr>
+<tr><td>是否需要淘汰</td><td>否</td><td>需淘汰一个 2048 token 的节点，其 <code>N_j = 0.5</code></td></tr>
+</tbody></table></div>
+
+<p><strong>第一步，判定利用还是探索。</strong>在 GPU 1 上 <code>missed_len = 4096 − 3072 = 1024 &lt; 3072 = cached_len</code>，满足利用条件；在 GPU 2 上 <code>missed_len = 3072 ≥ 1024</code>，不满足。既然存在满足利用条件的 GPU，E2 就走利用分支，把请求派给持有最长匹配前缀的 GPU 1——<strong>此时根本不计算 <code>Cost</code></strong>。只有多台 GPU 同时满足利用条件时，才在它们之间按负载挑最低的一台。</p>
+
+<p><strong>第二步，假设两台都只匹配 1024</strong>（例如这是一条新任务），两边都 <code>missed_len = 3072 ≥ 1024</code>，进入探索，才需要算 <code>Cost</code>：</p>
+
+<ul>
+<li>GPU 1：<code>L₁ = PT(20000) + 100 × DT(200) = 200 ms + 400 ms = 600 ms</code>；<code>M₁ = 0</code>；<code>P₁ = PT(3072) = 30.72 ms</code>；<code>Cost₁ = 630.72 ms</code>。</li>
+<li>GPU 2：<code>L₂ = PT(5000) + 50 × DT(200) = 50 ms + 200 ms = 250 ms</code>；<code>M₂ = PT(2048) × 0.5 = 20.48 × 0.5 = 10.24 ms</code>；<code>P₂ = 30.72 ms</code>；<code>Cost₂ = 290.96 ms</code>。</li>
+</ul>
+
+<p>结论是派给 GPU 2：它要付 10.24 ms 的淘汰机会成本，但历史负载比 GPU 1 低 350 ms，总代价更小。这个算例说明的是<strong>记账结构</strong>——淘汰的机会成本和历史负载是同一个量纲、可以相加比较；它不说明任何真实系统上 GPU 2 更快。</p>
+
+<h2 id="live-migration">5. 迁移：让已经放错地方的请求还能换地方</h2>
+
+<p>路由只在请求到达时做一次决定，而输出长度事先不知道。于是会出现这种局面：集群空闲显存总量充足，但每台实例的空闲块都装不下一条新来的长 prompt——这是<strong>外部碎片</strong>，表现为长请求在队头长期阻塞。Llumnix（<a href="https://arxiv.org/pdf/2406.03243">arXiv 2406.03243</a>）的答案是把在途请求搬到别的实例。</p>
+
+<h3 id="migration-mechanism">5.1 为什么搬运可以几乎不停机</h3>
+
+<p>Llumnix 利用的性质是 <strong>KV cache 是追加写的（append-only）</strong>：每轮迭代把新 token 的 KV 追加上去，之前迭代产生的部分不再改变。于是可以把拷贝和计算流水起来：</p>
+
+<ol>
+<li><strong>Stage 0</strong>：源实例开始拷贝"已完成迭代"的那些 KV 块，同时这条请求在源实例上继续正常解码。</li>
+<li><strong>Stage 1</strong>：上一阶段期间又新生成了少量块，再拷这一小部分，计算仍在继续。</li>
+<li><strong>Stage N</strong>：增量收敛到只剩一次迭代的量时，把这条请求从当前批次里摘出来、暂停计算、拷完最后一个块、握手交接，请求在目标实例上恢复。</li>
+</ol>
+
+<p>论文把这套机制与虚拟机热迁移做了对照：思路一样是逐步缩小工作集，但<strong>不需要虚拟机迁移里的脏页跟踪</strong>，因为工作集（KV cache）在迁移期间本来就不会被改写。实测结论是：<strong>停机时间随序列长度基本恒定，大约 20–30 ms，甚至短于一个解码步</strong>；而两种朴素做法的停机时间随序列长度增长，最高达到迁移方案的 111 倍——例如对 LLaMA-30B 重算一条 8k 序列要 3.5 s，相当于 54 个解码步的服务停顿。论文还特别指出：<strong>所有被测序列长度下迁移都只用了两个阶段</strong>（也就是最少的阶段数），因为数据拷贝足够快、第一阶段期间新生成的 token 数很少。</p>
+
+<p>测试条件：16 卡集群（4 台阿里云 GPU 虚拟机，每台 4 张 A10 24 GB，PCIe 4.0，网络 64 Gb/s），LLaMA-7B 单卡、LLaMA-30B 四卡张量并行，16 bit 精度；迁移测试是每个模型部署两个实例在两台机器上，各跑一批总长 8k 的请求，迁移其中一条并测它的停机时间与两边批次的解码速度。对正在运行的其他请求，每步解码时间的差异最多 1%，而且这种开销只在实例上确实有迁入迁出时才存在——论文统计各实例处于迁移中的时间比例平均只有大约 10%。</p>
+
+<p>实现上还有两个与"粒度"有关的细节值得记住：KV 传输用的是 Gloo 的 Send/Recv，而不是通常更快的 NCCL，原因是迁移要与推理并行、而 NCCL 的并发调用已知不安全；Gloo 需要在 CPU 与 GPU 之间拷一次，放在另一个 CUDA 流里以免阻塞推理。另外 vLLM 的 KV 存在很多不连续的小块（论文给的例子是 16 bit LLaMA-7B 每块 128 KB，对应每层的 16 个 token 的 key 或 value，1k token 的序列对应 4k 个这样的块），所以它先把这些块拷进一段连续的 CPU 缓冲再整体发送，避免发大量小消息。</p>
+
+<h3 id="virtual-usage">5.2 virtual usage 与 freeness：把四件事归约成一件</h3>
+
+<p>迁移要服务的目标不止一个：负载均衡、去碎片、优先级保障、缩容排空。Llumnix 的办法是把它们统一成<strong>一个</strong>控制环。关键观察是：这些场景只分两类——负载均衡，和"在某台实例上腾出空间"；而后者可以归约成前者，只要假装那台实例上有一份<strong>虚拟用量（virtual usage）</strong>让它显得过载，负载均衡策略就会自动把请求迁走。具体规则（对应论文的 <code>CalcVirtualUsage</code>）：</p>
+
+<ul>
+<li>普通情况：请求的虚拟用量就是它的物理显存用量，用于常规负载均衡。</li>
+<li><strong>队头排队请求</strong>：虽然物理用量是 0，也按它所需的显存赋一个正的虚拟用量，于是这台实例在虚拟口径上过载，策略会把已有请求迁走，腾出连续空间——这就是去碎片。论文说明这是一条偏向降低排队延迟的激进启发式，依据是排队延迟常常主导端到端延迟。</li>
+<li><strong>高优先级请求</strong>：在它的物理用量上再叠加一段预留余量（headroom），把同卡的普通请求挤走，形成动态隔离；同一实例上有多个高优先级请求时，这段余量在它们之间分摊。余量的默认取值是"保持理想解码速度所需"，由标定得到；普通请求的余量为 0。</li>
+<li><strong>要缩容的实例</strong>：加一个虚拟用量为无穷的假请求，剩余请求自然被迁走、实例被排空。</li>
+</ul>
+
+<p>派发和迁移都看同一个指标——<strong>空闲度（freeness）</strong>：</p>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>F</mi><mo>=</mo><mfrac><mrow><mi>M</mi><mo>−</mo><mo>∑</mo><mi>V</mi></mrow><mi>B</mi></mfrac></math></div>
+
+<p>其中 <code>M</code> 是实例总显存，<code>V</code> 是各请求的虚拟用量，<code>B</code> 是批大小。除以批大小的理由是批大小决定了显存的消耗速度（每轮新增多少 token），所以 <code>F</code> 的含义是"当前批次在显存耗尽前还能推进多少轮迭代"。新请求派给 <code>F</code> 最大的实例；因为虚拟用量可以大于物理用量，<code>F</code> 可以为负，这正好让有排队请求或高优先级请求的实例自动被当成过载。迁移策略周期性运行：按阈值挑出源实例集合（<code>F</code> 低）和目标实例集合（<code>F</code> 高），反复把 <code>F</code> 最低和最高的两台配对，源端的 llumlet 持续迁出，优先选优先级较低、序列较短的请求；某台实例回到阈值之内就取消其迁移状态。自动扩缩容也用同一指标：集群平均 <code>F</code> 低于 <code>x</code> 扩容、高于 <code>y</code> 缩容（论文默认区间 [10, 60]），缩容时选运行请求最少的实例。</p>
+
+<p>收益的实测数字与条件：在 16 个 LLaMA-7B 实例上，相对 INFaaS 基线，靠去碎片把 prefill 延迟改善至多 14.8 倍（P99）/ 7.7 倍（均值），P99 解码延迟靠减少抢占改善至多 2 倍。碎片的具体口径值得抄下来，因为它不是"空闲显存比例"：论文把"碎片化显存"定义为"集群空闲显存中、若无碎片本可满足队头阻塞请求需求的那部分"，并报告它占集群总显存的比例。在 M-M 长度分布、请求率 7.5 的那个案例里，繁忙期 INFaaS++ 经常高于 10%、平均 7.9%，Llumnix 经常是 0、平均 0.7%（降低 92%）。抢占损失（抢占带来的额外排队与重算时间）在全部实验中相对 INFaaS++ 平均降低 70.4%，折算成端到端延迟平均减少 1.3 s；相对轮询派发的那组对比里平均降低 84%。这些都是该论文测试床上的数字，<strong>换硬件、换长度分布、换基线都不成立</strong>。</p>
+
+<h3 id="migration-convergence">5.3 迁移能收敛的条件</h3>
+
+<p>"停机时间与长度无关"不是无条件的。流水线能收敛，要求<strong>拷贝速度远大于新 KV 的产生速度</strong>。产生速度等于每 token 的 KV 字节数除以单步解码时间，于是条件是：</p>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>B</mi><mi>eff</mi></msub><mo>≫</mo><mfrac><msub><mi>b</mi><mi>token</mi></msub><msub><mi>T</mi><mi>step</mi></msub></mfrac></math></div>
+
+<p>下面代入一组<strong>教学假设</strong>（不是论文测得的值）。按论文给出的块规格反推每 token 的 KV：每块 128 KB 对应每层 16 个 token 的 key 或 value，按 16 token × 4096 维 × 2 B 复算正好是 131,072 B（128 KiB）；32 层、key 与 value 各一份，于是每 token 为 <code>8 KiB × 32 × 2 = 512 KiB</code>（这一步是本页的推导，与论文"1k token 对应 4k 个块"互相印证）。假设请求当前上下文 2048 token，则已有 KV 为 <code>2048 × 512 KiB = 1 GiB</code>。再假设应用层有效带宽 5 GB/s（十进制，即 ≈4.66 GiB/s ≈ 4768 MiB/s，取自 64 Gb/s 物理带宽打折后的一个假定值），单步解码 25 ms、每步产出 1 个 token：</p>
+
+<ul>
+<li>Stage 0 搬 1 GiB：<code>1 ÷ 4.6566 ≈ 0.215 s = 215 ms</code>。这期间源端跑了 <code>⌊215 ÷ 25⌋ = 8</code> 步，新增 <code>8 × 512 KiB = 4 MiB</code>。</li>
+<li>Stage 1 搬 4 MiB：<code>4 ÷ 4768 ≈ 0.00084 s = 0.84 ms</code>，远小于一个 25 ms 的解码步，期间一步也没跑完，增量归零。</li>
+<li>于是在第二阶段就收敛，之后只需暂停一步做握手交接。代入收敛条件：新 KV 产生速度是 <code>512 KiB ÷ 25 ms = 20 MiB/s</code>（即 <code>0.5 MiB ÷ 0.025 s</code>），而假定带宽 4768 MiB/s 约为它的 238 倍，余量很大。</li>
+</ul>
+
+<p>这段算术只说明<strong>在这些假设下收敛条件被满足得很宽松</strong>；它不能用来证明论文报告的 20–30 ms，那是在论文自己的测试床（A10、64 Gb/s、两实例、总长 8k 的批次）上测出来的。反过来读更有价值：若实例间带宽窄到与单步新增速度同量级，增量就不会收敛，多阶段流水线会一直追不上，这时迁移就不能用"停机与长度无关"来承诺。</p>
+
+<h2 id="hit-rate-vs-ttft">6. 命中率很高而 TTFT 很差：一个未结案的观测</h2>
+
+<h3 id="c15-observation">6.1 现象</h3>
+
+<p>vLLM issue #8223（<a href="https://github.com/vllm-project/vllm/issues/8223">issue 8223</a>）报告的是这样一组测量：单卡 A800-SXM4-80GB，Llama-2-13b-chat-hf，<code>--tensor-parallel-size 1</code>，同时开 <code>--enable-prefix-caching</code> 与 <code>--enable-chunked-prefill</code>，vLLM 0.6.0；并发 48，输入 3072、输出 180，共 500 条请求。日志里<strong>前缀缓存命中率达 94.5%</strong>，但端到端表现很差：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>数值</th></tr></thead>
+<tbody>
+<tr><td>Mean / Median / P90 TTFT</td><td>6.93 s / 7.53 s / 7.61 s</td></tr>
+<tr><td>Mean / Median / P90 端到端延迟</td><td>17.29 s / 18.07 s / 18.28 s</td></tr>
+<tr><td>请求吞吐</td><td>154.57 req/min（基准时长 194.08 s）</td></tr>
+<tr><td>输入 / 输出 / 总 token 吞吐</td><td>7914.23 / 463.72 / 8377.95 tok/s</td></tr>
+<tr><td>每请求输出速率（报告中的 TPOT）</td><td>Mean 17.27 tok/s</td></tr>
+</tbody></table></div>
+
+<p><strong>这个 issue 没有给出根因</strong>：它在 90 天无活动后被标记为 stale，随后被自动关闭，抓取到的材料里没有维护者的结论，也没有补丁链接。所以下面只能给候选解释，并且每条都要配一个能把它证实或排除的实验。</p>
+
+<p>先做两笔可以从报告数字里直接做的复算，它们限定了讨论的范围。第一，按 94.5% 命中率，3072 token 的输入里未命中约 <code>3072 × 5.5% ≈ 169</code> 个 token——真正要算的 prefill 很短。第二，用报告自己的数据对账：<code>6.93 s + 180 ÷ 17.27 ≈ 6.93 + 10.42 = 17.35 s</code>，与报告的平均端到端 17.29 s 在取整范围内一致，说明首 token 之前的那一段占端到端的四成左右，解码段占其余部分。顺带一个记账陷阱：输入 token 吞吐 7914 tok/s 是按完整输入长度统计的，<strong>命中的 token 也被算进去了</strong>，所以这个数字不能当成 prefill 的实际算力。</p>
+
+<h3 id="candidate-causes">6.2 候选解释与各自的判别实验</h3>
+
+<p>下面四条都是<strong>推导</strong>，不是已证实的结论；它们也不互斥，可能同时贡献。</p>
+
+<ol>
+<li><p><strong>排队</strong>。48 条请求并发进入一个单卡引擎，每条都要等调度器把它放进批次。命中率再高也不会缩短排队，命中只缩短执行。<em>判别实验</em>：把 TTFT 拆成两段分别打点——"到达→第一次被调度"的排队时间，和"第一次被调度→产出首 token"的执行时间；同时把并发从 48 降到 1、4、8、16 重测。如果单请求的 TTFT 只有几十到几百毫秒、而 TTFT 随并发近似单调放大，那么排队是主要项。</p></li>
+<li><p><strong>未命中尾部被分块跨步执行</strong>。约 169 个未命中 token 本身很小，但每步的 token 预算先被在途解码占满，剩给 prefill chunk 的额度可能很小，于是这一小段 prefill 被拆到多个迭代里完成，首 token 被一步步往后推。<em>判别实验</em>：固定负载与命中率，分别用 512 / 1024 / 2048 的 token 预算，以及关闭分块预填充各测一次；同时记录每条请求的 prefill 实际跨了几个迭代（分块步数直方图）。如果加大预算或关闭分块使 TTFT 明显下降，而命中率不变，这一项成立。</p></li>
+<li><p><strong>完全命中时最后一个 token 仍要做一次前向</strong>（<strong>推导</strong>）。即使前缀 100% 命中，引擎也要对最后一个位置做一次前向才能得到 logits 产出首个输出 token，因此 TTFT 存在一个不为零的下界；vLLM 侧的"最多复用到长度减一"见<a href="../03-kv-cache/block-manager.html#2-前缀-hash-怎么算">块管理器</a>。<em>判别实验</em>：单并发、重复发同一条请求测这个下界。如果下界只有几十毫秒量级，那么它不足以解释秒级的 TTFT，只能作为"全命中也不会是 0"的解释，不能作为本案的主因。</p></li>
+<li><p><strong>热点节点排队</strong>。在多实例部署里，缓存感知路由可能把大量请求压给同一台"持有热前缀"的实例，而它的本地队列已经很长；排在热节点上等几秒，可能不如在冷节点上重算几百毫秒。<em>判别实验</em>：按实例分别记录命中长度分布与等待队列长度，比较"命中最长实例"与"队列最短实例"两种选择下的实际 TTFT。需要特别说明的是：<strong>这一条在本案的复现环境里不适用</strong>——该测试是单卡、<code>--tensor-parallel-size 1</code>，不存在跨实例路由。它只适用于多实例场景。</p></li>
+</ol>
+
+<p>最后一个必须保留的边界：这组观测绑定在 vLLM 0.6.0 上，该版本中前缀缓存与分块预填充的交互与后续引擎实现并不相同，<strong>不能把这组数字搬到任何别的版本上当作当前行为</strong>。可以搬的只有方法：命中率是"省了多少计算"的指标，TTFT 是"用户等了多久"的指标，中间还隔着排队、分块步数和首 token 的固定成本。</p>
+
+<h3 id="scheduling-metrics">6.3 调度侧要记的指标</h3>
+
+<p>上面四条实验之所以能做，前提是下面这些量被分开记录了。只记一个"命中率"是无法排障的。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>怎么记</th><th>能回答什么</th></tr></thead>
+<tbody>
+<tr><td>排队时间与执行时间分开</td><td>"到达→首次被调度"与"首次被调度→首 token"两段分别打点，各看 P50/P90/P99</td><td>TTFT 变差是因为等，还是因为算</td></tr>
+<tr><td>各实例的命中<strong>长度</strong>分布</td><td>按实例记匹配到的 token 数直方图，不只记平均命中率</td><td>区分"命中了很多条很短的前缀"与"命中了长前缀"</td></tr>
+<tr><td>准入拒绝次数、抢占次数与恢复方式</td><td>按原因分类计数；抢占区分换出与重算</td><td>是否出现反复准入又抢占；容量是否已是瓶颈</td></tr>
+<tr><td>路由视图与实例实际状态的偏差</td><td>每条请求同时记"路由预测命中长度"和"实例实际命中长度"，看差值分布</td><td>视图是否过期，以及哪种视图失真更严重</td></tr>
+<tr><td>被淘汰后很快又被重算的次数</td><td>记块从淘汰到同一哈希再次被写入的时间间隔，取短间隔那一段的计数</td><td>是否出现"自己挤掉自己马上要用的缓存"</td></tr>
+<tr><td>每步 token 预算的构成</td><td>每个迭代记"解码 token 数"与"prefill chunk token 数"，以及每条请求的 prefill 跨步数</td><td>未命中尾部是否被拖成多步</td></tr>
+</tbody></table></div>
+
+<h2 id="exercises">7. 练习</h2>
+
+<p>以下四题都可以只凭本页正文求解。前三题要写出中间步骤。</p>
+
+<p><strong>第 1 题（顺序与命中）。</strong>三条请求的 prompt 由以下 token 段组成：<code>A</code>=1024、<code>B</code>=512、<code>C</code>=512、<code>D</code>=512、<code>E</code>=512、<code>F</code>=512 个 token。</p>
+<ul>
+<li><code>R1 = A B C</code>（2048）、<code>R2 = A B D</code>（2048）、<code>R3 = A E F</code>（2048）。</li>
+<li>缓存容量恰好 2048 个 token，淘汰策略是"最近最少使用的叶子优先"，正在被当前请求引用的节点不可淘汰；请求串行执行，一次只跑一条。</li>
+</ul>
+<p>求：（a）按最长共享前缀优先（即 DFS）顺序 <code>R1 → R2 → R3</code> 执行时，命中的 token 总数与 token 命中率；（b）按先来先服务的到达顺序 <code>R1 → R3 → R2</code> 执行时的同样两个数；（c）这两个结果中哪个达到了 Theorem 3.1 的最优值，为什么另一个没达到；（d）本题的容量设置为什么正好是定理假设的边界。</p>
+
+<p><strong>第 2 题（分块放大与 token 预算）。</strong>某模型 32 层、8 个 KV head、head dim 128、FP16。一条 prompt 长 8192 token，采用分块预填充。假设这一步批次里没有在途解码，整条 token 预算都给这条 prefill。</p>
+<p>求：（a）每 token 的 KV 字节数与整条序列的 KV 大小；（b）token 预算分别为 2048、1024、512 时的块数、历史 KV 重复读的放大倍数与额外读入的字节数；（c）用一个式子说明放大倍数与 token 预算的关系；（d）为什么不能由"字节放大 7.5 倍"推出"prefill 时间变成 7.5 倍"，并写出本页给过的、带条件的实测量级；（e）为什么不应该把预算设成 1025。</p>
+
+<p><strong>第 3 题（E2 判定与热点复制）。</strong>沿用第 4.4 节的假设（<code>PT(n) = 0.01 ms × n</code>，<code>DT(n) = 0.02 ms × n</code>，窗口内平均输出 200 token）。某条请求 prompt 长 4096。</p>
+<ul>
+<li>GPU A：匹配前缀 2560，窗口内未命中 token 之和 12,000，服务过 80 条请求，无需淘汰。</li>
+<li>GPU B：匹配前缀 1536，窗口内未命中 token 之和 4,000，服务过 40 条请求，若接纳需淘汰一个 1024 token 的节点，其 <code>N_j = 0.25</code>。</li>
+</ul>
+<p>求：（a）按 E2 规则这条请求应该去哪台 GPU，依据是哪个判定，要不要算 <code>Cost</code>；（b）如果把 GPU A 的匹配前缀改成 1536（与 B 相同），两台的 <code>Cost</code> 各是多少、应该选谁；（c）在什么条件下系统应该把这个前缀复制到多台 GPU，复制要付什么代价。</p>
+
+<p><strong>第 4 题（设计判别实验）。</strong>你接手一个<strong>8 实例</strong>的部署，观察到：各实例上报的平均命中率 90% 以上，但 P90 TTFT 为 5 s；输入 3072、输出 200，开启分块预填充与缓存感知路由。请按第 6.2 节的四条候选解释，各设计一个能把它证实或排除的实验，写清要改的变量、要记的指标和判断阈值的依据；并说明在拿到数据之前，哪一条候选在这个部署里<strong>不能</strong>像在单卡环境里那样被直接排除。</p>
+</section>
+
+<section id="answers">
+<h2 id="answers-heading">参考解答</h2>
+
+<details>
+<summary>第 1 题：顺序与命中</summary>
+<p><strong>（a）DFS 顺序 R1 → R2 → R3。</strong></p>
+<ul>
+<li><code>R1 = A B C</code>：缓存为空，命中 0，算 2048 个 token。缓存内容 <code>A, B, C</code>，合计 2048，刚好占满。</li>
+<li><code>R2 = A B D</code>：命中 <code>A + B = 1536</code>。需要为 <code>D</code> 分配 512，必须腾 512：<code>A</code> 和 <code>B</code> 正被本请求引用、受保护，可淘汰的叶子只有 <code>C</code>，淘汰 <code>C</code>。缓存变为 <code>A, B, D</code>，合计 2048。</li>
+<li><code>R3 = A E F</code>：命中 <code>A = 1024</code>。需要为 <code>E, F</code> 分配 1024：先淘汰当前的叶子 <code>D</code>（512），<code>D</code> 走后 <code>B</code> 变成叶子，再淘汰 <code>B</code>（512）；<code>A</code> 被本请求引用，受保护。缓存变为 <code>A, E, F</code>，合计 2048。</li>
+<li>命中总数 <code>0 + 1536 + 1024 = 2560</code>；prompt token 总数 <code>3 × 2048 = 6144</code>；token 命中率 <code>2560 / 6144 ≈ 41.7%</code>。实际计算的 token 数为 <code>6144 − 2560 = 3584</code>。</li>
+</ul>
+<p><strong>（b）FCFS 顺序 R1 → R3 → R2。</strong></p>
+<ul>
+<li><code>R1</code>：同上，命中 0，缓存 <code>A, B, C</code>。</li>
+<li><code>R3 = A E F</code>：命中 <code>A = 1024</code>。要分配 1024：淘汰叶子 <code>C</code>（512），随后 <code>B</code> 成为叶子，淘汰 <code>B</code>（512）。缓存变为 <code>A, E, F</code>。<strong>注意 <code>B</code> 在这里被丢掉了。</strong></li>
+<li><code>R2 = A B D</code>：只命中 <code>A = 1024</code>，因为 <code>B</code> 已被淘汰，必须重算 <code>B</code> 和 <code>D</code> 共 1024。腾空间时淘汰 <code>F</code>，再淘汰变成叶子的 <code>E</code>。</li>
+<li>命中总数 <code>0 + 1024 + 1024 = 2048</code>；命中率 <code>2048 / 6144 ≈ 33.3%</code>；实际计算 <code>6144 − 2048 = 4096</code> 个 token。</li>
+</ul>
+<p><strong>（c）</strong>DFS 达到了最优。树上各边的 token 之和是 <code>1024 + 512 × 5 = 3584</code>，这是"每条边至少算一次"给出的计算量下界；DFS 的实际计算量正好是 3584，所以命中率取到上界。FCFS 算了 4096 个 token，比下界多 512，多出来的正是 <code>B</code> 被算了两次。原因是它在两个分支之间来回跳：先走 <code>A B</code> 分支，再跳到 <code>A E</code> 分支，<code>A B</code> 分支的子树还没遍历完就因为容量压力把 <code>B</code> 挤掉了，等它回来时只能重算。这就是定理所说"DFS 顺序下，一条边在它的整个子树算完之前会持续被命中、因而不会被淘汰"的反面。</p>
+<p><strong>（d）</strong>定理的假设是"缓存容量 ≥ 最大请求长度"，这里最大请求长度正好是 2048，容量也是 2048，取在边界上：按 DFS 走时，当前路径加上正在遍历的子树所需的驻留量始终不超过一个请求的长度，所以公共前缀不会在子树算完前被挤掉。如果把容量降到 2048 以下，连 DFS 也无法保证每条边只算一次，结论就不再成立。</p>
+</details>
+
+<details>
+<summary>第 2 题：分块放大与 token 预算</summary>
+<p><strong>（a）</strong>每 token 的 KV 包含 key 和 value 两份，逐层累加：<code>2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB</code>。整条序列 <code>8192 × 128 KiB = 1,048,576 KiB = 1 GiB</code>。</p>
+<p><strong>（b）</strong>块数 <code>N = 8192 / C</code>，放大倍数 <code>(N − 1) / 2</code>，额外读入字节 = 放大倍数 × 1 GiB：</p>
+<ul>
+<li><code>C = 2048</code>：<code>N = 4</code>，放大 <code>1.5×</code>，额外 1.5 GiB；</li>
+<li><code>C = 1024</code>：<code>N = 8</code>，放大 <code>3.5×</code>，额外 3.5 GiB；</li>
+<li><code>C = 512</code>：<code>N = 16</code>，放大 <code>7.5×</code>，额外 7.5 GiB。</li>
+</ul>
+<p>校验（以 <code>C = 1024</code> 为例）：逐块累加历史读入为 <code>0 + 1 + 2 + … + 7 = 28</code> 个 chunk 的 KV，每 chunk <code>1024 × 128 KiB = 128 MiB</code>，共 <code>28 × 128 MiB = 3584 MiB = 3.5 GiB</code>，与公式一致。</p>
+<p><strong>（c）</strong>当 <code>S</code> 能被 <code>C</code> 整除时，<code>N = S / C</code>，放大倍数 <code>(N − 1)/2 = S/(2C) − 1/2</code>，这是严格的等式。若 <code>S</code> 不能被 <code>C</code> 整除，则 <code>N = ⌈S / C⌉</code>，前 <code>N − 1</code> 个 chunk 的长度都是 <code>C</code>、最后一个 chunk 比 <code>C</code> 短，历史读取总量为 <code>C · N(N − 1)/2</code>，它相对 <code>S</code> 的比值不再严格等于 <code>(N − 1)/2</code>，只能把 <code>S/(2C) − 1/2</code> 当作近似值。无论哪种情形，结论的方向一致：放大倍数与 chunk 大小（在没有在途解码时即 token 预算）成反比、与 prompt 长度成正比。还要记住实际可用的 <code>C</code> 是预算减去在途解码占掉的 token 数，所以并发解码越多，同一预算下的有效 chunk 越小、放大越严重。</p>
+<p><strong>（d）</strong>因为放大的是从 HBM 读进来的字节数，而 prefill 的注意力算子即使在较小 chunk 下仍然是计算受限的——时间由算力决定，多读的字节被计算掩盖了一部分；实际额外开销更多来自 kernel 启动这类固定开销。本页引用的带条件量级是：在 Yi-34B 上，最小的 chunk 512 带来至多约 25% 的 prefill 运行时开销，token 预算 2048 时额外开销接近可忽略。这两个数绑定该模型与该组硬件配置，不能外推。</p>
+<p><strong>（e）</strong>因为瓦片量化：GPU 把矩阵切成固定尺寸的 tile 分配线程块，维度不被 tile 尺寸整除时会有线程块做无用计算。来源报告过"某些情况下 chunk 从 256 改成 257，prefill 时间增加 32%"。1025 正是"刚刚越过对齐边界 1 个 token"的形状，属于应当避免的取值。可推广的只是对齐这条纪律，具体惩罚比例由底层 GEMM kernel 的 tile 配置决定。</p>
+</details>
+
+<details>
+<summary>第 3 题：E2 判定与热点复制</summary>
+<p><strong>（a）</strong>先算未命中长度：GPU A 上 <code>missed = 4096 − 2560 = 1536 &lt; 2560</code>，满足 <code>missed_len &lt; cached_len</code>；GPU B 上 <code>missed = 4096 − 1536 = 2560 ≥ 1536</code>，不满足。既然存在满足利用条件的 GPU，E2 走利用分支，把请求派给持有最长匹配前缀的 GPU A。<strong>此时不需要计算 <code>Cost</code></strong>——代价函数只在探索分支里用。只有当多台 GPU 同时满足利用条件时，才在这些候选之间按负载选最低的一台。</p>
+<p><strong>（b）</strong>若两台都只匹配 1536，则两边 <code>missed = 2560 ≥ 1536</code>，都进入探索，需要算 <code>Cost = L + M + P</code>：</p>
+<ul>
+<li>GPU A：<code>L = PT(12000) + 80 × DT(200) = 120 ms + 80 × 4 ms = 120 + 320 = 440 ms</code>；<code>M = 0</code>；<code>P = PT(2560) = 25.6 ms</code>；<code>Cost = 465.6 ms</code>。</li>
+<li>GPU B：<code>L = PT(4000) + 40 × DT(200) = 40 ms + 160 ms = 200 ms</code>；<code>M = PT(1024) × 0.25 = 10.24 × 0.25 = 2.56 ms</code>；<code>P = PT(2560) = 25.6 ms</code>；<code>Cost = 228.16 ms</code>。</li>
+<li><code>Cost_B &lt; Cost_A</code>，选 GPU B：它要付 2.56 ms 的淘汰机会成本，但历史负载比 A 低 240 ms。</li>
+</ul>
+<p>（这里 <code>DT(200) = 200 × 0.02 = 4 ms</code>；把窗口内未命中 token 先求和再乘单价，依赖"prefill 时间与 token 数成正比"这条假设。所有参数都是教学假设。）</p>
+<p><strong>（c）</strong>复制分两级触发。先是重平衡：当最忙 GPU 的负载超过最闲 GPU 的 <code>Th_bal</code> 倍时，把本该"利用"重载 GPU 的后续请求改导到轻载 GPU，直到差距落回阈值内。如果重平衡之后某个前缀的负载仍然过高——判据是该前缀的平均排队时间在窗口 <code>H</code> 内翻倍——就说明单卡已经扛不住这个前缀，此时把该前缀复制到其他 GPU 上并按子树负载分流。代价是：同一份前缀在多台 GPU 上各占一份显存，总显存紧张时会挤掉其他低频前缀，使整体可复用的前缀多样性下降；复制本身也要先在新 GPU 上把这段前缀算出来。所以复制适合"少数极热前缀 + 显存仍有余量"的情形，不适合广泛铺开。</p>
+</details>
+
+<details>
+<summary>第 4 题：设计判别实验</summary>
+<p><strong>排队。</strong>变量：并发度（从当前值逐级降到 1）。指标：把 TTFT 拆成"到达→首次被调度"和"首次被调度→首 token"两段，各看 P50/P90；同时记各实例等待队列长度。判断依据：若单并发下的 TTFT 只有几十到几百毫秒，而两段中排队段随并发单调放大并占据 P90 TTFT 的大部分，则排队是主要项。阈值不要预设成固定比例，而是以"单并发 TTFT"作为执行段的参照基线。</p>
+<p><strong>未命中尾部被分块跨步执行。</strong>变量：token 预算（512 / 1024 / 2048）与是否开启分块预填充，其余固定。指标：每条请求 prefill 实际跨越的迭代数（直方图）、每迭代的"解码 token 数 / prefill chunk token 数"构成、TTFT、以及作为约束的 P99 ITL。判断依据：若命中率不变而加大预算或关闭分块使 TTFT 明显下降，这一项成立；注意加大预算会抬高 ITL，所以要同时看 ITL 是否越过 SLO，否则换来的只是指标转移。</p>
+<p><strong>首 token 的固定成本。</strong>变量：并发降到 1，重复发送同一条已完全命中的请求。指标：TTFT 的下界。判断依据：这个下界就是"最后一个位置的前向 + 采样 + 框架开销"的量级；若它只有几十毫秒，则它无法解释秒级 P90，只能说明"全命中也不会是 0"。这条属于机制推导，用来<strong>排除</strong>比用来解释更有价值。</p>
+<p><strong>热点节点排队。</strong>变量：路由策略（缓存感知 ↔ 纯负载感知 ↔ 两者加权，权重可调）。指标：按实例记命中长度分布与等待队列长度；每条请求同时记"路由预测命中长度"与"实例实际命中长度"的差值；分别统计"被送到命中最长实例"和"被送到队列最短实例"两类请求的 TTFT。判断依据：若请求明显集中在少数实例、这些实例队列很长，且调低缓存亲和权重后 P90 TTFT 下降，则热点排队有贡献；若预测与实际命中长度的差值分布有明显的正偏（预测偏乐观），则问题出在视图过期而不是权重。</p>
+<p><strong>拿到数据之前不能排除的那一条</strong>：热点节点排队。在单卡、<code>tensor-parallel-size 1</code> 的环境里，不存在跨实例路由，这条可以直接排除；而本题是 8 实例部署且开启了缓存感知路由，正是它可能发生的场景，必须靠上面的实验来判断，不能先入为主地认定命中率高就说明路由是对的——命中率是实例自己统计的实际命中，它既看不到"等了多久"，也看不到"本来可以在别处更快算完"。</p>
+</details>
+</section>
+
+<section id="source-evidence">
+<h2 id="source-evidence-heading">来源与适用边界</h2>
+
+<p>下面逐条写明本页用每份来源说明了什么，以及引用时的边界。凡标注"推导"的内容是本页按来源给出的机制做的推算，不是来源的结论。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>来源</th><th>用它说明什么</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr>
+<td>SGLang / RadixAttention，<a href="https://arxiv.org/pdf/2312.07104">arXiv 2312.07104</a></td>
+<td>Theorem 3.1（DFS 顺序取得最优命中率、最长共享前缀优先等价于 DFS）及其证明思路；在线场景只是近似；贪婪缓存感知调度导致饥饿；radix tree 的叶子优先 LRU 与引用计数；缓存与运行请求共享内存池、等待请求足够多时会淘汰全部缓存 token；数据并行下的 meta-tree / sub-tree 与"低活动期才消费淘汰事件"的弱一致设计</td>
+<td>定理成立需要离线批次、容量 ≥ 最大请求长度，且命中率按预填充 token 数定义，不等于时间收益。meta-tree 的"线性扩展与最优命中率"是 4 worker、MMLU 上的结果；论文自述局部性与并行效率的折中仍待研究</td>
+</tr>
+<tr>
+<td>Preble，<a href="https://arxiv.org/pdf/2407.00023">arXiv 2407.00023</a></td>
+<td>E2 的利用/探索阈值 <code>missed_len &lt; cached_len</code> 与"多台满足时选负载最低"；<code>Cost = L + M + P</code> 三项的精确定义与 <code>N_j</code> 口径；窗口 <code>H</code> 默认 3 分钟且对长度不敏感；<code>Th_bal</code> 重平衡与前缀自动复制（判据为排队时间在 <code>H</code> 内翻倍）；按命中百分比分桶的优先级队列与按比例出队；全命中请求退化为解码单元、未命中长 prompt 为预填充单元</td>
+<td>全局调度器只维护 token 计数，时间由离线按 GPU 型号标定的回归函数换算，依赖"计算量与 token 数成正比"。阈值是启发式硬切分，算子强非线性时不再对应收益拐点。<code>P</code> 是可配参数，论文用 <code>P = 10</code> 举例，本页不写成默认值。第 4.4 节与练习中的 <code>PT</code>、<code>DT</code>、窗口统计量全部是教学假设</td>
+</tr>
+<tr>
+<td>Llumnix，<a href="https://arxiv.org/pdf/2406.03243">arXiv 2406.03243</a></td>
+<td>基于 append-only 的多阶段热迁移机制；停机约 20–30 ms 且与序列长度无关、短于一个解码步；基线最高 111 倍、LLaMA-30B 重算 8k 序列 3.5 s ≈ 54 个解码步；所有长度下均只用两阶段；virtual usage 的四条规则与 <code>F = (M − ΣV)/B</code>；迁移配对与扩缩容阈值；碎片口径与 7.9% → 0.7%（降低 92%）；抢占损失平均降低 70.4%（对 INFaaS++）与 84%（对轮询）；prefill 延迟至多 14.8×（P99）/ 7.7×（均值）</td>
+<td>全部数字来自该论文的 16 卡测试床（4×4 张 A10 24 GB、PCIe 4.0、64 Gb/s 网络）、LLaMA-7B/30B、16 bit 与特定长度分布；碎片比例是"可满足队头阻塞请求的那部分空闲显存占总显存之比"，不是一般意义的空闲率。第 5.3 节的带宽、单步时间与收敛余量是教学假设，不能用来证明论文的停机时间</td>
+</tr>
+<tr>
+<td>Sarathi-Serve，<a href="https://www.usenix.org/system/files/osdi24-agrawal.pdf">OSDI 2024</a></td>
+<td>生成卡顿的成因与 Figure 1a 的观测条件；解码批次访存受限、可以追加 token 而不显著增加该步时间；线性层时间在 128–512 token 区间基本平坦，A100 上理论约 200 token 转为算力受限而实测在高张量并行下推迟到约 500–600；token 预算与无卡顿批处理的装批次序；朴素混合批把 TBT 抬高 28.3 倍；分块导致第 <code>i</code> 个 chunk 读前面所有 chunk 的 KV；chunk 257 相对 256 使 prefill 时间增加 32%；Yi-34B 上最小 chunk 512 的开销至多约 25%、预算 2048 时接近可忽略；预算过大/过小两头的代价与一次性离线标定的建议</td>
+<td>所有数值绑定论文的模型与硬件（Mistral-7B、Yi-34B、LLaMA2-70B、Falcon-180B 与 A100 配置），不能跨模型、跨 kernel 外推；tile 惩罚比例由具体 GEMM kernel 的 tile 配置决定。第 3.2 节的 <code>(N−1)/2</code> 字节算例是本页按论文机制所做的推导，模型结构参数为假设</td>
+</tr>
+<tr>
+<td>PagedAttention，<a href="https://arxiv.org/pdf/2309.06180">arXiv 2309.06180</a></td>
+<td>全有或全无的序列级驱逐与序列组联动抢占；换出与重算两种恢复方式及各自机制（换出空间以 GPU KV 容量为上界、抢占后停止接受新请求；重算把已生成 token 拼回 prompt 一次算完）；三档结论——小 block 重算更优、16–64 两者相当、大 block 换出更优，且重算开销从未超过换出延迟的 20%</td>
+<td>三档结论来自该论文的微基准与 OPT-13B / ShareGPT 同请求率下的端到端对比，block 大小的分界是该硬件上的经验值；重算优势依赖"一次长 prefill 没有打爆算力"，上下文极长或算力饱和时可能反转</td>
+</tr>
+<tr>
+<td>vLLM APC 设计文档，<a href="https://docs.vllm.ai/en/stable/design/prefix_caching/">docs.vllm.ai</a></td>
+<td>释放时按逆序挂到空闲队列尾部及其理由（最后一个块哈希了更多 token、更不易被复用，应先被淘汰）；淘汰发生在块被重新分配时</td>
+<td>这是随版本演进的 live 文档，不是某个固定版本的源码事实；本页只用它说明顺序与理由，具体实现请核对对应版本</td>
+</tr>
+<tr>
+<td>vLLM RFC #48485，<a href="https://github.com/vllm-project/vllm/issues/48485">issue 48485</a></td>
+<td>队列感知 LRU 的动机（排队靠前的请求所需前缀被 LRU 误淘汰，随后被准入时只能重算）；惰性触发、只读查找、临时保留集、优先淘汰非保留块并可回退；不 pin、不改准入顺序、不额外预留容量；对只读范围与事务内一次解析的约束</td>
+<td><strong>这是设计提案</strong>，没有合并后的压测数据，抓取到的唯一评论是在询问是否有人在实现与是否有实测对比。不得写成任何版本的现有行为</td>
+</tr>
+<tr>
+<td>vLLM PR #21793，<a href="https://github.com/vllm-project/vllm/pull/21793">PR 21793</a></td>
+<td>分块预填充下"只检查单步预算"导致的准入—抢占循环机制；L40S 单卡、Llama-3.1-8B-Instruct、关闭前缀缓存、120k 输入/1000 输出、2 条请求、KV 24.55 GiB / 201,072 token 的测试条件；修复前后 519.73 s → 148.11 s、3.85 → 13.50 tok/s、Mean TTFT 252,761 → 66,931 ms、P99 ITL 644.59 → 44.79 ms；修复方式是准入时检查并申请整个 prefill 所需的 KV</td>
+<td><strong>该 PR 未被合并</strong>：被 stale 机器人标记后自动关闭。既不能写成当前默认行为，也不能据此断言现行版本必有或必无该缺陷。测试关闭了前缀缓存，所以这是分块准入口径的问题，与前缀命中无关；两条 120k 请求对 24.55 GiB KV 池是刻意构造的极端比例。"修复代价削弱细粒度流水灵活性"是本页的取舍判断</td>
+</tr>
+<tr>
+<td>vLLM issue #8223，<a href="https://github.com/vllm-project/vllm/issues/8223">issue 8223</a></td>
+<td>命中率 94.5% 与 Mean TTFT 6.93 s 并存的观测；A800 80GB 单卡、Llama-2-13b-chat-hf、vLLM 0.6.0、并发 48、输入 3072/输出 180、同时开启前缀缓存与分块预填充；端到端 17.29 s、154.57 req/min 等配套数字</td>
+<td><strong>该 issue 没有根因</strong>，在 90 天无活动后被标记 stale 并自动关闭，没有维护者结论或补丁。本页给出的四条解释都是推导，不得写成已证实；第四条（热点节点排队）在这个单卡环境里不适用。数字绑定 vLLM 0.6.0，不能搬到其他版本。169 个未命中 token 与 <code>6.93 + 180/17.27 ≈ 17.35 s</code> 的对账是本页按报告数字所做的复算</td>
+</tr>
+<tr>
+<td>SGLang v0.4 博客，<a href="https://www.lmsys.org/blog/2024-12-04-sglang-v0-4/">lmsys.org</a></td>
+<td>缓存感知负载均衡器的无通信设计：网关维护 worker 实际 radix tree 的近似树、惰性更新、不做缓存状态同步；8×A100 80GB、Llama-3.1-8B-Instruct、<code>--dp-size 8</code>、<code>generated-shared-prefix</code> 负载下吞吐 82,665 → 158,596 token/s（约 1.9 倍）、命中率 20% → 75%（约 3.8 倍）</td>
+<td>负载是"多个长前缀组且组间严格均衡"的合成负载，基线是不带 router 的上一版本；博客自述性能随负载特征而变。近似树感知不到 worker 内部的真实淘汰，显存抖动或负载不对称时失真会显著放大</td>
+</tr>
+<tr>
+<td>llm-d 博客，<a href="https://llm-d.ai/blog/kvcache-wins-you-can-see">llm-d.ai</a></td>
+<td>KVEvents 事件流与两层索引（<code>kvevents.Pool</code> 维护块哈希→pod/介质，<code>kvcache.Index</code> 维护 token 前缀→持有它的 pod）；亲和分必须与负载分组合而不能单独使用；元数据开销约 339 KB 的推算（45.7 GB × 8 = 365 GB、每块 128 token 约 8.6 MB、每块 8 字节哈希，比例超过 1,000,000:1）；8 pod / 16 张 H100、Qwen-32B、每实例 307,328 token KV、150 客户 × 6,000 token 共享上下文 + 每客户 5 并发 × 1,200 token、3→60 QPS、理想缓存需求约 73% 集群容量（约单 pod 的六倍）条件下的四策略结果（等待队列均值依次为 0.1、8.1、28.9、27.3），以及由 P90 TTFT 得出的 57 倍与 170 倍</td>
+<td>339 KB 是<strong>博客作者自己的推算</strong>，只含纯哈希，不含数据结构、锁与 RPC 缓冲（博客称高效实现下这部分微不足道）；本页复算得约 340 KB，差异来自显存池取整。倍数只属于上述负载：集群显存足够让单 pod 装下全部前缀、或请求无前缀重合时优势大幅收窄。表中 load- 与 random- 两行输出吞吐被记为同一数值，来源未解释，不可据此推论</td>
+</tr>
+</tbody></table></div>
+
+<p>此外，本页涉及"完全命中时最后一个 token 仍需一次前向"的那条解释属于<strong>机制推导</strong>：它由"产出首个输出 token 需要最后一个位置的 logits"推出，站内对应说明见<a href="../03-kv-cache/block-manager.html#2-前缀-hash-怎么算">块管理器</a>，不以任何外部来源作为该结论的出处。本页没有做源码核验，也没有 GPU 或网络上的实测；所有带倍数与绝对时间的数字都附着在上述来源各自的测试条件上。</p>
+</section>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#request-path">1. 一条请求在调度上要过四道决定</a><a class="level-2" href="#single-instance">2. 单机：执行顺序就决定了命中</a><a class="level-3" href="#dfs-order">2.1 最长共享前缀优先等价于深度优先遍历</a><a class="level-3" href="#queue-fairness">2.2 按命中率分桶的优先级队列</a><a class="level-3" href="#eviction-vs-queue">2.3 淘汰顺序只看过去，队列里写着未来</a><a class="level-3" href="#preemption-recovery">2.4 抢占之后：换出还是重算</a><a class="level-2" href="#admission-and-chunking">3. 准入与分块：保护解码的代价</a><a class="level-3" href="#generation-stall">3.1 生成卡顿与"搭便车"</a><a class="level-3" href="#chunking-cost">3.2 分块的三项代价</a><a class="level-3" href="#admission-preemption-loop">3.3 准入检查的口径错了会变成活锁</a><a class="level-2" href="#cross-instance-routing">4. 跨实例路由：调度器看到的缓存是一份"视图"</a><a class="level-3" href="#cache-views">4.1 三种视图</a><a class="level-3" href="#stale-view">4.2 视图过期的后果</a><a class="level-3" href="#reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</a><a class="level-3" href="#routing-example">4.4 一个写明假设的路由算例</a><a class="level-2" href="#live-migration">5. 迁移：让已经放错地方的请求还能换地方</a><a class="level-3" href="#migration-mechanism">5.1 为什么搬运可以几乎不停机</a><a class="level-3" href="#virtual-usage">5.2 virtual usage 与 freeness：把四件事归约成一件</a><a class="level-3" href="#migration-convergence">5.3 迁移能收敛的条件</a><a class="level-2" href="#hit-rate-vs-ttft">6. 命中率很高而 TTFT 很差：一个未结案的观测</a><a class="level-3" href="#c15-observation">6.1 现象</a><a class="level-3" href="#candidate-causes">6.2 候选解释与各自的判别实验</a><a class="level-3" href="#scheduling-metrics">6.3 调度侧要记的指标</a><a class="level-2" href="#exercises">7. 练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#source-evidence-heading">来源与适用边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

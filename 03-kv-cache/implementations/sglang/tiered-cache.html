@@ -118,6 +118,7 @@
 <p><a href="../../../02-runtime/implementations/sglang/overview.html">返回导航</a> · <a href="prefix-cache.html">KV 基础</a> · <a href="../../../07-practice/implementations/sglang/labs.html">实验手册</a></p>
 <p>本篇重点区分缓存管理、数据传输、共享存储和推理调度。下文的框架支持范围以本手册记录的源码版本为准。</p>
 <h2 id="1-hicache-的常规层次">1. HiCache 的常规层次</h2>
+<p>本页的源码基线是 SGLang <code>8f44124e60</code>（2026-11-16）。下文所有源码路径都相对 <code>python/sglang/srt/</code>。阅读前先对齐三个类名：HiCache 的树侧逻辑在 <code>UnifiedRadixCache</code>（<code>mem_cache/unified_radix_cache.py</code>），它的树核心是 <code>UnifiedTreeCore</code>，生产路径上的控制器是 <code>HybridCacheController</code>（<code>mem_cache/hybrid_cache/hybrid_cache_controller.py</code>），它继承 <code>HiCacheController</code>（<code>managers/cache_controller.py:355</code>）。早期资料里的 <code>HiRadixCache</code> 在当前基线不存在；<code>HiCacheController</code> 本身也不能走多池传输，它的 <code>write()</code> 直接要求用子类（<code>managers/cache_controller.py:1081-1082</code>）。另外，默认的树核心是 Rust 端口，Python 的 <code>mem_cache/unified_cache/unified_tree_core.py</code> 是语义参考实现，本页引用它的行号时指的是这份参考实现。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
     subgraph A[&quot;推理实例 A&quot;]
         A1[&quot;L1：GPU KV&lt;br/&gt;实例私有&quot;]
@@ -161,90 +162,452 @@
 </table></div>
 <p>增大 <code>hicache-ratio</code> 不会自动把其他机器的 Host 内存汇聚成当前实例的 L2。跨实例复用通常依赖共享 L3。</p>
 <p>本地 file backend 也不会自动成为集群共享缓存；即使有共享挂载，还需要验证一致性、格式和性能。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/advanced_features/hicache_design.mdx">HiCache 官方设计的固定版本</a></p>
-<h3 id="12-请求的数据流">1.2 请求的数据流</h3>
-<pre><code class="language-text">匹配本地 GPU / CPU 前缀
-    ↓
-对剩余连续前缀查询 L3
-    ↓
-按策略预取到本地 Host
-    ↓
-把可用 KV 加载到 GPU
-    ↓
-计算剩余 Prefill
-    ↓
-按策略备份新生成的状态
-</code></pre>
-<p>元数据可以表明外部对象存在，但对象仍需被取回并满足可见性条件。不能把“查到”当作“加载完成”。</p>
-<h2 id="2-hicache-策略">2. HiCache 策略</h2>
+<h3 id="12-请求的数据流">1.2 四个线程、八个队列和一次预取的真实顺序</h3>
+<p>一旦挂上 L3 后端，控制器会固定起四个后台线程，并在 attach 或 reset 时重建它们之间的队列（<code>managers/cache_controller.py:530-538</code>、<code>managers/cache_controller.py:540-562</code>）。线程名就是日志里能搜到的名字：</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
-<th>机制</th>
-<th>选项</th>
-<th>优点</th>
-<th>成本</th>
+<th>线程</th>
+<th>它只做一件事</th>
+<th>进 / 出队列</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>写策略</td>
-<td><code>write_through</code></td>
-<td>更早产生下层副本，利于共享</td>
-<td>更高写流量与内存带宽消耗</td>
+<td><code>hicache-prefetch</code></td>
+<td>算页哈希链、问 L3 "这些页在不在"，并把命中长度跨 rank 对齐</td>
+<td><code>prefetch_queue</code> → <code>prefetch_hit_queue</code></td>
 </tr>
 <tr>
-<td>写策略</td>
-<td><code>write_through_selective</code></td>
-<td>优先备份较热数据</td>
-<td>热度判断和首次复用机会</td>
+<td><code>hicache-prefetch-io</code></td>
+<td>真正读字节，每读完一批就上报一次进度</td>
+<td><code>prefetch_buffer</code> → <code>prefetch_sync_queue</code></td>
 </tr>
 <tr>
-<td>写策略</td>
-<td><code>write_back</code></td>
-<td>推迟备份，减少部分无效写入</td>
-<td>淘汰阶段的压力和同步</td>
+<td><code>hicache-prefetch-sync</code></td>
+<td>把每一条进度上报做跨 rank 归并</td>
+<td><code>prefetch_sync_queue</code> → <code>ack_prefetch_queue</code></td>
 </tr>
 <tr>
-<td>预取结束</td>
-<td><code>best_effort</code></td>
-<td>尽量不额外等待</td>
-<td>可能只得到部分缓存</td>
-</tr>
-<tr>
-<td>预取结束</td>
-<td><code>wait_complete</code></td>
-<td>尽量完成预取</td>
-<td>慢存储可能拉长 TTFT</td>
-</tr>
-<tr>
-<td>预取结束</td>
-<td><code>timeout</code></td>
-<td>设置等待预算</td>
-<td>需要按 workload 调整</td>
+<td><code>hicache-backup</code></td>
+<td>把 host 上的页写进 L3</td>
+<td><code>backup_queue</code> → <code>ack_backup_queue</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>这些写策略描述备份时机，不意味着所有下层写入都已在请求返回前同步完成。</p>
-<p><code>timeout</code> 的预算必须结合 SLO 和实际数据量设置；学习时不要把文档默认值当成生产最优值。</p>
-<h2 id="3-页面布局与异步传输">3. 页面、布局与异步传输</h2>
-<p>GPU 计算按层推进，外部存储通常希望一次传输整页。<code>layer_first</code>、<code>page_first</code>、<code>page_first_direct</code> 等布局协调这两种访问方式。</p>
-<p>关注以下问题：</p>
+<p>另有 <code>host_mem_release_queue</code> 承接要归还给 host 池的页。IO 线程必须先于 sync 线程启动，因为 sync 线程要读它的线程句柄来判断自己还该不该继续归并（<code>managers/cache_controller.py:540-542</code>、<code>managers/cache_controller.py:1724-1733</code>）。任何一个 worker 抛异常，都会按线程名登记到 <code>_storage_worker_failures</code> 并重新抛出，<code>dead_storage_workers()</code> 让这个 rank 大声失败，而不是悄悄退化成"没有 L3"（<code>managers/cache_controller.py:564-573</code>、<code>managers/cache_controller.py:589-603</code>）。</p>
+<p>有了这四个角色，一次请求的顺序就可以说清楚了。下面每一步都标出"谁在跑"，因为跨线程正是这条路径最容易被想错的地方。</p>
 <ol>
-<li>一个对象包含哪些层、heads、token。</li>
-<li>是否需要 gather/scatter 或转置。</li>
-<li>传输粒度是否过小。</li>
-<li>Host 内存是否 pinned、是否注册给传输引擎。</li>
-<li>GPU 能否在计算某一层时预取下一层需要的数据。</li>
-<li>用什么 event 或完成计数保证消费顺序。</li>
+<li><strong>scheduler 线程发起。</strong>不是后台线程主动扫描。<code>_prefetch_kvcache()</code> 先做本地匹配，取 <code>matched_len = req.prefix_len + req.host_hit_length</code>，只有当最后一个 host 节点已经备份过、或者它就是根节点、或者（buffer 模式下）它有 last hash 时，才调 <code>tree_cache.prefetch_from_storage(...)</code>（<code>managers/scheduler.py:3716-3769</code>）。cache 模式要求"已备份"是有道理的：write-through 的落盘前缀从根开始是连续的，一个没备份的锚点意味着后面必定在 L3 里查不到。</li>
+<li><strong>准入门槛与限流在入队之前判定。</strong>待查前缀先按 page 对齐，长度低于 <code>prefetch_threshold</code> 就记一次 <code>declined_too_short</code> 直接返回——注意此时<strong>既不发查询，也不装重试</strong>（<code>mem_cache/unified_radix_cache.py:2707-2717</code>，注释说明这是为了把重发预算留给准入期的"设备命中丢失"再查询）。cache 模式下如果预取占用已到上限，则记 <code>declined_rate_limited</code> 并挂一次 <code>poll_miss</code> 等下一轮（<code>mem_cache/unified_radix_cache.py:2718-2722</code>）。</li>
+<li><strong><code>hicache-prefetch</code> 线程查 L3 的存在性。</strong><code>_storage_hit_query</code> 先用 <code>get_storage_hash_str(tokens, last_hash, page_size)</code> 算出整条页哈希链存进 <code>operation.all_hash_values</code>，然后<strong>每 128 个 key 一批</strong>调 <code>storage_backend.batch_exists</code>；某一批返回的命中数不足一批就立刻 <code>break</code>（<code>managers/cache_controller.py:1557-1580</code>）。这是最长前缀语义：<code>batch_exists</code> 返回的是"从头开始连续存在"的 key 数，不是集合交集（<code>mem_cache/hicache_storage.py:543-554</code>）。</li>
+<li><strong>同一线程紧接着做跨 rank MIN。</strong><code>_sync_prefetch_hit_query</code> 对命中数做 MIN all-reduce，<code>hash_value</code> 被截到归并后的边界，然后投进 <code>prefetch_hit_queue</code>（<code>managers/cache_controller.py:1619-1638</code>）。这一步对命中和未命中一视同仁地跑，所以不会出现"有的 rank 进集合通信、有的没进"。</li>
+<li><strong>host buffer 在查询之后、按命中长度分配，动作回到 scheduler 线程。</strong>这是与"先占一块 buffer 再去查"的旧心智模型最关键的区别：查询期间不占 host 内存（<code>mem_cache/unified_radix_cache.py:2735-2736</code> 的注释原话是 "it is allocated at hit time … so the query holds no host memory"）。<code>_drain_and_alloc_storage_hit()</code> 从 <code>prefetch_hit_queue</code> 取出 operation，依次判断是否已终止、命中是否低于阈值，再调 <code>cc.allocate_storage_hit(...)</code>；成功后把 <code>host_indices</code> 填进 operation 并投进 <code>prefetch_buffer</code>（<code>mem_cache/unified_radix_cache.py:3700-3816</code>、<code>mem_cache/unified_radix_cache.py:3818-3873</code>）。</li>
+<li><strong><code>hicache-prefetch-io</code> 线程读字节，同样每 128 key 一批，每批都上报。</strong><code>_page_transfer</code> 对每批算出 <code>host_indices[i × page_size : (i + len(batch)) × page_size]</code> 交给 <code>page_get_func</code>，<strong>无论这一批成功还是失败，都要往 <code>prefetch_sync_queue</code> 放一个 <code>PrefetchAck</code></strong>，因为对端 rank 的 sync 线程要对每一个 ack 做归并，ack 的条数必须逐 rank 相同（<code>managers/cache_controller.py:1378-1423</code>，注释自称 "This is so tricky"）。IO 线程退出该 operation 时还会在 <code>finally</code> 里补一个 <code>completed_req=True</code> 的 ack（<code>managers/cache_controller.py:1503-1510</code>）。</li>
+<li><strong><code>hicache-prefetch-sync</code> 线程对进度做 MIN。</strong>每条<strong>进度</strong> ack 的 <code>completed_tokens</code> 都要过一次 MIN all-reduce，得到"所有 rank 都已经拿到"的最短成功前缀，再放进 <code>ack_prefetch_queue</code> 等 scheduler 线程来取（<code>managers/cache_controller.py:1747-1759</code>）。上一步 <code>finally</code> 里补发的 <code>completed_req=True</code> 结束标记不带 <code>completed_tokens</code>（为 <code>None</code>），在 <code>_reduce_prefetch_ack</code> 里被 <code>if ack.completed_tokens is not None:</code> 挡住，<strong>不参与归约</strong>（<code>managers/cache_controller.py:1504-1510</code>、<code>managers/cache_controller.py:1749</code>）——它只负责通知"这个 operation 的 IO 结束了"。</li>
+<li><strong>L3→L2 完成：挂进树。</strong>scheduler 线程把 <code>host_indices[:completed_tokens]</code> 通过 <code>tree_core.insert_host</code> 插进树；其中 <code>host_indices[:insert_result.prefix_len]</code> 是别人已经缓存过的重叠部分，直接 free 掉（<code>mem_cache/unified_radix_cache.py:3113-3151</code>）。</li>
+<li><strong>L2→L1 还没发生，所以此刻设备仍然读不到。</strong>源码在这里写得很直接："Cache mode has only completed L3 -&gt; L2 here"，可用的存储跨度要等准入阶段的 load-back 真把它搬上设备才算兑现（<code>mem_cache/unified_radix_cache.py:3152-3157</code>）。</li>
+<li><strong>准入闸门。</strong>调度器在挑选请求时调 <code>check_prefetch_progress(req.cache_request_handle)</code>，返回 False 就 <code>continue</code> 跳过这个请求；返回 True 之后才 <code>pop_prefetch_loaded_span</code> 把 L3 实际贡献的长度记到 <code>req.storage_hit_length</code>（<code>managers/scheduler.py:4713-4732</code>）。</li>
 </ol>
-<p>“支持异步”不等于“传输已被完全隐藏”。应该在 trace 中验证 compute 与 transfer 的真实重叠。</p>
-<h3 id="31-多-rank-一致性">3.1 多 rank 一致性</h3>
-<p>各 rank 可能命中或加载了不同长度，需要达成安全的共同前缀边界。例如以参与 rank 的最短成功长度作为可用范围。</p>
-<p>不仅长度需要一致，collective 的顺序和参与 rank 也必须一致，否则可能挂起。</p>
-<h3 id="32-host-内存预算">3.2 Host 内存预算</h3>
-<p><code>hicache-ratio</code> 相对于设备缓存池，而不是简单相对于整张 GPU 显存。配置 <code>hicache-size</code> 时还要理解每 rank 的语义，并累计节点总量。</p>
-<p>扩大缓存会增加物理内存、锁页和其他资源压力；容量越大，命中收益不一定线性增加。</p>
+<p>所以"预取完成"有两级含义，不要混用：<strong>L3→L2 完成</strong>只是说字节到了 host 并挂上了树；<strong>这段前缀可用</strong>要到 load-back 把它搬上设备、准入闸门放行之后。元数据能表明外部对象存在，也仍然不等于它已经可被消费。</p>
+<p>写回方向上有一个同样容易写反的因果：<strong>backup 不是 insert 当场触发，而是 write-through 的 D2H ack 落地之后触发</strong>。<code>_finish_write_through_ack</code> 在 ack 到达后，对这次 publish 的<strong>每一个</strong>节点片段调 <code>write_backup_storage(node_id)</code>——注释特意说明，节点分裂后 lock 节点只持有后缀，前缀片段也必须落盘（<code>mem_cache/unified_radix_cache.py:2325-2340</code>）。<code>write_backup_storage</code> 构造一个 <code>PoolTransfer(name=PoolName.KV, host_indices=spec.host_value, keys=spec.hash_value)</code>（加上可能的 sidecar 传输），调 <code>cache_controller.write_storage(...)</code>，并对该节点 <code>inc_host_lock_ref</code> 登记进 <code>ongoing_backup</code>（<code>mem_cache/unified_radix_cache.py:2547-2581</code>）。后台 <code>hicache-backup</code> 线程同样 128 key 一批调 <code>page_set_func</code>，<strong>任一批失败就 <code>break</code></strong>，<code>completed_tokens</code> 只累加成功的批次（<code>managers/cache_controller.py:1674-1697</code>，代码里挂着 <code>todo: allow partial success</code>）。如果本 rank 不是写者，<code>backup_skip</code> 为真，线程直接 ack 而不落盘（<code>managers/cache_controller.py:877-879</code>、<code>managers/cache_controller.py:1717-1719</code>）。</p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/advanced_features/hicache_design.mdx">HiCache 官方设计的固定版本</a></p>
+
+---
+<h2 id="2-hicache-策略">2. 写多早，等多久</h2>
+<p>HiCache 有两组策略：一组决定"新算出来的 KV 什么时候写到下一层"，一组决定"从 L3 读的时候什么情况下放弃等待"。两组都只有三个取值，判据都在源码里写死，不需要猜。</p>
+<h3 id="21-写策略热度就是节点命中计数">2.1 写策略：热度就是节点命中计数</h3>
+<p>合法值是 <code>write_through</code>、<code>write_through_selective</code>、<code>write_back</code>，控制器和运行时 attach 两处都校验（<code>managers/cache_controller.py:435-440</code>；<code>mem_cache/unified_cache/storage_attachment.py:38</code>），服务端默认 <code>write_through</code>（<code>arg_groups/fields/memory.py:132-138</code>）。</p>
+<p>"较热数据"听起来需要一个热度模型，实际上只是<strong>节点上的一个整数计数器和一个等于 1 或 2 的阈值</strong>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>T</mi><mtext>write-through</mtext></msub>
+  <mo>=</mo>
+  <mrow>
+    <mo>{</mo>
+    <mtable columnalign="left left">
+      <mtr><mtd><mn>1</mn></mtd><mtd><mtext>策略为 write_through</mtext></mtd></mtr>
+      <mtr><mtd><mn>2</mn></mtd><mtd><mtext>其他</mtext></mtd></mtr>
+    </mtable>
+  </mrow>
+</math>
+</div>
+<p>这个赋值在建树时执行（<code>mem_cache/unified_radix_cache.py:636-638</code>），运行时改策略走同一个式子（<code>mem_cache/unified_cache/storage_attachment.py:404-406</code>）。<code>UnifiedTreeCore</code> 里那个字段的初值是 256，但建树时会被上式覆盖，不要把 256 当成生效阈值（<code>mem_cache/unified_cache/unified_tree_core.py:506</code>）。</p>
+<p>触发判定在 <code>_inc_hit_count_and_check</code>：<code>write_back</code> 下直接返回 False，连计数都不加；否则 <code>node.hit_count += 1</code>，然后要求 <code>enable_hicache</code> 且该节点 <strong>还没备份过</strong> 且 <code>hit_count &gt;= threshold</code>（<code>mem_cache/unified_cache/unified_tree_core.py:1261-1279</code>）。两个细节决定了计数的实际含义：</p>
+<ul>
+<li><strong>只对本次请求新覆盖的部分累加。</strong>插入时的判定是 <code>node_end &gt; state.params.inserted_len</code>（<code>mem_cache/unified_cache/unified_tree_core.py:1543-1544</code>；新建叶子路径同理，<code>mem_cache/unified_cache/unified_tree_core.py:1605-1610</code>）。所以一个请求被 chunked prefill 拆成多次插入时，已经数过的那一段不会被重复计数。</li>
+<li><strong>分裂时新父节点继承计数。</strong><code>new_node.hit_count = child.hit_count</code>（<code>mem_cache/unified_cache/unified_tree_core.py:1643</code>）。否则每来一个只共享更短前缀的请求，都会把刚分出来的前缀段的计数清零，<code>write_through_selective</code> 在分叉密集的负载下就永远攒不够 2 次。</li>
+</ul>
+<p>所以 <code>write_through_selective</code> 的行为可以手推：请求 A 第一次把一段 1024 token 的前缀插进树，这个节点 <code>hit_count</code> 变成 1，小于阈值 2，<strong>不落盘</strong>；请求 B 复用同一段前缀，计数变成 2，<strong>这时才触发 backup</strong>。换成 <code>write_through</code>（阈值 1），请求 A 插入当场就排了写。两者差的就是"第一次出现的前缀要不要写"——这正是它省写流量的来源，也正是它放弃的第一次跨实例复用机会。如果 B 只共享前 512 token，树在 512 处分裂，新的前缀节点继承 A 留下的计数 1，加上 B 这次的 1，同样达到 2。</p>
+<p><code>write_back</code> 的触发点完全不同：它不在插入时计数，而在设备侧淘汰时由 <code>evict_device_leaf(node_id, is_write_back)</code> 返回一个待执行的 <code>BackupKV</code>（<code>mem_cache/unified_radix_cache.py:1153-1157</code>）。因此它推迟了写、也把写压力搬到了淘汰路径上。两条附带约束要记住：<code>buffer_only</code> 主机模式禁止 <code>write_back</code>（启动期被解析成 <code>write_through</code>，<code>arg_groups/hicache_hook.py:371-381</code>；运行时 attach 直接拒绝，<code>mem_cache/unified_cache/storage_attachment.py:71-83</code>），因为那种模式下 host 只是暂存区，没有可供回写的 host 层；从 <code>write_back</code> 在线切到 <code>write_through</code> 也有前置条件——树里只要还存在"没有 FULL 前缀的 host 数据"，切换就被拒绝并要求先 flush（<code>mem_cache/unified_cache/storage_attachment.py:102-117</code>）。</p>
+<h3 id="22-预取该等多久三种停止策略">2.2 预取该等多久：三种停止策略</h3>
+<p>合法值是 <code>best_effort</code>、<code>wait_complete</code>、<code>timeout</code>，<strong>默认是 <code>timeout</code></strong>（<code>arg_groups/fields/memory.py:184-190</code>）。三者的差别全部落在同一个函数 <code>_can_terminate_prefetch</code> 上（<code>mem_cache/unified_radix_cache.py:2855-2871</code>）：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>策略</th>
+<th>判定</th>
+<th>代价落在哪</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>best_effort</code></td>
+<td>任何一次准入 poll 都允许立刻终止</td>
+<td>命中经常只兑现一部分；省下的是等待，丢掉的是已经花掉的查询与部分传输</td>
+</tr>
+<tr>
+<td><code>wait_complete</code></td>
+<td>poll 永不投票终止，完成与否由 ack drain（sync 线程 MIN + 按 rank 最小条数 drain）决定</td>
+<td>慢后端或后端抖动会直接顶到 TTFT 上；没有上界</td>
+</tr>
+<tr>
+<td><code>timeout</code></td>
+<td>每个 tick 由 <code>_vote_prefetch_deadlines</code> 做一次 <strong>MAX</strong> 投票，过期即 <code>terminate_prefetch</code>，poll 只是读这个结论</td>
+<td>需要一个预算；预算设得太小会把本来快到手的命中砍掉</td>
+</tr>
+</tbody>
+</table></div>
+<p>预算的公式是（<code>mem_cache/unified_radix_cache.py:2820-2832</code>，每页系数见 <code>mem_cache/unified_cache/storage_attachment.py:306-308</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>T</mi><mtext>timeout</mtext></msub>
+  <mo>=</mo>
+  <msub><mi>b</mi><mtext>base</mtext></msub>
+  <mo>+</mo>
+  <mrow><mo>&#x230A;</mo><mfrac><msub><mi>n</mi><mtext>requested</mtext></msub><mi>P</mi></mfrac><mo>&#x230B;</mo></mrow>
+  <mo>&#x00D7;</mo>
+  <mfrac><mi>P</mi><mn>1024</mn></mfrac>
+  <mo>&#x00D7;</mo>
+  <msub><mi>c</mi><mtext>per-ki</mtext></msub>
+</math>
+</div>
+<p>其中 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>P</mi></math> 是 <code>page_size</code>，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>n</mi><mtext>requested</mtext></msub></math> 是本次<strong>申请</strong>的 token 数（<code>stats_requested_tokens</code>，不是命中数）。默认值 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>b</mi><mtext>base</mtext></msub><mo>=</mo><mn>1</mn></math> 秒、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>c</mi><mtext>per-ki</mtext></msub><mo>=</mo><mn>0.25</mn></math> 秒 / 1024 token、<code>prefetch_threshold = 256</code>，三者都只能通过 <code>--hicache-storage-backend-extra-config</code> 的 JSON（或 <code>@</code> 前缀的 json/toml/yaml 文件）给（<code>mem_cache/hybrid_cache/hybrid_cache_controller.py:546-579</code>）。控制器还会再加一道下限：<code>self.prefetch_threshold = max(prefetch_threshold, self.page_size)</code>（<code>managers/cache_controller.py:755</code>）——page_size 为 64 时阈值仍是 256，page_size 为 512 时阈值被抬到 512。</p>
+<p>代两组数，取 <code>page_size = 64</code>，于是每页预算 <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mn>64</mn><mn>1024</mn></mfrac><mo>&#x00D7;</mo><mn>0.25</mn><mo>=</mo><mn>0.015625</mn></math> 秒：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>申请 token 数</th>
+<th>页数（取整后）</th>
+<th>预算</th>
+<th>沿用本页 §7.1 口径的理想两跳搬运时间</th>
+<th>预算 / 理想</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4096</td>
+<td>4096 ÷ 64 = 64</td>
+<td>1 + 64 × 0.015625 = <strong>2.000 s</strong></td>
+<td>0.5 GiB，L3→host 21.5 ms + host→GPU 21.5 ms ≈ 42.9 ms</td>
+<td>约 47 倍</td>
+</tr>
+<tr>
+<td>32768</td>
+<td>32768 ÷ 64 = 512</td>
+<td>1 + 512 × 0.015625 = <strong>9.000 s</strong></td>
+<td>4 GiB，171.8 ms + 171.8 ms ≈ 343.6 ms</td>
+<td>约 26 倍</td>
+</tr>
+<tr>
+<td>4100</td>
+<td><strong>⌊4100 ÷ 64⌋ = 64</strong></td>
+<td>仍是 2.000 s</td>
+<td>—</td>
+<td>余下的 4 个 token 不进预算</td>
+</tr>
+</tbody>
+</table></div>
+<p>第三行是那个 <code>//</code> 截断的后果：预算按整页算，不足一页的尾巴不给时间。页越大，这个"免费尾巴"越长。</p>
+<p>这两组数也回答了"默认值到底宽还是紧"。默认预算是理想搬运时间的几十倍，意味着它不是按收益算出来的最优等待时间，而是一条<strong>止损线</strong>：只有后端慢到理想值的几十倍（排队、重建连接、慢盘）时它才会生效。还要注意这个倍数随命中变长而下降（47 → 26，并继续趋近 23 左右），因为那 1 秒的基数被摊薄了——长前缀请求享受的相对宽容度反而更小。判断一次具体部署该不该改这个值，要把"省下的 Prefill 时间"和"没隐藏掉的传输时间加上多等的时间"放在一起比，成本模型在 <a href="../../../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪</a> 一页已经推过，这里不重复；本页只提供这条公式的输入。</p>
+<p>关于 <code>timeout</code> 还有三件事会直接影响你读到的指标：</p>
+<ul>
+<li><strong>计时起点是第一次被阻塞的准入 poll，不是发起 L3 查询的时刻</strong>（<code>mem_cache/unified_radix_cache.py:2820-2832</code>，注释原文 "Start at the first blocked admission poll; refetches keep this budget"）。重取沿用同一笔预算。因此在轻载、请求一来就能准入的情况下，这个预算可能根本没开始走。</li>
+<li><strong>KV 已经落地就不判过期。</strong>当 <code>completed_tokens &gt;= len(hash_value) × page_size</code> 时直接返回未过期，因为这时候砍掉还没读完的 sidecar 没有任何收益（<code>mem_cache/unified_radix_cache.py:2834-2844</code>）。</li>
+<li><strong>到期之后怎么结清，取决于那一刻有没有分配到 host buffer。</strong>准入 poll 在判定终止后分两支走（<code>mem_cache/unified_radix_cache.py:3052-3061</code>）：<code>operation.host_indices is None</code>（还没分配，或仍在 <code>prefetch_hit_queue</code> 里排队）时，按 <code>fulfilled_tokens=0</code>、<code>reason="deadline"</code> 结清并 <code>revoke_pending_prefetch</code>，这一次确实什么都不兑现；<code>host_indices is not None</code>（已经进入 IO 传输）时走 <code>_handle_prefetch_result(operation)</code>，<strong>已经读完的那部分照样结算</strong>——纯 full-attention 模型把 <code>host_indices[:completed_tokens]</code> 插进树（<code>mem_cache/unified_radix_cache.py:3113-3120</code>），而混合模型是全有或全无，任何池欠量就丢弃整次结果（<code>mem_cache/unified_radix_cache.py:3218-3226</code>）。所以"触发了 timeout"不等于"已经搬到的页全部白搬"。</li>
+<li><strong>到期会取消这个请求的重试，并且不把未读完的页记成缺失。</strong>取消重试在 <code>_mark_prefetch_deadline_expired</code>（<code>mem_cache/unified_radix_cache.py:2846-2853</code>）。至于"不当作数据不存在的证据"，具体机制是：混合池的结算路径上，某个池没覆盖完整前缀时，正常会把 <code>storage_existence_cache</code>（源码里叫 beliefs）中超出已服务跨度的那些页标回缺失；但这一步被 <code>if not operation.deadline_expired</code> 挡着，<strong>超时导致的截断不会去改这份存在性记录</strong>（<code>mem_cache/unified_radix_cache.py:3229-3239</code>，注释原话是 "A deadline is not evidence of absent data"）。把超时和真正的未命中混在一张图上看，会得出错误的"L3 命中率下降"结论。</li>
+</ul>
+<h3 id="23-查不到就再查一次重试参数">2.3 查不到就再查一次：重试参数</h3>
+<p>一次查询落空不一定意味着数据不存在——在高负载下，第一次查询可能跑在对应的 backup 真正提交之前。为此调度侧保留了重发：<code>--hicache-storage-prefetch-retry-poll-interval</code> 默认 <strong>8</strong>（单位是"真正进入 prefill 调度的 pass 数"，0 表示关掉 miss 重试），<code>--hicache-storage-prefetch-retry-max-attempts</code> 默认 <strong>8</strong>（0 表示关掉全部重发）（<code>arg_groups/fields/memory.py:195-218</code>）。节流与上限都在 <code>storage_prefetch_retries.pop_ready(...)</code> 里按这两个参数判定，调度器按等待队列顺序派发（<code>managers/scheduler.py:3771-3782</code>）；计数达到上限时打一条 warning，说明此后不再查 L3，请求带着设备上已有的部分直接准入（<code>managers/scheduler.py:3789-3795</code>）。</p>
+
+---
+<h2 id="3-页面布局与异步传输">3. 页面、布局与异步传输</h2>
+<p>GPU 计算按层推进：算第 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>l</mi></math> 层时只碰第 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>l</mi></math> 层的 K/V。外部存储希望反过来：一个对象一次写完、一次读完，最好是"一个偏移加一个长度"。<code>--hicache-mem-layout</code> 就是在这两种访问之间选边站，它有七个取值（<code>arg_groups/fields/memory.py:146-160</code>），默认 <code>page_first</code>。</p>
+<p>MHA host 池的维度顺序在 <code>init_kv_buffer</code> 里一目了然（<code>mem_cache/pool_host/mha.py:316-350</code>）：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>layout</th>
+<th>MHA host buffer 维度（C 连续，维度顺序就是字节顺序）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layer_first</code></td>
+<td><code>(2, layer_num, size, head_num, head_dim)</code></td>
+</tr>
+<tr>
+<td><code>page_first</code>（默认）</td>
+<td><code>(2, size, layer_num, head_num, head_dim)</code></td>
+</tr>
+<tr>
+<td><code>page_first_direct</code></td>
+<td><code>(2, page_num, layer_num, page_size, head_num, head_dim)</code></td>
+</tr>
+<tr>
+<td><code>page_head</code></td>
+<td><code>(2, page_num, head_num, page_size, layer_num, head_dim)</code></td>
+</tr>
+<tr>
+<td><code>page_unified</code></td>
+<td><code>PageUnifiedLayout.page_dims(page_num)</code>，见下</td>
+</tr>
+<tr>
+<td><code>page_first_kv_split</code> / <code>layer_first_kv_split</code></td>
+<td>MLA 专用：把 indexer 层单独拆成一个 buffer（<code>mem_cache/pool_host/mla.py:396-428</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p>首维那个 2 是 K/V。它不是一个可有可无的维度：<code>k_buffer</code> 就是 <code>kv_buffer[0]</code>，<code>v_buffer</code> 就是 <code>kv_buffer[1]</code>（<code>mem_cache/pool_host/mha.py:406-412</code>），也就是说<strong>整个池的 K 全部排在整个池的 V 之前</strong>，同一个 token 的 K 和 V 隔着半个池。只有 <code>page_unified</code> 不是这样，它对外只暴露一个 <code>kv_buffer</code>（<code>mem_cache/pool_host/mha.py:307-311</code>）。每 token 字节数则与布局无关：<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>s</mi><mtext>token</mtext></msub><mo>=</mo><mo>(</mo><msub><mi>d</mi><mi>k</mi></msub><mo>+</mo><msub><mi>d</mi><mi>v</mi></msub><mo>)</mo><mo>&#x00D7;</mo><msub><mi>h</mi><mtext>local</mtext></msub><mo>&#x00D7;</mo><mi>L</mi><mo>&#x00D7;</mo><mtext>itemsize</mtext></math>（<code>mem_cache/pool_host/mha.py:299-305</code>）。</p>
+<h3 id="30-一个可以手画的小例子">3.1 一个可以手画的小例子</h3>
+<p>取 2 层、2 页、<code>page_size = 2</code>、本 rank 1 个 KV head、<code>head_dim</code> 记作 1 个元素。四个 token 记作 t0…t3，页 0 = {t0, t1}，页 1 = {t2, t3}。写出每种布局下的元素顺序（<code>|</code> 只是分隔，不代表空隙）：</p>
+<pre><code class="language-text">layer_first      (2, L=2, size=4, 1, 1)
+  K 区: l0t0 l0t1 l0t2 l0t3 | l1t0 l1t1 l1t2 l1t3
+  V 区: （同构，紧接在整个 K 区之后）
+
+page_first       (2, size=4, L=2, 1, 1)        ← 默认
+  K 区: t0l0 t0l1 | t1l0 t1l1 | t2l0 t2l1 | t3l0 t3l1
+  V 区: （同构，紧接在整个 K 区之后）
+
+page_first_direct (2, page_num=2, L=2, page_size=2, 1, 1)
+  K 区: [页0: l0(t0 t1) l1(t0 t1)] | [页1: l0(t2 t3) l1(t2 t3)]
+  V 区: （同构，紧接在整个 K 区之后）
+
+page_unified     (page_num=2, head_group=1, L=2, 2, page_size=2, 1, 1)
+  页0: l0: Kt0 Kt1 Vt0 Vt1 | l1: Kt0 Kt1 Vt0 Vt1
+  页1: l0: Kt2 Kt3 Vt2 Vt3 | l1: Kt2 Kt3 Vt2 Vt3
+</code></pre>
+<p>现在问同一个问题："把页 0 的全部层、K 和 V 都装进一个 L3 对象，需要几段连续内存？"</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>layout</th>
+<th>段数（本例）</th>
+<th>一般式</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>layer_first</code></td>
+<td>4</td>
+<td>2 × L</td>
+<td>每层每个分量各一段，层间跨 <code>size</code>；层数越多描述符越多</td>
+</tr>
+<tr>
+<td><code>page_first</code></td>
+<td>2</td>
+<td>2</td>
+<td>一页的全层在 K 里连续、在 V 里连续，但 K/V 两段相隔半个池</td>
+</tr>
+<tr>
+<td><code>page_first_direct</code></td>
+<td>2</td>
+<td>2</td>
+<td>同上，差别在页内是 (层, 页内 token) 而不是 (token, 层)</td>
+</tr>
+<tr>
+<td><code>page_unified</code></td>
+<td><strong>1</strong></td>
+<td>1</td>
+<td>一个偏移加一个长度，K 和 V 同在一个对象里</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>page_unified</code> 的文件头把这个设计目标写成了两条硬规则（<code>mem_cache/pool_host/page_unified.py:15-35</code>）：<strong>分块轴必须在外</strong>——unified 的 L3 网格先沿 KV head 轴切、再沿 layer 轴切，所以 head 和 layer 都必须排在 <code>page_size</code> 之外，这样任意一个"层区间 × head 组"的子块就是单段；<strong>K/V 轴必须在 layer 之内</strong>——这才让一个对象同时带上 K 和 V，而 <code>layer_first</code> 和 <code>page_first_direct</code> 把它提到了最外层，于是同一个块变成两段在 token 粒度上交错的区间。块的字节坐标就是一行算术：<code>offset = head_group × head_group_bytes + start × layer_bytes</code>，<code>length = (end − start) × layer_bytes</code>（<code>mem_cache/pool_host/page_unified.py:133-154</code>）。</p>
+<p>它也有一条会让服务起不来的约束：一个 head 组的单 token 行必须是 <strong>16 字节的整数倍</strong>，因为传输 kernel 按 16 B 向量搬；不满足时构造就报错，并提示提高 <code>head_dim</code>、降低 <code>head_group_num</code> 或换布局（<code>mem_cache/pool_host/page_unified.py:83-90</code>）。另外它的字节序身份常量 <code>PAGE_UNIFIED_OBJECT_LAYOUT = "page-unified-v1"</code> 会进 L3 命名空间摘要（<code>mem_cache/pool_host/page_unified.py:43-45</code>），所以字节序一变，老对象是"查不到"而不是"按错误顺序解读"。</p>
+<h3 id="30b-布局和-io-backend-不是自由组合">3.2 布局和 IO backend 不是自由组合</h3>
+<p><code>--hicache-io-backend</code> 决定 host↔device 这一跳怎么搬。<code>direct</code> 后端在 <code>move_indices</code> 里只认两种布局：<code>layer_first</code>（需要先把 <code>host_indices</code> 排序，并相应重排 device 索引）和 <code>page_first_direct</code>（直接把 device 索引搬到 CPU），其余布局抛 <code>Unsupported layout … for io backend 'direct'</code>（<code>managers/cache_controller.py:1152-1170</code>）。为了不让用户在运行期撞上这个错误，启动期会先做一轮改写（<code>arg_groups/hicache_hook.py</code>）：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>你给的组合</th>
+<th>启动期结果</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>page_unified</code> + 非 <code>kernel</code></td>
+<td><strong>报错</strong>（direct 后端原样复制页块，产生不出这个字节序）</td>
+<td><code>arg_groups/hicache_hook.py:256-265</code></td>
+</tr>
+<tr>
+<td><code>page_first_direct</code> + <code>kernel</code></td>
+<td>改 <code>io_backend = direct</code></td>
+<td><code>arg_groups/hicache_hook.py:266-277</code></td>
+</tr>
+<tr>
+<td><code>page_first</code> + <code>direct</code></td>
+<td>改 <code>layout = page_first_direct</code></td>
+<td><code>arg_groups/hicache_hook.py:279-287</code></td>
+</tr>
+<tr>
+<td><code>mooncake</code> / <code>npu_memcache</code> + <code>layer_first</code></td>
+<td>按 io backend 改成 <code>page_first</code>（kernel）或 <code>page_first_direct</code>（direct）；<code>mooncake</code> + DCP&gt;1 例外，保持原样</td>
+<td><code>arg_groups/hicache_hook.py:290-318</code></td>
+</tr>
+<tr>
+<td><code>--enable-unified-memory</code> + <code>page_first_direct</code></td>
+<td>改成 <code>page_first</code> + <code>kernel</code>（统一池的设备行是跨步的，direct 的整页复制假设行是紧排的）</td>
+<td><code>arg_groups/hicache_hook.py:321-337</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>这张表的实用含义是：<strong>日志里生效的布局可能不是你在命令行写的那个</strong>。排查跨实例复用失败时，先确认两端实际生效的 <code>layout</code> 与 <code>io_backend</code>，再去怀疑 key。</p>
+<p>L3 这一跳还有第二层选择。<code>page_get_func</code> / <code>page_set_func</code> 默认是 <code>_generic_page_get</code> / <code>_generic_page_set</code>，它们经 <code>get_dummy_flat_data_page()</code> 和 <code>set_from_flat_data_page()</code> 中转一次（源码标着 <code>todo: deprecate</code>，<code>managers/cache_controller.py:1342-1366</code>、<code>managers/cache_controller.py:1660-1666</code>）。当后端类型落在下面这份名单里时，控制器把这两个函数换成自己的零拷贝方法 <code>_page_get_zero_copy</code> / <code>_page_set_zero_copy</code>（<code>managers/cache_controller.py:799-800</code>）；这两个方法把 <code>host_indices</code> 直接交给后端的 <code>batch_get_v1</code> / <code>batch_set_v1</code>，不经 flat page 中转（<code>managers/cache_controller.py:1326-1331</code>、<code>managers/cache_controller.py:1668-1671</code>）。名单是 <code>hf3fs</code>、<code>mooncake</code>、<code>npu_memcache</code>、<code>eic</code>、<code>nixl</code>、<code>simm</code>、<code>mori</code>、<code>tensorcast</code>、<code>seaweedfs</code>、<code>fast_file</code>，以及 <code>dynamic</code> 且 extra config 里 <code>interface_v1</code> 为真的情况（<code>managers/cache_controller.py:781-798</code>）。<strong>未列入这份名单的后端走有一次中转的通用路径。</strong>这只是<strong>控制器侧的函数选择</strong>；某个后端内部是否又做了一次拷贝，我没有逐个核实，不要据此断言端到端零拷贝。</p>
+<h3 id="31-多-rank-一致性">3.3 多 rank 一致性</h3>
+<p>各 rank 可能命中或加载了不同长度，必须归并出一个安全的共同边界。HiCache 把这件事拆成三个不同方向的归约，用在三个不同的量上：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>归约</th>
+<th>作用对象</th>
+<th>为什么是这个方向</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MIN</td>
+<td>L3 存在性查询的命中长度</td>
+<td>能用的前缀必须是每个 rank 都有的</td>
+<td><code>managers/cache_controller.py:1629-1638</code></td>
+</tr>
+<tr>
+<td>MIN</td>
+<td>每条<strong>进度</strong> ack 的 <code>completed_tokens</code>（<code>completed_req</code> 结束标记不带这个字段，被跳过）</td>
+<td>同上，取"都已到手"的最短成功前缀</td>
+<td><code>managers/cache_controller.py:1747-1759</code>、<code>managers/cache_controller.py:1749</code></td>
+</tr>
+<tr>
+<td>MAX</td>
+<td>超时裁决（每 tick 一次，PP0 判定、TP 取 MAX、沿 PP 中继）</td>
+<td>止损必须一致：只要有一个 rank 判了超时就全体停，否则它先走、别人还在等</td>
+<td><code>mem_cache/unified_radix_cache.py:2873-2901</code></td>
+</tr>
+<tr>
+<td>MIN</td>
+<td>自动缩放算出的 <code>hicache-ratio</code></td>
+<td>池建起来之前只做一次集合通信，取全局最保守值</td>
+<td><code>mem_cache/hicache_auto_size.py:129-139</code></td>
+</tr>
+<tr>
+<td>按条数对齐</td>
+<td>每个 tick 从控制队列里取几条</td>
+<td><strong>TP 下取各 rank 的最小条数，PP 下消费与 PP0 完全相同的条数</strong>，这样各 rank 消费的条数始终一致</td>
+<td><code>mem_cache/unified_radix_cache.py:3682-3683</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>不一致的后果是什么，源码注释说得很直接：是<strong>挂起</strong>。<code>_page_transfer</code> 的注释解释为什么失败也要照发 ack——"we should keep looping and produce the same number of <code>PrefetchAck</code> as other ranks do, because <code>prefetch_sync_thread</code> perform reduce on the results"（<code>managers/cache_controller.py:1379-1381</code>）；<code>_drain_queue</code> 的注释是 "All TP/PP ranks must consume the same number of elements"（<code>mem_cache/unified_radix_cache.py:3682-3685</code>）；还有一道 <code>_hicache_sync_digest</code> 校验活跃预取集合与 write-back 回收顺序是否逐 rank 一致，它的注释说这样做是为了在同一个 tick 里被抓住，"instead of hanging in a vote"（<code>mem_cache/unified_radix_cache.py:2903-2910</code>）。"各 rank 用了不同长度的前缀，于是算出错误结果"这条是推导，不是注释原话——实际上长度不同会先把下一次集合通信的形状弄不一致，多半仍然表现为挂起。无论哪种，都不是"性能退化"这一档的问题。</p>
+<h3 id="32-host-内存预算">3.4 Host 内存预算：ratio、size 和自动缩放</h3>
+<p>三个参数指向同一个量——host 池能放多少 token——但口径各不相同，混用会差出一截。全部逻辑在 <code>mem_cache/pool_host/base.py:464-472</code>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <mtable columnalign="right left">
+    <mtr>
+      <mtd><msub><mi>N</mi><mtext>host</mtext></msub></mtd>
+      <mtd><mo>=</mo><mrow><mo>{</mo><mtable columnalign="left left">
+        <mtr><mtd><mrow><mo>&#x230A;</mo><mfrac><mrow><mi>S</mi><mo>&#x00D7;</mo><msup><mn>10</mn><mn>9</mn></msup></mrow><msub><mi>s</mi><mtext>token</mtext></msub></mfrac><mo>&#x230B;</mo></mrow></mtd><mtd><mtext>给了 --hicache-size </mtext><mi>S</mi></mtd></mtr>
+        <mtr><mtd><mrow><mo>&#x230A;</mo><msub><mi>N</mi><mtext>device</mtext></msub><mo>&#x00D7;</mo><mi>r</mi><mo>&#x230B;</mo></mrow></mtd><mtd><mtext>否则，</mtext><mi>r</mi><mtext> 是 --hicache-ratio</mtext></mtd></mtr>
+      </mtable></mrow></mtd>
+    </mtr>
+  </mtable>
+</math>
+</div>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>N</mi><mtext>page</mtext></msub><mo>=</mo><mrow><mo>&#x230A;</mo><mfrac><msub><mi>N</mi><mtext>host</mtext></msub><mi>P</mi></mfrac><mo>&#x230B;</mo></mrow><mo>+</mo><mn>1</mn>
+  <mo>,</mo><mspace width="1em"/>
+  <msubsup><mi>N</mi><mtext>host</mtext><mo>&#x2032;</mo></msubsup><mo>=</mo><msub><mi>N</mi><mtext>page</mtext></msub><mo>&#x00D7;</mo><mi>P</mi>
+</math>
+</div>
+<p>三处要点：<strong>ratio 的分母是设备 KV 池的 token 容量，不是字节，更不是整张 GPU 的显存</strong>（<code>mem_cache/pool_host/base.py:469</code>）；<strong><code>--hicache-size</code> 按 10<sup>9</sup> 字节换算</strong>（代码里就是 <code>host_size * 1e9</code>，<code>mem_cache/pool_host/base.py:466</code>），不是 GiB；独立池还会多留一个 <strong>padding page</strong>（<code>mem_cache/pool_host/base.py:470-471</code>）。走 <code>--hicache-size</code> 这一支时，算出的 token 容量还会再过一次 <code>sync_fixed_hicache_size</code>：固定 size 是按字节给的，而每个 PP stage 持有的层数不同、每 token 字节数也不同，所以要在 PP 组内做一次 MIN all-reduce，让各 stage 对外暴露相同的 host 容量（<code>mem_cache/pool_host/base.py:354-384</code>；按 ratio 定容时不需要，因为它本身就从已同步的设备池容量推出）。</p>
+<p>代一组数。取一个 80 层、8 个 KV head（GQA）、<code>head_dim = v_head_dim = 128</code>、bf16 的模型，TP = 8，于是本 rank 的 <code>head_num = 1</code>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>s</mi><mtext>token</mtext></msub><mo>=</mo><mo>(</mo><mn>128</mn><mo>+</mo><mn>128</mn><mo>)</mo><mo>&#x00D7;</mo><mn>1</mn><mo>&#x00D7;</mo><mn>80</mn><mo>&#x00D7;</mo><mn>2</mn><mo>=</mo><mn>40</mn><mo>,</mo><mn>960</mn><mspace width="0.3em"/><mtext>字节 / token（本 rank）</mtext>
+</math>
+</div>
+<p>设本 rank 的设备 KV 池容量 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>device</mtext></msub><mo>=</mo><mn>400</mn><mo>,</mo><mn>000</mn></math> token，<code>page_size = 64</code>：</p>
+<ul>
+<li><code>--hicache-ratio 2</code> → <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>host</mtext></msub><mo>=</mo><mn>800</mn><mo>,</mo><mn>000</mn></math>；页数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>&#x230A;</mo><mn>800000</mn><mo>/</mo><mn>64</mn><mo>&#x230B;</mo><mo>+</mo><mn>1</mn><mo>=</mo><mn>12</mn><mo>,</mo><mn>501</mn></math>；实际容量 <strong>800,064 token</strong>。</li>
+<li>字节数 = 800,064 × 40,960 = <strong>32,770,621,440 字节</strong>，即 <strong>32.77 GB</strong>（10<sup>9</sup>）或 <strong>30.52 GiB</strong>（1024<sup>3</sup>）。<strong>这是一个 rank 的量</strong>；TP = 8 全在同一台机器上时，仅 HiCache 的 host 池就要 8 × 30.52 ≈ <strong>244 GiB</strong>。</li>
+<li>那一个 padding page 只多占 64 × 40,960 = 2,621,440 字节 ≈ 2.5 MiB，在这里可以忽略；但如果 <code>page_size</code> 是 2048 这一量级，它就不再可忽略。</li>
+<li>换成 <code>--hicache-size 32</code>：32 × 10<sup>9</sup> ÷ 40,960 = 781,250 token，补 padding page 后 781,312 token，合 32,002,539,520 字节 = 32.00 GB = <strong>29.80 GiB</strong>。也就是说你写下的"32"拿到的是 32 GB 而不是 32 GiB，比直觉少约 2.20 GiB（约 7%）。同一页里混用这两个单位，容量规划就会错这么多。</li>
+</ul>
+<p>两个参数都不给时，自动缩放接管。<code>--hicache-host-memory-fraction</code> 默认 <strong>0.8</strong>，必须落在 (0, 1]（<code>arg_groups/fields/memory.py:128-131</code>；校验 <code>arg_groups/hicache_hook.py:120-122</code>），默认 ratio 是 cache 模式 <strong>2.0</strong>、<code>buffer_only</code> <strong>1.2</strong>（<code>arg_groups/hicache_hook.py:124-127</code>；PD decode 服务在这一步不定 ratio，留给 <code>kv_cache_builder</code> 解析）。缩放式是（<code>mem_cache/hicache_auto_size.py:123-139</code>，余量常量 <code>_ALLOCATION_SLACK_FRACTION = 0.05</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <mi>r</mi><mo>=</mo><mo movablelimits="false">min</mo><mrow><mo>(</mo><msub><mi>r</mi><mtext>requested</mtext></msub><mo>,</mo><mfrac><mrow><mi>B</mi><mo>&#x00D7;</mo><mo>(</mo><mn>1</mn><mo>&#x2212;</mo><mn>0.05</mn><mo>)</mo></mrow><msub><mi>b</mi><mtext>device</mtext></msub></mfrac><mo>)</mo></mrow>
+</math>
+</div>
+<p>其中 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi></math> 是主机可用预算乘以 fraction（预算本身已扣掉 10 <strong>GiB</strong> 保留，<code>mem_cache/hicache_auto_size.py:140-144</code>），<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>b</mi><mtext>device</mtext></msub></math> 是设备 KV 池的字节数；算完再做一次全局 MIN all-reduce。沿用上面的数：<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>b</mi><mtext>device</mtext></msub><mo>=</mo><mn>400</mn><mo>,</mo><mn>000</mn><mo>&#x00D7;</mo><mn>40</mn><mo>,</mo><mn>960</mn><mo>=</mo><mn>16.384</mn><mo>&#x00D7;</mo><msup><mn>10</mn><mn>9</mn></msup></math> 字节；若这个 rank 分到的预算 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi></math> 是 24 GiB = 25,769,803,776 字节，则 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi><mo>=</mo><mo movablelimits="false">min</mo><mo>(</mo><mn>2.0</mn><mo>,</mo><mn>1.494</mn><mo>)</mo><mo>=</mo><mn>1.494</mn></math>——默认 2.0 被压到 1.49。<strong>单位在这里再次分叉</strong>：<code>--hicache-size</code> 用 10<sup>9</sup>，而这里的预算、10 GiB 保留和日志都用 1024<sup>3</sup>。显式给了 ratio 或 size，fraction 会被置为 None，自动缩放整体关闭（<code>arg_groups/hicache_hook.py:128-129</code>）。</p>
+<p>host 内存<strong>默认是 pinned 的</strong>：池构造参数 <code>pin_memory: bool = True</code>（<code>mem_cache/pool_host/mha.py:148</code>），CUDA/HIP 路径走 <code>cudaHostRegister</code> 加 <code>mlock</code>，并在退出前显式 unregister（<code>mem_cache/pool_host/common.py:509-516</code>、<code>mem_cache/pool_host/base.py:538-556</code>）。244 GiB 锁页内存意味着它既不能被换出，也不计入可回收内存，和同机上其他进程的内存预算是硬冲突。（哪些设备路径可能传 <code>pin_memory=False</code>，我没有遍历全部构造点。）</p>
+<p>最后是预取能占住多少。这不是 host 池大小，而是另一道闸（<code>managers/cache_controller.py:756-768</code>）：</p>
+<ul>
+<li>cache 模式：<code>prefetch_capacity_limit = int(0.5 × mem_pool_host.logical_size)</code>，即<strong>给 write-back 留一半</strong>，计的是逻辑 token 而不是 DCP 下各 rank 的物理行。</li>
+<li><code>buffer_only</code> 模式：<code>int(0.9 × mem_pool_host.size)</code>（常量 <code>HICACHE_LOAD_POOL_USAGE_FRACTION</code>）；另有写暂存<strong>下限</strong> 0.2（<code>HICACHE_WRITE_STAGING_POOL_FRACTION</code>，是下限不是上限，写窗口会动态吃掉 load 没用完的部分）。</li>
+<li>判定口径两模式不同：buffer 模式看池的真实占用减去写暂存，cache 模式看 <code>prefetch_tokens_occupied</code>（<code>managers/cache_controller.py:1512-1530</code>）。</li>
+</ul>
+<p>继续用上面的池：cache 模式的上限是 0.5 × 800,064 = <strong>400,032 token</strong>。限流条件是 <code>occupied &gt;= limit</code>，而占用在发起时按<strong>申请</strong>长度累加。若每个请求申请 32,768 token，则前 12 个请求累计 393,216 &lt; 400,032，第 13 个仍能进（之后占用变成 425,984），<strong>第 14 个被记 <code>declined_rate_limited</code> 并挂重试</strong>。这就是"L3 命中率没变、但 <code>declined_rate_limited</code> 突然涨起来"的典型成因：host 池太小，而不是后端变慢。</p>
+<h3 id="33-l3-对象怎么命名">3.5 L3 对象怎么命名，以及谁能和谁共享</h3>
+<p>两套 key scheme 由 <code>--hicache-storage-key-scheme</code> 选，默认 <code>rank-suffix</code>（<code>arg_groups/fields/memory.py:220-236</code>）。两者的公共部分是<strong>页哈希链</strong>，它与 TP rank 无关：链首 seed 由请求命名空间给出（对 <code>extra_key</code> 和 <code>cache_salt</code> 做 <code>sha256(b"sglang-cache-namespace-v1" + …)</code>，并用"存在与否 + UTF-8 字节长度"区分缺失、空串和拼接，<code>mem_cache/utils.py:104-131</code>），之后逐页由 <code>get_native_hash(token_ids, prior_digest, page_size)</code> 递推。注意只有<strong>链首 seed</strong> 用 SHA256；每页递推用的是什么算法在 <code>mem_cache/cpp_utils/native_hash.py</code> 里，我没有读，所以不要把它说成"SHA256 哈希链"。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th></th>
+<th><code>rank-suffix</code>（默认）</th>
+<th><code>unified</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>key 形态</td>
+<td><code>{page_hash}</code> + <code>_{model_name}_{tp_rank}_{tp_size}[_{pp_size}_{pp_rank}][_cp{cp_rank}_{cp_size}]</code>；MLA 这类 rank-replicated 池去掉 tp 部分；DCP 再追加 <code>_tp{tp_size}_dcp{dcp_rank}_{dcp_size}_page{logical_page_size}</code>（<code>mem_cache/hicache_storage.py:857-891</code>）</td>
+<td><code>{page_hash}_{digest}_L{start}-{end}[_H{head_group}]</code>（<code>mem_cache/hicache_key_scheme.py:20</code>）</td>
+</tr>
+<tr>
+<td>坐标含义</td>
+<td>谁写的</td>
+<td>这个对象装了什么：一页里的"层区间 × head 组"矩形，K 和 V 都在内；层号是<strong>绝对层号</strong></td>
+</tr>
+<tr>
+<td>能跨 TP 共享吗</td>
+<td>不能，key 里带 <code>tp_rank</code>/<code>tp_size</code></td>
+<td>能，前提是两端的分片都能平铺到同一张网格上；TP2 一个 rank 的对象正好是 TP4 两个 rank 的并集</td>
+</tr>
+<tr>
+<td>能跨 PP 共享吗</td>
+<td>不能</td>
+<td>能，层号绝对；切法不同则 miss 而不是误读（非末级 stage 的 <code>end_layer</code> 不对齐会直接报错，<code>mem_cache/hicache_key_scheme.py:335-367</code>）</td>
+</tr>
+<tr>
+<td>生效前提</td>
+<td>无</td>
+<td>必须有 storage backend；<strong>当前只支持 <code>file</code> 后端</strong>；禁投机解码（draft 层不在层网格里）；禁 DCP；并强制改写 <code>hicache_mem_layout = page_unified</code>、<code>hicache_io_backend = kernel</code>（<code>arg_groups/hicache_hook.py:175-251</code>；控制器 attach 处再查一遍，<code>managers/cache_controller.py:682-691</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p>两套都有一个共同的"隐形 key 字段"：<strong>dtype 是逻辑 dtype</strong>。<code>rank-suffix</code> 侧的 <code>model_name</code> 不是裸模型名，而是 <code>served_model_name</code> + host 池的 <code>storage_format_tag</code> + <code>dtype_&lt;逻辑 dtype&gt;</code> 用 <code>-</code> 连起来，dtype 没解析出来直接 <code>ValueError</code>（<code>managers/cache_controller.py:62-78</code>）；<code>unified</code> 侧的 <code>digest = "ukv1-" + sha256(msgpack(KVCacheNamespace))[:16]</code>，命名空间字段含 <code>schema_version, model_id, dtype, page_size, rank_replicated, total_kv_heads, layer_partition, head_group, object_layout</code>（<code>mem_cache/hicache_key_scheme.py:55-93</code>）。所以 fp8_e4m3 与 fp8_e5m2 即使都以 uint8 落盘，也不共享 keyspace——这是刻意的。</p>
+<p><code>unified</code> 的两个"舰队级约定"值得单独强调：<code>--hicache-storage-head-partition</code> 和 <code>--hicache-storage-layer-partition</code> 固定了分块边界，而边界是命名空间身份的一部分，<strong>不是本地调参旋钮</strong>。不设 head partition 时会退化成"本 rank 自己的 head 数"，只能和同 attention-TP 规模共享，源码会打一条 warning 说明症状是"对着一个有数据的 store，命中率 0%"（<code>mem_cache/hicache_key_scheme.py:307-321</code>）。还有一条容易踩的内部约定：key 网格是 layer-major / head-minor，而页内字节是 head-major，所以<strong>不能按 key 顺序去连续切页</strong>（<code>managers/cache_controller.py:943-954</code>）。</p>
+<p>Mooncake 后端在这之上还有自己的一层后缀（<code>mem_cache/storage/mooncake_store/mooncake_store.py:748-778</code>）：无 PP 时 <code>mha_suffix = {local_rank}</code>、<code>mla_suffix</code> 为空；有 PP 时分别是 <code>{local_rank}_{pp_rank}</code> 和 <code>{pp_rank}</code>；DCP 下 <code>mla_suffix</code> 变成 <code>dcp{dcp_rank}_cp{cp_rank}[_{pp_rank}]</code>，注释说明把 PP 放最后是为了支持跨 stage 查询。这里的字段名是 <code>self.local_rank</code>，它的值取自 <code>storage_config.tp_rank</code>（<code>mem_cache/storage/mooncake_store/mooncake_store.py:726-728</code>）。开启 head 切分时 <code>mha_suffix</code> 会变成一组 rank。关键约束是：<strong>对象名后缀的顺序必须和 <code>get_page_buffer_meta()</code> 的指针顺序一致</strong>（<code>mem_cache/storage/mooncake_store/mooncake_store.py:1064-1066</code>），否则就是把别的 rank 的 buffer 按本 rank 的名字写出去。</p>
+<p>批接口这一侧有几条语义需要分清，否则会把"部分命中"读成"全部命中"：<code>STORAGE_BATCH_SIZE = 128</code> 是查询、读、写三条路径共用的单批最大页数（<code>mem_cache/hicache_storage.py:24</code>）；<code>batch_exists</code> 返回的是从头开始<strong>连续存在</strong>的 key 数（<code>mem_cache/hicache_storage.py:543-554</code>）；<code>batch_get_v2</code> / <code>set_v2</code> 按池返回成功列表，<code>count_pool_hits</code> 取的是"第一个 False 之前的长度"（<code>mem_cache/hicache_storage.py:432-452</code>、<code>mem_cache/hicache_storage.py:282-286</code>）；多池场景下最终长度取各池最小值（<code>batch_exists_v2</code>，<code>mem_cache/hicache_storage.py:399-430</code>）。<code>PoolHitPolicy</code> 则描述一个池对"算命中"的要求：<code>ALL_PAGES</code>（如 DSA，<code>[0, kv_hit)</code> 必须全在）、<code>TRAILING_PAGES</code>（如 Mamba/SWA，它们的状态按滑动窗口或边界快照组织，所以只要末 N 页）、<code>BLOCK_GROUPS</code>（整组块，自报而不卡住 KV）（<code>mem_cache/hicache_storage.py:158-171</code>）。</p>
+<p>举个可以手算的例子：某请求待查 300 页（<code>page_size = 64</code>，合 19,200 token）。查询线程调 3 次 <code>batch_exists</code>（128 + 128 + 44）；如果第二批只返回 100，就地 <code>break</code>，<code>hash_value</code> 长度 = 128 + 100 = 228 页 = 14,592 token，再经跨 rank MIN 可能进一步缩短。随后 IO 线程按 228 页分 2 批读，于是会产生 <strong>2 个进度 ack</strong>，外加 <code>finally</code> 里的 1 个 <code>completed_req</code> ack。各 rank 的进度 ack 条数必须对得上，这就是前面"失败也要照发 ack"的来源。</p>
+<p>最后，"支持异步"不等于"传输已被完全隐藏"。分阶段 write-back 的 staged kernel 只在 <code>page_first</code> 且设备行紧排时启用，<code>page_unified</code> 走专用 staging（<code>mem_cache/pool_host/mha.py:373-395</code>）。真实重叠程度要在 trace 里看，不能从配置项推断。</p>
+
+---
 <h2 id="4-mooncaketransfer-engine-与-store">4. Mooncake：Transfer Engine 与 Store</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -289,10 +652,12 @@
 <h3 id="43-缓存持有者与故障">4.3 缓存持有者与故障</h3>
 <p>Store 的容量来自实际贡献的资源，不是无限容量。DRAM 缓存也不等于持久化数据库。</p>
 <p>如果 SGLang 进程本身贡献 Store 内存，该进程退出会失去这部分缓存。验证推理重启后的复用时，应由独立 Store 持有数据，并确认写入已完成。</p>
-<p>副本和更慢存储层可以改善容量与可用性，但需要实际部署、策略和版本支持，不能把“支持副本”理解成所有对象始终有足够副本。</p>
+<p>副本和更慢存储层可以改善容量与可用性，但需要实际部署、策略和版本支持，不能把"支持副本"理解成所有对象始终有足够副本。</p>
 <h3 id="44-租户隔离">4.4 租户隔离</h3>
 <p>SGLang 的 Mooncake 接入可传递 <code>tenant_id</code>，但仅设置该值不保证严格隔离。当前说明要求 Master 启用对应多租户模式并配置租户配额策略；关闭严格模式时的行为需要核对。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">Mooncake 接入说明</a></p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">Mooncake 接入说明</a></p>
+
+---
 <h2 id="5-lmcache缓存中间件与独立服务">5. LMCache：缓存中间件与独立服务</h2>
 <p>当前 SGLang 路径：</p>
 <pre><code class="language-text">Scheduler
@@ -308,28 +673,30 @@ UnifiedLMCacheMPConnector
 <p>外部 KV 到达 GPU 并满足就绪条件后，才能发布为可消费的设备状态。独立服务可以在推理进程重启后继续保留其拥有的缓存。</p>
 <p>源码与示例：</p>
 <ul>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py">LMCacheUnifiedRadixCache</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/lmcache/README.md">接入说明</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/lmcache/example_config_mp.yaml">MP 配置示例</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py">LMCacheUnifiedRadixCache</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/lmcache/README.md">接入说明</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/lmcache/example_config_mp.yaml">MP 配置示例</a></li>
 </ul>
-<h3 id="51-命名差异">5.1 命名差异</h3>
-<p>HiCache 的 L1 指 GPU，L2 指实例 Host 缓存。</p>
-<p>当前 LMCache 多进程文档中的 L1 默认指服务管理的 CPU 缓存，外部后端称 L2。讨论组合架构时直接使用“GPU、CPU、外部存储”，比仅说 L1/L2 更清晰。</p>
+
+---
 <h3 id="52-当前-sglang-兼容限制">5.2 当前 SGLang 兼容限制</h3>
-<p>当前工作区的 LMCache 校验包含：</p>
+<p>以下九条在基线 <code>8f44124e60</code> 上逐条复核过，全部仍然生效，集中在 <code>arg_groups/kv_cache_hook.py:532-573</code> 的一个 <code>if cfg.enable_lmcache:</code> 分支里。括号里是触发时的异常类型——<code>ValueError</code> 表示"这是配置冲突"，<code>NotImplementedError</code> 表示"这条路还没接通"：</p>
 <ul>
-<li>与 <code>--enable-hierarchical-cache</code> 互斥。</li>
-<li>与统一缓存 external linker 开关互斥。</li>
-<li>不能同时关闭 radix cache。</li>
-<li>暂不支持投机解码。</li>
-<li>暂不支持 Attention DP。</li>
-<li>暂不支持 DCP size 大于 1。</li>
-<li>暂不支持 streaming session。</li>
-<li>不接受 HiCache 专用的 <code>buffer_only</code> Host 模式。</li>
-<li>当前只支持 Prefill/Decode colocated 调度，不支持 PD 分离模式。</li>
+<li>与 <code>--enable-hierarchical-cache</code> 互斥（<code>ValueError</code>，<code>arg_groups/kv_cache_hook.py:533-537</code>）。</li>
+<li>与 <code>--enable-unified-cache-external-linker</code> 互斥（<code>ValueError</code>，<code>arg_groups/kv_cache_hook.py:538-542</code>）。</li>
+<li>不能同时关闭 radix cache（<code>ValueError</code>，<code>arg_groups/kv_cache_hook.py:543-544</code>）。</li>
+<li>暂不支持投机解码（<code>NotImplementedError</code>，<code>arg_groups/kv_cache_hook.py:548-551</code>）。</li>
+<li>暂不支持 Attention DP（<code>arg_groups/kv_cache_hook.py:552-555</code>）。</li>
+<li>暂不支持 <code>--dcp-size</code> 大于 1，原因写明是"LMCache 没有 DCP 感知的索引转换"（<code>arg_groups/kv_cache_hook.py:556-560</code>）。</li>
+<li>暂不支持 streaming session（<code>arg_groups/kv_cache_hook.py:561-564</code>）。</li>
+<li>不接受 HiCache 专用的 <code>buffer_only</code> host 模式（<code>ValueError</code>，<code>arg_groups/kv_cache_hook.py:565-568</code>）。</li>
+<li>当前只支持 Prefill/Decode colocated 调度，<code>--disaggregation-mode</code> 非 <code>null</code> 即拒绝（<code>arg_groups/kv_cache_hook.py:569-573</code>）。</li>
 </ul>
+<p>另有两条不在这个分支里但同样会挡住组合：<code>--enable-unified-memory</code> 与 <code>--enable-lmcache</code> 不兼容，断言说明"LMCache 的卸载路径用拿到的 id 索引设备 buffer，而统一池下那些 id 是虚拟的"（<code>arg_groups/kv_cache_hook.py:679-683</code>）；SM100 上原生 NVFP4 走 <code>trtllm_mha</code> 时，分层 KV 缓存和 LMCache 都不支持，因为它们的 host 池不保留物理 block-scale 布局（<code>arg_groups/kv_cache_hook.py:299-306</code>）。</p>
 <p>这些限制属于当前集成版本，不能推广成 LMCache 框架的永久限制，也不能用 LMCache 在其他引擎上的支持情况覆盖本地代码校验。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/arg_groups/kv_cache_hook.py">兼容性校验源码</a></p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/arg_groups/kv_cache_hook.py">兼容性校验源码</a></p>
+
+---
 <h3 id="53-cachegen-与-cacheblend">5.3 CacheGen 与 CacheBlend</h3>
 <ul>
 <li>CacheGen：研究 KV 压缩与传输，关注体积、编解码、质量和实际关键路径成本。</li>
@@ -337,6 +704,8 @@ UnifiedLMCacheMPConnector
 </ul>
 <p>标准因果 Attention 下，同一文档块放到不同前文后 KV 会变化。直接拼接独立 KV 不能保证原始计算语义。</p>
 <p>CacheBlend 的引擎、模型和接入路径要单独验证。LMCache 有这项能力，不等于当前 SGLang connector 自动支持。</p>
+
+---
 <h2 id="6-三种组件如何选型">6. 三种组件如何选型</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -532,7 +901,11 @@ UnifiedLMCacheMPConnector
 <li>存在对传输后端、并行规模和其他功能的限制。</li>
 <li>双方版本和策略必须一致。</li>
 </ul>
-<p>不要把该策略当作通用吞吐优化。部署前逐项核对 <a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/advanced_features/pd_disaggregation.mdx">当前 PD 文档</a>。</p>
+<p>"占住多久"可以量化。沿用 §3.4 的模型（80 层、本 rank 1 个 KV head、bf16，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>s</mi><mtext>token</mtext></msub><mo>=</mo><mn>40</mn><mo>,</mo><mn>960</mn></math> 字节/token，本 rank 设备池 400,000 token）：一条 8192 token 的输入在 Decode 端预留的槽位是 8192 × 40,960 = 335,544,320 字节 ≈ <strong>0.313 GiB</strong>，占本 rank 设备 KV 池的 8192 / 400,000 ≈ <strong>2.05%</strong>。<code>early</code> 策略下这块空间从预留那一刻起就被占住，直到 Prefill 结束、KV 搬完为止；<code>prefill_complete</code> 把这段占用压缩到传输窗口之内。</p>
+<p>换算成并发：如果 Decode 端平均每条请求占 2048 token，那么这 8192 token 相当于 <strong>4 条 Decode 请求的槽位</strong>。所以这个取舍的真正变量是<strong>长 Prefill 的时长 × 并发长请求数</strong>——Prefill 阶段越长、同时在跑的长输入越多，<code>early</code> 挤掉的 Decode 并发越多；而输入短、Prefill 快的场景下，两种策略的差别可以忽略，换过去只会白白损失传输重叠。具体的 Prefill 时长要按本地模型和硬件实测，本页不提供这个数。</p>
+<p>不要把该策略当作通用吞吐优化。部署前逐项核对 <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/advanced_features/pd_disaggregation.mdx">当前 PD 文档</a>。</p>
+
+---
 <h3 id="82-收益条件">8.2 收益条件</h3>
 <p>比较：</p>
 <div class="math block">
@@ -547,8 +920,78 @@ UnifiedLMCacheMPConnector
 </math>
 </div>
 <p>短输入、小模型、低负载、弱互联下，PD 可能没有收益。P/D 数量应根据输入/输出分布、阶段服务能力和 SLO 配置，不只根据平均 GPU 利用率。</p>
-<h2 id="9-正确性与故障设计">9. 正确性与故障设计</h2>
-<p>下面是设计要求，不代表每个后端都默认实现相同的自动降级：</p>
+
+<h3 id="83-decode-侧怎么复用自己的前缀">8.3 Decode 侧怎么复用自己的前缀</h3>
+<p>PD 分离下有一个容易被忽略的问题：Decode 实例自己也有 L1/L2/L3，而 Prefill 端正准备把 KV 推过来。如果两边各做各的，同一段前缀会被传两遍，或者 Decode 承诺了一段它最终加载不出来的前缀。<code>disaggregation/decode_hicache_mixin.py</code> 把这件事拆成七步，顺序本身就是答案（下面的行号全部相对 <code>python/sglang/srt/</code>）：</p>
+<ol>
+<li><strong>预分配阶段把三段长度分开记。</strong><code>DecodePrefixMatch</code> 有 <code>l1_prefix_len</code>（设备上已有）、<code>l2_host_hit_length</code>（本机 host 上已有）、<code>l3_storage_hit_length</code>（L3 上查到）三个字段，<code>decode_prefix_len</code> 是三者之和，<code>restore_token_count</code> 则是需要 load-back 的部分，即总和减去 L1（<code>disaggregation/decode_hicache_mixin.py:27-52</code>）。</li>
+<li><strong>L3 那一段用同步查询拿到，不是异步预取。</strong>调的是 <code>query_storage_hit_length</code>（<code>disaggregation/decode_hicache_mixin.py:97-104</code>），它在调用线程里直接跑 <code>_storage_hit_query</code>、做 MIN all-reduce，最后把结果向下取整到 <code>page_size</code> 的整数倍（<code>mem_cache/unified_radix_cache.py:2600-2639</code>）。之所以要同步，是因为预分配要立刻知道该预留多少设备槽位。注意这个函数在限流状态下直接返回 0，低于 <code>prefetch_threshold</code> 也返回 0。</li>
+<li><strong>准入成功之后才真正发预取，并且不做第二次存储查询。</strong><code>_start_hicache_prefetch</code> 把 <code>storage_hit_end = matched_len + l3_storage_hit_length</code> 传下去（<code>disaggregation/decode_hicache_mixin.py:116-150</code>）。如果这次预取被 decline（低于阈值或被限流），就把 <code>l3_storage_hit_length</code> 清零——源码注释的说法是："绝不向 prefill 承诺没有人会去加载的 token"（<code>disaggregation/decode_hicache_mixin.py:154-156</code>）。异常路径同样清零并回落到只用 L2（<code>disaggregation/decode_hicache_mixin.py:157-164</code>）。</li>
+<li><strong>HiCache 的恢复结果被并进 KV 传输的轮询里。</strong><code>HiCacheRestoreGatedKVReceiver.poll()</code> 在底层返回 <code>KVPoll.Success</code> 时，再看本地恢复状态：还在恢复就改成 <code>Transferring</code>，失败就改成 <code>Failed</code>（<code>disaggregation/decode_hicache_mixin.py:183-191</code>）。这样上层状态机只需要看一个 poll 结果。</li>
+<li><strong>排 load-back 之前先等 L3→L2 排空，再按"已承诺的长度"重新匹配。</strong><code>_try_hicache_queue_load_back</code> 先 <code>check_prefetch_progress</code>，再用 <code>decode_prefix_len</code> 加上 bigram 边界 token 重新 <code>match_prefix</code>、调 <code>init_load_back</code>（<code>disaggregation/decode_hicache_mixin.py:208-252</code>）。bigram 那一个 token 是 EAGLE 树的要求：N 个 bigram 需要 N+1 个 token id（<code>disaggregation/decode_hicache_mixin.py:62-64</code>）。</li>
+<li><strong>兑现不了就判失败，并把各段长度打出来。</strong>若 <code>device_prefix_len + loaded_len &lt; decode_prefix_len</code>，状态置 <code>FAILED</code>，日志同时打印 l1/l2/l3 三段（<code>disaggregation/decode_hicache_mixin.py:255-269</code>）。这条日志是排查"Decode 侧承诺了却加载不出"的第一落点。</li>
+<li><strong>就绪判定看 load-back 事件，哪怕本请求一个新拷贝都没排。</strong><code>_process_hicache_local_restores</code> 的注释说明了原因："L1 followers can see indices published before the restoring DMA ends"——索引可以在 DMA 结束之前就被发布出去，所以必须等事件（<code>disaggregation/decode_hicache_mixin.py:282-331</code>）。没有新拷贝时，它退回用 <code>counter.producer_index</code>，靠同一条 load 流上更早的拷贝来保护（<code>disaggregation/decode_hicache_mixin.py:323-327</code>）。提交时把 restore 锁转交给请求，并把恢复出的索引写进 <code>req_to_token_pool</code>（<code>disaggregation/decode_hicache_mixin.py:333-354</code>）。</li>
+</ol>
+<p>这七步和前面 §1.2 的那条主线是同一个原则的两次应用：<strong>长度先对齐再承诺，承诺之后才分配，分配之后还要等事件才算可读。</strong></p>
+
+---
+<h2 id="9-正确性与故障设计">9. 失败时会发生什么</h2>
+<p>下面八条按"发生了什么 → 系统怎么做 → 你能观测到什么"排列，覆盖存储路径上最常遇到的失败。它们描述的是当前基线的实际行为，不是对所有后端的通用承诺。行号相对 <code>python/sglang/srt/</code>。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>发生了什么</th>
+<th>系统怎么做</th>
+<th>你能观测到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L3 存在性查询抛异常</td>
+<td>记日志，当作 0 命中，但<strong>仍然进入 MIN 集合通信</strong>——对端已经在里面等了。停止事件置位后，每个排队的查询都不调后端直接判 miss，于是 MIN 在 0 上一致（<code>managers/cache_controller.py:1602-1621</code>）</td>
+<td><code>HiCache storage query failed for request …</code>；该请求按未命中走，不挂起</td>
+</tr>
+<tr>
+<td>读取时某一批失败</td>
+<td>该批 <code>hit_pages = 0</code>、<code>all_success = False</code>，但<strong>循环继续、ack 照发</strong>，只是后续批不再发起后端读；完成长度截到失败批之前（<code>managers/cache_controller.py:1378-1423</code>）</td>
+<td>日志里 <code>completed</code> 小于申请长度；各 rank 的进度 ack 条数仍然相同</td>
+</tr>
+<tr>
+<td>异常逃出 <code>_page_transfer</code></td>
+<td>IO worker 打日志后重新抛出并退出；tick 里的 dead-worker 检查让这个 rank <strong>显式失败</strong>，不静默降级（<code>managers/cache_controller.py:1492-1502</code>、<code>managers/cache_controller.py:564-573</code>、<code>managers/cache_controller.py:589-603</code>）</td>
+<td><code>HiCache storage worker hicache-prefetch-io exited on an exception</code>；进程失败而不是悄悄变慢</td>
+</tr>
+<tr>
+<td>host 容量不足</td>
+<td><strong>非共享 host 布局下</strong>先调 <code>evict_host(hit_tokens)</code> 淘汰 host 页再试一次（共享布局跳过这一步，<code>mem_cache/hybrid_cache/hybrid_cache_controller.py:1010-1012</code>）；仍不行时，<strong>只有纯 full-attention 模型</strong>（没有 component 传输）才允许按页截断，下限是 <code>prefetch_threshold</code>；混合模型（SWA / Mamba）一律不截断（<code>mem_cache/hybrid_cache/hybrid_cache_controller.py:1007-1037</code>、<code>mem_cache/unified_radix_cache.py:3770-3780</code>）</td>
+<td>截断时命中长度被改短；完全失败时 <code>reason="host_capacity"</code> 的 deferred 日志，并挂 <code>poll_miss</code> 重试</td>
+</tr>
+<tr>
+<td>命中长度低于阈值</td>
+<td>不做任何传输，revoke 掉并挂 <code>poll_miss</code>（<code>mem_cache/unified_radix_cache.py:3855-3863</code>）</td>
+<td><code>declined_too_short</code>（查询前被拦）与 <code>below_threshold</code>（查完才发现太短）是两个不同计数器，不要混看</td>
+</tr>
+<tr>
+<td><code>timeout</code> 到期</td>
+<td>MAX 投票一致判定后 <code>terminate_prefetch</code>，然后分两支（<code>mem_cache/unified_radix_cache.py:3052-3061</code>）：<strong>还没分配 host buffer</strong>（或仍在命中队列里等分配）时，按 <code>fulfilled_tokens=0</code>、<code>reason="deadline"</code> 结清并 revoke；<strong>已进入 IO 传输</strong>时走 <code>_handle_prefetch_result</code> 结算已完成前缀——全注意力模型兑现 <code>host_indices[:completed_tokens]</code>（<code>mem_cache/unified_radix_cache.py:3113-3120</code>），混合模型全有或全无、欠量即丢弃整次结果（<code>mem_cache/unified_radix_cache.py:3218-3226</code>）。两支都会取消该请求的重试（<code>mem_cache/unified_radix_cache.py:2846-2853</code>），并且<strong>不去 <code>storage_existence_cache</code> 里把未读完的页标成缺失</strong>（<code>mem_cache/unified_radix_cache.py:3229-3239</code>）</td>
+<td><code>deadline</code> 计数独立于 <code>l3_miss</code>；若两者一起涨，说明预算和后端速度都要查</td>
+</tr>
+<tr>
+<td>写入（backup）某批失败</td>
+<td><code>break</code>，<code>completed_tokens</code> 只累加成功的批；partial 成功尚未支持（<code>managers/cache_controller.py:1674-1697</code>）</td>
+<td><code>Write page to storage: N pages failed.</code>；这一段的后续页本次不会落盘，下次命中时只会命中前半段</td>
+</tr>
+<tr>
+<td>本 rank 不是写者</td>
+<td><code>backup_skip</code> 为真，直接 ack 不落盘（<code>managers/cache_controller.py:877-879</code>、<code>managers/cache_controller.py:1717-1719</code>）</td>
+<td>该 rank 的写流量为 0，但 ack 节奏与其他 rank 一致，不会打破归并</td>
+</tr>
+</tbody>
+</table></div>
+<p>混合池还有一类特有的"长度不齐"：KV 派生的 sidecar（如 DSA）按各池最小前缀 clamp，单批内的实现就是 <code>min([kv_hits, *sidecar_hits.values()])</code>（<code>managers/cache_controller.py:1425-1462</code>）；而 SWA、Mamba、DeepSeek-V4 这类是<strong>全有或全无</strong>，任何欠量都会丢弃整次预取（<code>mem_cache/unified_radix_cache.py:3181-3238</code>）。原因在 §3.5 末尾的 <code>PoolHitPolicy</code> 与上表第 4 行已经说过：这些组件的状态是按滑动窗口或按边界快照组织的，一个被截短的恢复边界在存储语义上根本不成立。</p>
+<p>停止与卸载也值得单独看一眼，因为它直接关系到"重启后缓存还在不在"。<code>STORAGE_STOP_JOIN_S = 60.0</code> 秒是<strong>总</strong>预算，覆盖的是"一次慢调用"而不是整条队列；join 不干净就抛 <code>RuntimeError</code>（<code>managers/cache_controller.py:284-288</code>、<code>managers/cache_controller.py:605-662</code>）。detach 严格分四步：先 drain（此时账还在）→ 停线程 → 释放仍被跟踪的 prefetch/backup → 再 drain（这一步才真正把 host 页还给池）（<code>mem_cache/unified_cache/storage_attachment.py:205-246</code>）。atexit 清理则故意不做跨 rank barrier（对端可能已经退出，barrier 会 hang），并且只释放预取<strong>已完成的前缀</strong>，尾部故意泄漏，因为那段 <code>host_indices[completed:]</code> 仍归 IO 线程所有，重复释放比泄漏更糟（<code>mem_cache/unified_cache/storage_attachment.py:410-427</code>）。attach 本身失败时会回滚：销毁 sync group、尽力关闭后端、恢复 <code>page_get/set_func</code>、把 <code>enable_storage</code> 置回 False（<code>managers/cache_controller.py:723-730</code>、<code>managers/cache_controller.py:805-829</code>）。</p>
+<p>想自己造失败来验证这些路径，源码里有现成钩子：<code>_maybe_wrap_hicache_storage_failure_injector</code> 由环境变量 <code>SGLANG_TEST_HICACHE_BACKEND_RANDOM_DELAY</code> / <code>SGLANG_TEST_HICACHE_BACKEND_RANDOM_FAILURE</code> 打开（<code>mem_cache/hicache_storage.py:595-614</code>）。</p>
+<p>除了以上实现行为，下面是设计层面的要求，它们不代表每个后端都默认实现了相同的自动降级：</p>
 <ol>
 <li>可重算的输入前缀缓存失效时，可以选择重算。</li>
 <li>不完整或版本不匹配的 KV 不能继续消费。</li>
@@ -558,21 +1001,29 @@ UnifiedLMCacheMPConnector
 <li>集群升级应隔离不兼容的模型版本、KV dtype 和 layout。</li>
 <li>共享缓存可能包含用户输入相关状态，应有访问控制和租户策略。</li>
 </ol>
+
+---
 <h2 id="10-源码路线与资料">10. 源码路线与资料</h2>
+<p>本页 HiCache 相关内容的源码基线是 SGLang <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>（2026-11-16）。下面链接按"从哪进、往哪读"排列：</p>
 <ul>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/advanced_features/hicache_design.mdx">HiCache 设计</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/cache_controller.py">HiCacheController</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">Mooncake Store 接入</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/disaggregation/mooncake/conn.py">Mooncake PD 连接</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py">LMCache connector 适配层</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/disaggregation/prefill.py">PD Prefill</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/disaggregation/decode.py">PD Decode</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_radix_cache.py">UnifiedRadixCache</a>：树侧主线，预取发起、命中分配、插树、超时投票都在这里</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py">UnifiedTreeCore（Python 参考实现）</a>：命中计数、插入走查、分裂继承；默认生效的是 Rust 端口</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/cache_controller.py">HiCacheController</a> 与 <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py">HybridCacheController</a>：四个线程、队列、批接口、零拷贝选择、host buffer 分配</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/pool_host/">pool_host/</a>：各模型族的 host 池与七种布局；<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/pool_host/page_unified.py">page_unified.py</a> 的文件头 docstring 是理解布局设计意图的最短路径</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/hicache_key_scheme.py">hicache_key_scheme.py</a>：unified key scheme 的命名空间与网格</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/arg_groups/hicache_hook.py">hicache_hook.py</a>：启动期的默认值、互斥与自动改写，排查"生效配置不是我写的那个"从这里开始</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">Mooncake Store 接入</a>、<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/mooncake/conn.py">Mooncake PD 连接</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py">LMCache connector 适配层</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/decode_hicache_mixin.py">Decode 侧 HiCache 复用</a>、<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/prefill.py">PD Prefill</a>、<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/decode.py">PD Decode</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/advanced_features/hicache_design.mdx">HiCache 设计文档</a></li>
 </ul>
 <p>外部官方资料集中在 <a href="../../../08-career/implementations/sglang/assessment.html">09</a>。</p>
+
+---
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-hicache-的常规层次">1. HiCache 的常规层次</a><a class="level-3" href="#11-共享范围">1.1 共享范围</a><a class="level-3" href="#12-请求的数据流">1.2 请求的数据流</a><a class="level-2" href="#2-hicache-策略">2. HiCache 策略</a><a class="level-2" href="#3-页面布局与异步传输">3. 页面、布局与异步传输</a><a class="level-3" href="#31-多-rank-一致性">3.1 多 rank 一致性</a><a class="level-3" href="#32-host-内存预算">3.2 Host 内存预算</a><a class="level-2" href="#4-mooncaketransfer-engine-与-store">4. Mooncake：Transfer Engine 与 Store</a><a class="level-3" href="#41-控制与数据平面">4.1 控制与数据平面</a><a class="level-3" href="#42-必学的底层知识">4.2 必学的底层知识</a><a class="level-3" href="#43-缓存持有者与故障">4.3 缓存持有者与故障</a><a class="level-3" href="#44-租户隔离">4.4 租户隔离</a><a class="level-2" href="#5-lmcache缓存中间件与独立服务">5. LMCache：缓存中间件与独立服务</a><a class="level-3" href="#51-命名差异">5.1 命名差异</a><a class="level-3" href="#52-当前-sglang-兼容限制">5.2 当前 SGLang 兼容限制</a><a class="level-3" href="#53-cachegen-与-cacheblend">5.3 CacheGen 与 CacheBlend</a><a class="level-2" href="#6-三种组件如何选型">6. 三种组件如何选型</a><a class="level-3" href="#61-选型建议">6.1 选型建议</a><a class="level-2" href="#7-什么时候加载缓存比重算划算">7. 什么时候加载缓存比重算划算</a><a class="level-3" href="#71-传输下界示例">7.1 传输下界示例</a><a class="level-3" href="#72-缓存指标">7.2 缓存指标</a><a class="level-2" href="#8-pd-分离">8. PD 分离</a><a class="level-3" href="#81-资源预留">8.1 资源预留</a><a class="level-3" href="#82-收益条件">8.2 收益条件</a><a class="level-2" href="#9-正确性与故障设计">9. 正确性与故障设计</a><a class="level-2" href="#10-源码路线与资料">10. 源码路线与资料</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-hicache-的常规层次">1. HiCache 的常规层次</a><a class="level-3" href="#11-共享范围">1.1 共享范围</a><a class="level-3" href="#12-请求的数据流">1.2 四个线程、八个队列和一次预取的真实顺序</a><a class="level-2" href="#2-hicache-策略">2. 写多早，等多久</a><a class="level-3" href="#21-写策略热度就是节点命中计数">2.1 写策略：热度就是节点命中计数</a><a class="level-3" href="#22-预取该等多久三种停止策略">2.2 预取该等多久：三种停止策略</a><a class="level-3" href="#23-查不到就再查一次重试参数">2.3 查不到就再查一次：重试参数</a><a class="level-2" href="#3-页面布局与异步传输">3. 页面、布局与异步传输</a><a class="level-3" href="#30-一个可以手画的小例子">3.1 一个可以手画的小例子</a><a class="level-3" href="#30b-布局和-io-backend-不是自由组合">3.2 布局和 IO backend 不是自由组合</a><a class="level-3" href="#31-多-rank-一致性">3.3 多 rank 一致性</a><a class="level-3" href="#32-host-内存预算">3.4 Host 内存预算：ratio、size 和自动缩放</a><a class="level-3" href="#33-l3-对象怎么命名">3.5 L3 对象怎么命名，以及谁能和谁共享</a><a class="level-2" href="#4-mooncaketransfer-engine-与-store">4. Mooncake：Transfer Engine 与 Store</a><a class="level-3" href="#41-控制与数据平面">4.1 控制与数据平面</a><a class="level-3" href="#42-必学的底层知识">4.2 必学的底层知识</a><a class="level-3" href="#43-缓存持有者与故障">4.3 缓存持有者与故障</a><a class="level-3" href="#44-租户隔离">4.4 租户隔离</a><a class="level-2" href="#5-lmcache缓存中间件与独立服务">5. LMCache：缓存中间件与独立服务</a><a class="level-3" href="#52-当前-sglang-兼容限制">5.2 当前 SGLang 兼容限制</a><a class="level-3" href="#53-cachegen-与-cacheblend">5.3 CacheGen 与 CacheBlend</a><a class="level-2" href="#6-三种组件如何选型">6. 三种组件如何选型</a><a class="level-3" href="#61-选型建议">6.1 选型建议</a><a class="level-2" href="#7-什么时候加载缓存比重算划算">7. 什么时候加载缓存比重算划算</a><a class="level-3" href="#71-传输下界示例">7.1 传输下界示例</a><a class="level-3" href="#72-缓存指标">7.2 缓存指标</a><a class="level-2" href="#8-pd-分离">8. PD 分离</a><a class="level-3" href="#81-资源预留">8.1 资源预留</a><a class="level-3" href="#82-收益条件">8.2 收益条件</a><a class="level-3" href="#83-decode-侧怎么复用自己的前缀">8.3 Decode 侧怎么复用自己的前缀</a><a class="level-2" href="#9-正确性与故障设计">9. 失败时会发生什么</a><a class="level-2" href="#10-源码路线与资料">10. 源码路线与资料</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

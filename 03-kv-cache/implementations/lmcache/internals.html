@@ -117,25 +117,28 @@
 <article><h1 id="page-title">LMCache：架构与源码主线</h1>
 <div class="note"><p><strong>白话导读</strong>：沿源码走一遍 LMCache MP 模式：引擎怎样通过 Connector 查找、加载、保存 KV，L1 和 L2 各管什么。</p><ul><li>lookup 的回执只说明“任务已登记”，最终命中数要等结果出来，多个 server 取共同最短前缀。</li><li>L1 写入先进入对外不可见的 staging，数据填完再发布，读者永远看不到半成品。</li><li>L2 adapter 是“提交 → 通知 → 取结果”的异步接口，接口叫 lock，不代表后端一定提供了强锁。</li></ul><p>先读<a href="overview.html">LMCache 概览</a>和<a href="state-diagrams.html">时序图</a>，再带着“谁持有数据、谁宣布完成、谁负责释放”读本篇。</p></div>
 <h2 id="1-读之前先定好三个问题">1. 读之前先定好三个问题</h2>
-<p>本篇只讲学习版本里的 MP 模式（LMCache 作为独立进程运行）。读每一条代码路径时，都只追问三件事：</p>
+<p>本篇对应新基线 bcafb031，只有 MP 模式（LMCache 作为独立进程运行）一条路径。读每一条代码路径时，只追问三件事：</p>
 <ol>
 <li><strong>数据现在归谁管？</strong>（谁持有这块内存）</li>
 <li><strong>谁宣布“完成了”？</strong>（什么事件之后别人才能用）</li>
 <li><strong>谁负责释放？</strong>（什么时候能回收）</li>
 </ol>
-<p>答得上这三个问题，才算读懂了一段路径。读法建议：先看 <code>docs/design/</code> 下与模块同路径的设计文档，再看实现，最后看测试。图形化的流程见<a href="state-diagrams.html">知识地图与时序图</a>；LMCache 接 Mooncake 的完整链路见<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">联合链路</a>。</p>
-<p>下面这张表是源码入口，路径相对 LMCache 仓库根目录：</p>
+<p>能回答这三个问题，才算读懂了一段路径。建议的读法是：先看 <code>docs/design/</code> 下与模块同路径的设计文档，再看实现，最后看测试。图形化的流程见<a href="state-diagrams.html">知识地图与时序图</a>；LMCache 接 Mooncake 的完整链路见<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">联合链路</a>。</p>
+<p>下表列出源码入口，路径相对 LMCache 仓库根目录：</p>
 <div class="table-scroll"><table>
 <thead><tr><th>层</th><th>源码入口</th><th>读它要回答什么</th></tr></thead>
 <tbody>
-<tr><td>引擎集成</td><td><code>lmcache/integration/vllm/lmcache_mp_connector.py</code></td><td>vLLM 的回调怎样转交给 adapter</td></tr>
-<tr><td>调度与 worker</td><td><code>lmcache/integration/vllm/vllm_multi_process_adapter.py</code></td><td>命中计划、block 分配、加载与保存何时完成</td></tr>
+<tr><td>引擎集成</td><td><code>lmcache/integration/vllm/lmcache_mp_connector.py</code></td><td>vLLM 的回调怎样转交给 adapter，scheduler 与 worker 的连接拓扑为什么不同</td></tr>
+<tr><td>调度与 worker</td><td><code>lmcache/integration/vllm/vllm_multi_process_adapter.py</code></td><td>命中计划、block 分配、加载与保存何时完成，不健康时怎么降级</td></tr>
 <tr><td>查找状态</td><td><code>lmcache/integration/vllm/mp_lookup_state.py</code></td><td>回调、超时、多个 server 的结果怎样合并与清理</td></tr>
-<tr><td>server 装配</td><td><code>lmcache/v1/multiprocess/server.py</code></td><td>各模块、服务和存储管理器怎样组装起来</td></tr>
+<tr><td>server 装配</td><td><code>lmcache/v1/multiprocess/server.py</code></td><td>模块怎样被发现、排序、构建，关闭顺序为什么是逆序</td></tr>
+<tr><td>请求调度</td><td><code>lmcache/v1/multiprocess/request_handler.py</code></td><td><code>SERIALIZED</code> / <code>BLOCKING</code> / <code>NON_BLOCKING</code> 三类执行方式；“客户端亲和”只允许用于 <code>BLOCKING</code></td></tr>
 <tr><td>查找与预取</td><td><code>lmcache/v1/multiprocess/modules/lookup.py</code></td><td>lookup 怎样触发预取，结果为什么只能取一次</td></tr>
-<tr><td>设备传输</td><td><code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py</code></td><td>STORE/RETRIEVE 怎样等待设备事件、管理对象寿命</td></tr>
-<tr><td>存储协议</td><td><code>lmcache/v1/distributed/api.py</code></td><td>ObjectKey、分组 key、内存布局和预取类型的定义</td></tr>
-<tr><td>L1</td><td><code>lmcache/v1/distributed/l1_manager.py</code></td><td>staging、resident、读写保留和淘汰限制</td></tr>
+<tr><td>设备传输（默认）</td><td><code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py</code></td><td>STORE/RETRIEVE 怎样等待设备事件、管理对象寿命</td></tr>
+<tr><td>设备传输（另一条）</td><td><code>lmcache/v1/multiprocess/modules/engine_driven_transfer.py</code></td><td>server 怎样分配 L1 槽位、什么条件下把 L1 池作为共享内存交出去，worker 写完怎样 commit</td></tr>
+<tr><td>hash</td><td><code>lmcache/v1/common/token_hasher.py</code></td><td>滚动前缀 hash 的算法，切换算法时的跨进程一致性风险</td></tr>
+<tr><td>存储协议</td><td><code>lmcache/v1/distributed/api.py</code></td><td>ObjectKeyIdentity、分组 key、内存布局和预取类型的定义</td></tr>
+<tr><td>L1</td><td><code>lmcache/v1/distributed/l1_manager/</code>（包）</td><td>对象状态机、读写锁、淘汰限制；按介质分为 DRAM / DevDax / GDS 三种实现</td></tr>
 <tr><td>跨层控制</td><td><code>lmcache/v1/distributed/storage_manager.py</code></td><td>把 L1、各 controller 和 adapter 组合起来的统一入口</td></tr>
 <tr><td>L2 扩展</td><td><code>lmcache/v1/distributed/l2_adapters/base.py</code></td><td>异步提交、完成通知、取结果和解锁的接口约定</td></tr>
 </tbody></table></div>
@@ -147,65 +150,72 @@
 <p><strong>怎么读</strong>：在 <code>lmcache_mp_connector.py</code> 里先找 <code>get_num_new_matched_tokens</code>、<code>start_load_kv</code>、<code>wait_for_save</code>、<code>get_finished</code> 这几个回调，再顺着调用进入 adapter。函数名会随 vLLM 版本变化，要抓住的是“调度决定”和“数据完成”之间的关系。</p>
 
 <h2 id="3-一次-lookup-到底返回了什么">3. 一次 lookup 到底返回了什么</h2>
-<p><strong>结论</strong>：lookup 的回执（ack）只表示“任务已经登记”，不是命中结果。最终命中多少 chunk，要单独查询。</p>
-<p><code>LookupState</code> 对每个 server 管理两类消息：LOOKUP 和 QUERY_PREFETCH_STATUS。顺序是：</p>
+<p><strong>结论</strong>：lookup 的回执（ack）只表示“任务已经登记”，不是命中结果。最终命中多少 token 要另行查询，而且只能查到一次。</p>
+<p><code>LookupState</code> 对每个 server 管理两类消息：LOOKUP 和 QUERY_PREFETCH_STATUS。顺序如下：</p>
 <ol>
-<li>发送 LOOKUP，server 回 ack，表示查找/预取任务登记好了。</li>
-<li>收到这个 server 的 ack 之后才去查状态。否则可能查询比登记先到，被当成“没有这个任务”。</li>
-<li>查询返回 <code>None</code> 表示还没完成；返回整数表示最终命中的 chunk 数。</li>
-<li>有多个 server 时（学习版本的做法），取大家都命中的最短前缀；其他 server 多命中的尾部用不上，要把它们的锁释放掉。</li>
+<li>发送 LOOKUP，server 回 ack，表示查找/预取任务已经登记。发送方不等 ack 就返回，调度线程不会被阻塞。</li>
+<li>收到这个 server 的 ack 之后才查询状态。否则查询可能比登记先到，被当成“没有这个任务”。</li>
+<li>查询返回 <code>None</code> 表示还没完成；返回整数表示最终命中的 token 数。这个数通常是 chunk 大小的整数倍；只有连接器开启 <code>lmcache.mp.save_unfull_chunk</code> 时，命中末尾才可能是一个不满的 chunk。拿到非 <code>None</code> 结果后，服务端立刻摘除这个任务，<strong>再查同一个 request_id 会返回 0</strong>。未知 id 与“已消费”在协议上得到的是同一种答复。</li>
+<li>有多个 server 时，取所有 server 都命中的最短前缀：先 <code>min()</code>；若各 server 不一致，再向下取整到 chunk 整数倍，然后对命中更多的 server 调用 <code>free_lookup_locks</code>，退掉用不上的尾段锁。具体算例见<a href="overview.html#4-用一个具体请求串起来">概览第 4 节</a>。</li>
 <li>结果一旦确定，就不能被迟到的响应改掉；超时和请求结束都要有清理路径。</li>
 </ol>
-<p>实现细节上：用 future 回调减少调度器每一步之间的等待，同时限制查询频率，避免“返回 pending → 立刻再查”的空转。查询结果只能取一次，重复查询不保证结果相同；复用 request id 也要遵守会话生命周期。</p>
-<p>设计依据是 <code>docs/design/integration/vllm/mp_lookup_state.md</code>。这份文档也写明了“查找途中取消”等已知边界，所以不要把设计目标说成每条路径都已完美处理。</p>
+<p>超时的处理方式值得单独记。某个 server 的 LOOKUP 或状态查询到期未答时，调度侧把它标成超时，<strong>结果直接定为 0</strong>，同时清掉该 server 的健康事件。默认情况下，调度侧连状态回复都不阻塞等待（<code>lmcache.mp.nonblocking_lookup_status</code> 默认 True）。所以在调度器看来，“查不到”和“查超时”是同一个结果：不跳过任何计算，也不让请求挂住。</p>
+<p>服务端还有三种“查了但不加锁、不预取”的情形。它们都会让命中数看起来偏低，但都是正确行为：该模型的 KV 从未注册过（没有布局描述）；KV 加载策略判定这次请求应当直接重算；引擎前缀缓存已经覆盖了那段前缀。最后一种只刷新对象的 recency（<code>touch_cached_keys</code>），不加锁，所以引擎也不需要释放。</p>
+<p>实现上，<code>LookupState</code> 用 future 回调减少调度器各步之间的等待，同时限制查询频率，避免“返回 pending → 立刻再查”的空转。设计依据是 <code>docs/design/integration/vllm/mp_lookup_state.md</code>。这份文档也写明了“查找途中取消”等已知边界，不能把设计目标说成每条路径都已完美处理。</p>
 
 <h2 id="4-key-chunk-和-group">4. key、chunk 和 group</h2>
-<p><strong>结论</strong>：key 里有哪些字段，只说明“可以表达什么”；模型版本、dtype、LoRA 是否真的被区分开，要顺着调用链去确认。</p>
-<p>学习版本的 <code>ObjectKey</code> 包含五个字段：</p>
-<pre><code class="language-text">chunk_hash: bytes          内容和前缀身份
-model_name: str            模型
-kv_rank: int               第几个 KV 分片
-object_group_id: int = 0   同一 chunk 的哪一组对象
-cache_salt: str = ""       命名隔离</code></pre>
-<p>hash 由 <code>lmcache/v1/multiprocess/token_hasher.py</code> 中的 <code>TokenHasher</code> 计算，学习版本默认用 <code>blake3</code>，也提供与 vLLM hash 接口兼容的方式。跨语言、跨进程、跨部署共享缓存时，算法、seed、输入编码和命名空间必须完全一致。</p>
+<p><strong>结论</strong>：key 里有哪些字段，只说明它“能表达什么”；模型版本、dtype、LoRA 是否真的被区分开，要顺着调用链去确认。</p>
+<p>新基线的 <code>ObjectKeyIdentity</code> 包含六个字段：</p>
+<pre><code class="language-text">chunk_hash: bytes              内容和前缀身份
+kv_rank: int                   第几个 KV 分片
+model_name: str                模型，不允许含 '@'
+object_group_id: int = 0       同一 chunk 的哪一组对象
+cache_salt: str = ""           命名隔离，长度上限 128
+tags: Mapping[str, str] = {}   可选匹配维度，排序冻结后参与相等与哈希</code></pre>
+<p>外层的 <code>ObjectKey</code> 另带一个 <code>extra_attributes</code>，供 L2 adapter 读取，<strong>不参与相等、哈希与 repr</strong>。tags 来自请求配置里以 <code>lmcache.tag.</code> 开头的字符串项。vLLM 连接器就是用这个机制，把显式 pin 的模型 revision 放进 <code>tags["revision"]</code>；DCP 的 interleave 布局则被编进 <code>model_name</code>（追加 <code>##lmcache-dcp-layout-v1-d{dcp}-interleave{n}</code>）。L2 持久化名字的规范形式是 <code>&lt;model&gt;@&lt;rank&gt;@&lt;group&gt;@&lt;hash&gt;[@&lt;salt&gt;]</code>，带 tag 时再追加 tag 段（设计文档 <code>docs/design/v1/cache-identity.md</code>）。</p>
+<p>hash 由 <code>lmcache/v1/common/token_hasher.py</code> 中的 <code>TokenHasher</code> 计算，默认算法是 <code>blake3</code>，在打包的 token 缓冲上逐块滚动计算前缀 hash。它的整块函数 <code>compute_packed_chunk_hashes</code> 只为完整 chunk 产出 hash，不足一个 chunk 的尾部不参与计算（<code>num_complete = effective_len − effective_len % chunk_size</code>）。尾部不满的 chunk（unfull chunk）走另一条路径：会话对象用 <code>get_unfull_chunk_hash</code> 接着前面完整 chunk 的滚动 hash 单独算一次。尾块的 token 数少于一个 chunk，所以它的 hash 不会与任何完整 chunk 相同。这条路径默认关闭：只有连接器开启 <code>lmcache.mp.save_unfull_chunk</code>，lookup 才会发送不对齐的结束位置，server 才会在完整前缀之后再探测并加锁这个尾块；目前它还要求使用 <code>lmcache_driven</code> 传输模式。第 3 节和概览第 4 节说的“末尾命中不满一个 chunk”，指的就是这种情形。跨语言、跨进程、跨部署共享缓存时，hash 算法、seed、输入编码和命名空间必须完全一致；退回 Python 内建 <code>hash</code> 时，结果还会受 <code>PYTHONHASHSEED</code> 影响，源码里对此有明确告警。</p>
+<p>chunk 的大小是协商出来的，不能随意配置。服务端 <code>chunk_size</code> 默认 256 token，注释说明这是<strong>最小值</strong>。vLLM 连接器启动时，会把调度块大小作为对齐要求发给 server：调度块大小是各 KV 组有效块跨度的最小公倍数，注意力组的跨度是 <code>block_size × decode_context_parallel_size</code>。server 再把配置的最小值向上取到这个对齐要求的整数倍。做一次手算：vLLM block 为 16 token，<code>decode_context_parallel_size = 2</code>，有效块大小是 16 × 2 = 32。256 mod 32 = 0，不需要调整，一个 chunk 覆盖 256 ÷ 32 = <strong>8 个引擎 block</strong>。如果服务端把 <code>--chunk-size</code> 配成 200，那么 200 mod 32 = 8 ≠ 0，首次协商会把它调成 ⌈200 ÷ 32⌉ × 32 = 7 × 32 = <strong>224</strong>，每个 chunk 覆盖 7 个 block。这里调整的是 chunk 大小，所以 block 与 chunk 的边界仍然对齐。真正会报错的是另一种情形：同一个 server 已经为别的模型定下了 chunk 大小，新的对齐要求无法整除它，server 会直接拒绝，并提示这类模型改用独立的 MP server。连接器侧在启动时还会再检查一次 chunk 能否被有效块大小整除。</p>
 <p>混合模型的一个 chunk 会对应多个对象组和多个 KV rank。<code>GroupedObjectKeys</code> 把命中情况排成矩阵，每行是一个“组 × rank”，每列是一个 chunk：</p>
 <pre><code class="language-text">                  chunk 0  chunk 1  chunk 2
 full group/r0        1        1        1
 full group/r1        1        0        1
 another group/r0     1        1        1
 another group/r1     1        1        1</code></pre>
-<p>按普通全注意力的规则，只有 chunk 0 能安全复用：chunk 1 有一格缺失，后面的 chunk 即使都在也不能用。不能把矩阵里的 1 加起来当作能跳过的 token。滑窗组按窗口规则判断，递归状态组需要对应边界的状态快照，都不能套用这个简单的“按列取与”。相关类型在 <code>api.py</code>，合并策略在 bitmap 和预取策略的实现里。可以在<a href="../../../01-foundations/interactive.html#前缀命中折叠">互动演示</a>里点格子体会这个规则。</p>
+<p>按普通全注意力的规则，只有 chunk 0 能安全复用：chunk 1 有一格缺失，后面的 chunk 即使都在，也不能用。不能把矩阵里的 1 加起来当作能跳过的 token 数。滑窗组按窗口规则判断，递归状态组需要对应边界的状态快照，都不能套用这个简单的“按列取与”。矩阵的行数也可以估算：lookup 用的 key 把 <code>worker_id</code> 置空，服务端再按 world size 与分片复制描述把它扇开。在 8 路 TP、每个 rank 持有不同分片、2 个对象组的配置下，一个 chunk 在服务端对应 8 × 2 = 16 行（<strong>本页算例</strong>；有分片复制时行数更少）。相关类型定义在 <code>lmcache/v1/distributed/api.py</code>，合并策略在 bitmap 和预取策略的实现里。可以在<a href="../../../01-foundations/interactive.html#前缀命中折叠">互动演示</a>里点格子体会这个规则。</p>
 
-<h2 id="5-l1-写入先-staging-再发布">5. L1 写入：先 staging，再发布</h2>
-<p><strong>结论</strong>：新数据先写进对外不可见的 staging 区，写完才发布。读者永远看不到“地址分配了、内容还没搬完”的对象。</p>
+<h2 id="5-l1-写入先-staging-再发布">5. L1 写入：先占位，再发布</h2>
+<p><strong>结论</strong>：新数据先在一个对外不可见的写锁状态下占位，数据真正拷完后才发布。读者永远看不到“地址分配了、内容还没搬完”的对象。</p>
+<p>官方设计文档把这条路径写成一个状态机：<code>None → write_locked</code>（<code>reserve_write</code>）<code>→ ready</code>（<code>finish_write</code>）<code>→ read_locked</code>（<code>reserve_read</code>），<code>finish_read</code> 后回到 <code>ready</code>，<code>ready</code> 的对象可被标记为可淘汰。每个对象有读、写两把 <code>TTLLock</code>，设置超时是为了防止客户端崩溃后形成死锁（<code>docs/source/mp/index.rst</code> 的 L1Manager 一节）。教材里常说的 “staging / resident”，对应的就是这里的 <code>write_locked</code> 与 <code>ready</code>。</p>
 <ul>
-<li><code>reserve_write(key, tag)</code> 预留 staging；数据填好后调用 finish 接口，才进入 admission（变成可读）。</li>
-<li>同一个 key 可以有多个写者（用不同 writer tag 区分）各自 staging。第一个发布的成为 resident，后完成的发现已经有了，就丢弃自己的 staging。同一个 tag 的写入仍然互斥。</li>
-<li><code>finish_write_and_reserve_read</code> 在同一个临界区里“发布 + 加读保留”，防止刚发布就被淘汰。</li>
-<li><code>reserve_read</code> 保证读的期间对象有效，读完必须调用 <code>finish_read</code>。正在被读、正在传输或被保留的对象，普通淘汰不能动它。</li>
-<li>写锁过期后，被放弃的 staging 可以回收；但真正释放内存前，仍要确认设备上的拷贝已经结束。</li>
+<li><code>reserve_write(key, tag)</code> 占位；数据填好后调用 finish 接口，对象才进入 admission（变成可读）。</li>
+<li>同一个 key 可以有多个写者各自占位，用不同的 writer tag 区分。第一个发布的那份成为对外可见的版本；后完成的写者发现已经有了，就丢弃自己的那份。同一个 tag 的写入仍然互斥。接口契约测试把这条写作 “tags are independent writers”。</li>
+<li><code>finish_write_and_reserve_read</code> 在同一个临界区里完成“发布 + 加读保留”，防止对象刚发布就被淘汰；另有 <code>finish_write_and_delete</code>、<code>touch_keys</code>、<code>is_key_evictable</code> 等接口。</li>
+<li><code>reserve_read</code> 保证读取期间对象有效，读完必须调用 <code>finish_read</code>。正在被读、正在传输或被保留的对象，普通淘汰不能动。</li>
+<li>写锁过期后，被放弃的占位可以回收；但真正释放内存之前，仍要确认设备上的拷贝已经结束。</li>
 </ul>
-<p>三个名字容易混：</p>
+<p><strong>新基线里，“何时宣布可读”明确由 stream 回调触发</strong>，而不是在 RPC 返回时。以默认的 server 驱动 STORE 为例：先 <code>reserve_write</code> 拿到各 chunk 的内存对象，按对象组把 D2H 拷贝入队，然后在 <code>finally</code> 里记录完成事件。只有所有 chunk 都成功入队（<code>store_succeeded</code>）且确实有对象时，server 才向 stream 提交一个名为 <code>finish_write</code> 的回调，由它调用 <code>storage_manager.finish_write</code>。只要有一组失败，整个 store 就一个对象都不提交，后续 retrieve 自然 miss，由引擎重算。源码注释把这条规则写作 “fail closed”。回调经由 C++ host func 分发，目的是不让驱动线程去争抢 GIL。</p>
+<p>三个名字容易混淆：</p>
 <div class="table-scroll"><table>
 <thead><tr><th>标识</th><th>用来区分什么</th><th>不是什么</th></tr></thead>
 <tbody>
-<tr><td>writer tag</td><td>同一个 key 的不同 staging 写者</td><td>不是内容身份</td></tr>
+<tr><td>writer tag</td><td>同一个 key 的不同写者</td><td>不是内容身份</td></tr>
 <tr><td>object key</td><td>缓存内容和分片</td><td>不是内存地址</td></tr>
-<tr><td>L1 owner id</td><td>多个 L1 时，是哪个 manager 分配的对象；完成回调必须回到它</td><td>不是内容 key，也不是跨机器的持久地址</td></tr>
-</tbody></table></div>
-<p>设计依据：<code>docs/design/v1/distributed/l1_manager.md</code> 和 <code>docs/design/v1/distributed/storage_manager.md</code>。</p>
+<tr><td>L1 owner id</td><td>有多个 L1 时，对象由哪个 manager 分配；完成回调必须回到它</td><td>不是内容 key，也不是跨机器的持久地址</td></tr>
+</tbody>
+</table></div>
+<p>设计依据：<code>docs/design/v1/distributed/l1_manager_interface.md</code>（新基线已把单篇 <code>l1_manager.md</code> 拆成接口文档和 <code>l1_manager/</code> 下的分篇）以及 <code>docs/design/v1/distributed/storage_manager.md</code>。调用方从不点名 <code>DramL1Manager</code> 这类子类，一律通过 <code>create_l1_manager(config)</code> 选型。</p>
 
 <h2 id="6-l2-预取一次规划不是逐层扫描">6. L2 预取：一次规划，不是逐层扫描</h2>
-<p><strong>结论</strong>：预取不是“先查 L1、没有再查 L2”这样串行扫描，而是先把各层的命中情况都拿到，再一次性决定每个 chunk 从哪里取。</p>
+<p><strong>结论</strong>：预取不是“先查 L1、没有再查 L2”的串行扫描，而是先拿到各层的命中情况，再一次性决定每个 chunk 从哪里取。</p>
 <p><code>PrefetchController</code> 在 L1 用“读保留”观察对象，在 L2 用 <code>lookup_and_lock</code> 观察对象，把各层的 bitmap 合并后规划来源。规划时有两条规则：每个要加载的格子必须在它的来源层被保护住；同一个格子不能加载两次。从 L2 加载的数据先进入 L1 staging，发布后才能被 retrieve 使用。</p>
-<p>几个默认行为（学习版本，详见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/configuration.rst">MP 配置</a>）：</p>
+<p>几个默认行为（新基线官方配置文档的描述，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/configuration.rst">MP 配置</a>）：</p>
 <ul>
-<li>多个 L2 后端都有某个对象时，默认选第一个 adapter，并不会自动测延迟挑最快的。</li>
-<li>从 L2 加载上来的对象默认是临时的，读者用完就删；配置 <code>retain</code> 策略才会保留。</li>
-<li>保存时默认写入所有配置的 L2 并保留 L1 副本；配置 <code>skip_l1</code> 则写完 L2 后删掉 L1 副本。</li>
+<li>多个 L2 后端都有某个对象时，默认预取策略（<code>--l2-prefetch-policy default</code>）选第一个 adapter（序号最小的那个），不会自动测量延迟去挑最快的。</li>
+<li>从 L2 加载上来的对象默认保留在 L1；改用 <code>skip_l1</code> 预取策略时，它们才变成临时对象，读者用完就删。旧名 <code>retain</code> 现在是 <code>default</code> 的弃用别名。</li>
+<li>保存时默认写入所有配置的 L2，并保留 L1 副本；配置 <code>--l2-store-policy skip_l1</code> 后，写完 L2 就删除 L1 副本。</li>
 </ul>
-<p><strong>准入按内存算，不按任务数算</strong>：控制器同时统计 staging 已占用的字节，以及已经查完、还没分配空间的请求最坏要加载的字节。这样能避免一批请求在“内存看起来还很空”时同时涌入。只限制任务个数不行，因为一个 128K 请求和一个 1K 请求的占用差了上百倍。</p>
-<p>每个 adapter 完成后可以单独发布，不用等最慢的后端。最后只对“成功且受保护”的数据折叠出可用前缀；失败、取消和关闭时，按记录下来的锁和预留集合逐一清理。某个故障能不能重试、能不能只用一部分，要看调用方的约定。</p>
+<p><strong>准入按内存算，不按任务数算</strong>：控制器同时统计两部分字节，一是 staging 已经占用的字节，二是已经查完、还没分配空间的请求最坏情况下要加载的字节。这样可以避免一批请求趁“内存看起来还很空”时同时涌入。只限制任务个数不够，因为一个 128K 请求和一个 1K 请求的占用相差上百倍。</p>
+<p>每个 adapter 完成后可以单独发布，不用等最慢的后端。最后只对“成功且受保护”的数据折叠出可用前缀；失败、取消和关闭时，按记录下来的锁和预留集合逐一清理。某个故障能否重试、能否只用其中一部分，要看调用方的约定。</p>
 
 <h2 id="7-l2-adapter-的接口约定">7. L2 adapter 的接口约定</h2>
 <p><strong>结论</strong>：adapter 是“提交 → 等通知 → 取结果”的异步接口。接口里叫 lock，不代表每个后端都实现了强锁。</p>
@@ -221,20 +231,42 @@ another group/r1     1        1        1</code></pre>
 
 <h2 id="8-设备拷贝布局与异步完成">8. 设备拷贝、布局与异步完成</h2>
 <p><strong>结论</strong>：RPC 返回、Python 变量被删除，都不代表 GPU 上的拷贝已经完成。判断完成要靠设备事件。</p>
-<p>GPU 里的 KV 是分页存放的，L1 里的 chunk 是连续存放的，两边布局通常不同，需要收集/散射（gather/scatter）或格式转换。学习版本把布局识别集中在 <code>normalize_kv_and_discover_format</code> 一处，其他模块通过 <code>EngineKVFormat</code> 和公开的辅助函数查询，不应该各自猜 tensor 维度。</p>
-<p>LMCache 驱动的传输可以走“staging buffer + kernel”，条件满足时也可以走直接批量拷贝。用哪条取决于布局、驱动和内存类型。所以“所有拷贝都要占用 SM”和“所有配置都能直接拷贝”这两种说法都不对。</p>
-<p>一条正确的依赖链是：</p>
+<p>GPU 里的 KV 分页存放，L1 里的 chunk 连续存放，两边布局通常不同，需要收集/散射（gather/scatter）或格式转换。该基线把布局识别集中在 <code>normalize_kv_and_discover_format</code> 一处，其他模块通过 <code>EngineKVFormat</code> 和公开的辅助函数查询，不应各自猜测 tensor 维度。</p>
+<p>先看<strong>默认的 server 驱动路径</strong>（<code>supported_transfer_mode</code> 默认 <code>lmcache_driven</code>）。worker 在 forward 之前取一个已记录的设备事件，连同 block id 一起发 RETRIEVE。server 在自己的设备与 stream 上下文里创建一个完成事件，先导入 worker 的生产者事件、让自己的 stream 等待它，再发起 H2D。这里有两处顺序值得记住。第一，server 在<strong>入队任何 GPU 工作之前</strong>，就一次性捕获本次要读的所有对象的读锁，这样即使后面某个对象组传输失败，也不会漏掉释放。第二，读锁的释放同样挂在 stream 回调上（<code>finish_read_by_owner</code>），所以“RPC 已返回”不等于“这些 L1 对象已经可以被淘汰”。另外，RETRIEVE 只读窗口内的 chunk：滑窗组按 <code>num_chunks_in_sw</code> 跳过窗口以外的前缀（全注意力组的该值为负，跳过 0 个）；连接器私有的 aux 组整组跳过，因为 lookup 根本没有给它们加锁。</p>
+<p>再看<strong>引擎驱动路径</strong>（<code>engine_driven</code>）。这时 server 不碰 GPU：worker 按 <code>prepare</code> 返回的槽位写入，再调用 <code>commit</code> 触发 admission。字节怎样到达 L1 有两种方式。默认是 inline 传输，server 日志称之为 pickle transfers，即字节随 RPC 传给 server。另一种是 server 在响应里给出 L1 内存池的共享内存段名与池大小，worker 把这个段映射进自己的地址空间后，按偏移直接写入。段的所有权属于 server；worker 映射后会把它从自己的资源跟踪器里注销，免得进程退出时误删别人的段。</p>
+<p>server 只有同时满足下面四个条件，才会公布共享内存池：</p>
+<ol>
+<li><strong>engine-driven 模块已装配，且只有一个 L1 manager。</strong><code>--supported-transfer-mode</code> 必须是 <code>engine_driven</code> 或 <code>auto</code>。配置了多个 L1 manager 时，server 直接公布空池。</li>
+<li><strong>显式给出段名。</strong>命令行 <code>--shm-name</code> 默认是 <code>""</code>，含义是关闭 SHM、强制 inline。配置对象 <code>MPServerConfig.shm_name</code> 的注释把它写成三值：<code>""</code> 强制 inline，<code>None</code> 自动分配，其他值表示使用该名字。</li>
+<li><strong>关闭 L1 惰性分配，且 L1 不在 devdax 介质上。</strong><code>--l1-use-lazy</code> 默认开启，必须传 <code>--no-l1-use-lazy</code>，因为惰性分配撑不起具名共享内存段。如果给了 <code>--shm-name</code>，但没有关闭 lazy 或者用了 devdax，server 只打告警，engine-driven 的 worker 退回 pickle 传输。</li>
+<li><strong>Linux 上 <code>/dev/shm</code> 容量足够。</strong>server 启动时检查 <code>/dev/shm</code> 的可用空间；不足 L1 请求的字节数，或者无法完成检查时，server 清空段名，退回“安全的 inline 传输”。</li>
+</ol>
+<p>因此，默认配置下即使把 <code>--supported-transfer-mode</code> 切到 <code>engine_driven</code>，字节也走 inline。段名前缀不是开关：server 会去掉开头的 <code>/</code>，没有 <code>lmcache_l1_pool_</code> 前缀时自动补上，所以 <code>--shm-name foo</code> 实际得到的段名是 <code>lmcache_l1_pool_foo</code>。</p>
+<p>两条路径共用同一条依赖链：</p>
 <pre><code class="language-text">引擎写完 KV，记录完成事件
   → 传输 stream 等待这个事件
   → 执行 gather/拷贝 或 直接拷贝
   → 传输完成事件或回调
   → 发布到 L1 / 允许 GPU 使用 / 释放对应引用</code></pre>
-<p>由引擎发起传输的路径，发起位置不同，但这条依赖关系同样要满足。stream 和 event 的基础见 <a href="../../../06-serving/gpu-kernel-basics.html#4-stream-与-event判断完成的正确方式">GPU 与 kernel 基础</a>。</p>
+<p>还有一个常见误解要纠正：连接器的 <code>wait_for_layer_load</code> 在该基线是空实现，注释说明这个接口是为将来的逐层流水准备的。<strong>所以当前不存在“逐层边算边等”的加载</strong>，完成判定落在整次 retrieve 的设备事件上。stream 和 event 的基础见 <a href="../../../06-serving/gpu-kernel-basics.html#4-stream-与-event判断完成的正确方式">GPU 与 kernel 基础</a>。</p>
 
 <h2 id="9-抢占apc-与混合模型">9. 抢占、APC 与混合模型</h2>
 <p><strong>抢占</strong>：抢占会释放 GPU page 并交给别的请求。如果异步保存还在按旧的 block id 读数据，就会把别的请求的 KV 存到这个请求的 key 下——这是很隐蔽的错误。恢复时，“已计算 token 进度”和“可加载范围”也必须对得上。<code>docs/design/integration/vllm/mp_preemption_correctness.md</code> 讲了为什么要按阶梯验证：低并发参考 → 高并发无缓存 → 冷缓存 → 热缓存 → 有抢占的热缓存。</p>
 <p><strong>混合模型</strong>：不同注意力组的 block 大小和状态形式不同，chunk 大小协商和分组 bitmap 是保证正确性的机制，不只是性能优化。各类结构的规则见<a href="../../model-variants.html">复杂模型与 KV 存储</a>。</p>
 <p><strong>SGLang</strong>：SGLang 有自己的 radix 树生命周期，接入方式见 <code>docs/design/integration/sglang/lmcache-unified-radix-cache.md</code>，不要把 vLLM 调度器的细节直接套过去。</p>
+
+<h2 id="9-1-服务不健康与降级语义">9.1 服务不健康时，降级必须“恰好上报一次”</h2>
+<p>缓存服务可以挂，但引擎不能因此卡住。新基线把这件事写成了显式契约，值得完整读一遍。</p>
+<p>发现故障靠心跳。适配器为每个 server 各起一个心跳线程，每 <code>heartbeat_interval</code> 秒（默认 10 s）发一次 PING，同一个值也是单次 PING 的超时时间；PING 不通，就把该 server 判为不健康。阻塞型 RPC 的超时 <code>mq_timeout</code> 默认 300 s。健康事件由适配器持有。server 从“不健康”回到“健康”时，心跳线程先运行恢复回调，回调成功后才设置健康事件、放行流量；回调失败时事件保持清除，下一次 PING 成功后再试。worker 侧的恢复回调先重新协商并核对 chunk 大小是否与之前一致，再重新注册 KV 显存。如果引擎此前已经通过 <code>unregister_kv_caches</code> 交出了 KV 显存，就不注册，等 <code>restore_kv_caches</code> 时再说。多 server 的适配器只要有一个 server 不健康，整体就按不健康处理；这与命中数取最小值是同一套保守逻辑。</p>
+<p>不健康时有三条行为，要分开记：</p>
+<ul>
+<li><strong>调度侧</strong>：不再发 LOOKUP；对已经存在的 lookup，状态查询直接返回 <strong>0</strong>，而不是 <code>None</code>。返回 <code>None</code> 会让调度器继续等，返回 0 才能让它当场决定全部重算。</li>
+<li><strong>worker 的 RETRIEVE</strong>：不提交请求。这次要写的 block id 并入 <code>error_block_ids</code>，request id 并入失败集合 <code>_failed_request_ids</code> 和“被丢弃的 retrieve”集合 <code>_dropped_retrieves</code>。</li>
+<li><strong>worker 的 STORE</strong>：非写者 rank、或者 server 不健康时，不发 RPC。但在惰性卸载（lazy offload）模式下，这一次调用<strong>仍要立即记一张完成回执</strong>：调度器要收齐每个 worker rank 各一张回执，才会解除这个请求对 block 的占用。</li>
+</ul>
+<p>最关键的是上报。被丢弃的 retrieve 没有发给 server，也就没有可以轮询的 future，但 vLLM 仍在等它的完成回执。所以 <code>lmcache/integration/vllm/vllm_multi_process_adapter.py</code> 里的 <code>get_finished</code> 每次调用，健康分支和不健康分支都会把这批请求并入本轮的 retrieve 完成集合 <code>finished_retrieves</code>。取集合的方式是交换式排空（swap-drain）：先把 <code>self._dropped_retrieves</code> 整个取到局部变量 <code>dropped</code>，再给它换上一个新的空集合，而不是“先合并、再清空”。源码注释给出的理由是：并发执行的 <code>submit_retrieve_request</code> 加入的请求，要么落进旧集合、这次就报，要么落进新集合、下次再报，不会丢失。同一段注释也写明了后果：这些请求必须恰好上报一次，否则异步加载会卡在 <code>WAITING_FOR_REMOTE_KVS</code>。</p>
+<p>不健康分支还多做两件事。第一，所有还在等待的 future 一次性排空：store 的 request id 全部交给 <code>_process_finished_stores</code>，当作已结束处理；retrieve 的 request id 也算作完成，但它们的 block id 并入 <code>error_block_ids</code>，request id 并入失败集合。第二，去重。一个请求可能既有在途 retrieve，又出现在引擎报来的 finished 集合里，例如 server 挂掉后，它没有加载 KV 就跑完了。调度器会先处理 <code>finished_recving</code> 并删除该请求，所以要从 store 完成结果里剔除所有已经在 retrieve 完成集合中的请求（<code>ret_stores -= finished_retrieves</code>），不让它在 <code>finished_sending</code> 里再报一次。<strong>在这里，“恰好一次”是不卡死的必要条件。</strong></p>
+<p>还有两种情形是“server 活着，但拒绝服务”。第一种：worker 从未注册，或者注册已被回收。这时 <code>store</code>/<code>retrieve</code> 返回空的事件句柄和 <code>False</code>，而不是把发起方自己的生产者句柄回传回去，因为让发起进程导入自己的 IPC 事件在 HIP 上是非法的。回收窗口由两个参数决定：<code>--worker-reap-timeout-seconds</code> 默认 120 s，建议不小于心跳间隔的 3 倍；<code>--worker-registration-grace-seconds</code> 默认 3600 s，必须不小于前者。第二种：异步加载失败过一次的请求，会被连接器标成 <code>BYPASS_LMCACHE</code>。此后调度器再询问外部命中，直接得到 0，连接器也不再发 lookup；直到 vLLM 通过 <code>update_state_after_alloc</code> 把它接纳为本地计算。</p>
 
 <h2 id="10-源码阅读练习">10. 源码阅读练习</h2>
 <ol>
@@ -248,7 +280,7 @@ another group/r1     1        1        1</code></pre>
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-读之前先定好三个问题">1. 读之前先定好三个问题</a><a class="level-2" href="#2-connector-不是简单的-putget">2. Connector 不是简单的 put/get</a><a class="level-2" href="#3-一次-lookup-到底返回了什么">3. 一次 lookup 到底返回了什么</a><a class="level-2" href="#4-key-chunk-和-group">4. key、chunk 和 group</a><a class="level-2" href="#5-l1-写入先-staging-再发布">5. L1 写入：先 staging，再发布</a><a class="level-2" href="#6-l2-预取一次规划不是逐层扫描">6. L2 预取：一次规划，不是逐层扫描</a><a class="level-2" href="#7-l2-adapter-的接口约定">7. L2 adapter 的接口约定</a><a class="level-2" href="#8-设备拷贝布局与异步完成">8. 设备拷贝、布局与异步完成</a><a class="level-2" href="#9-抢占apc-与混合模型">9. 抢占、APC 与混合模型</a><a class="level-2" href="#10-源码阅读练习">10. 源码阅读练习</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-读之前先定好三个问题">1. 读之前先定好三个问题</a><a class="level-2" href="#2-connector-不是简单的-putget">2. Connector 不是简单的 put/get</a><a class="level-2" href="#3-一次-lookup-到底返回了什么">3. 一次 lookup 到底返回了什么</a><a class="level-2" href="#4-key-chunk-和-group">4. key、chunk 和 group</a><a class="level-2" href="#5-l1-写入先-staging-再发布">5. L1 写入：先占位，再发布</a><a class="level-2" href="#6-l2-预取一次规划不是逐层扫描">6. L2 预取：一次规划，不是逐层扫描</a><a class="level-2" href="#7-l2-adapter-的接口约定">7. L2 adapter 的接口约定</a><a class="level-2" href="#8-设备拷贝布局与异步完成">8. 设备拷贝、布局与异步完成</a><a class="level-2" href="#9-抢占apc-与混合模型">9. 抢占、APC 与混合模型</a><a class="level-2" href="#9-1-服务不健康与降级语义">9.1 服务不健康时，降级必须“恰好上报一次”</a><a class="level-2" href="#10-源码阅读练习">10. 源码阅读练习</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

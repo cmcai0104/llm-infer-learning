@@ -154,8 +154,7 @@
 
 
 <h3 id="q9相同文本一定有相同-kv-吗">Q9：相同文本一定有相同 KV 吗？</h3>
-<p>不一定。模型权重、tokenizer、模板、前文、位置/RoPE、mask、LoRA 和多模态输入都可能改变 KV。token IDs 相同也不足以绕过模型/位置和 layout 检查。需要计算语义等价及物理解释兼容；“字符串相等”不是充分条件。</p>
-
+<p>不一定。模型权重、tokenizer、模板、前文、位置/RoPE、mask、LoRA 和多模态输入都可能改变 KV。即使 token IDs 相同，也不能绕过模型、位置和布局检查。能答到字段级更好：在 LMCache 新基线里，身份由 <code>ObjectKeyIdentity</code> 的六个字段决定（<code>chunk_hash</code>、<code>kv_rank</code>、<code>model_name</code>、<code>object_group_id</code>、<code>cache_salt</code>、<code>tags</code>）。dtype 与 shape 不在 key 里，而是随注册的布局描述按 <code>(model_name, world_size)</code> 登记。DCP 的 interleave 布局会被<strong>编进 <code>model_name</code></strong>（追加 <code>##lmcache-dcp-layout-v1-...</code>）；显式 pin 的模型 revision 写进 <code>tags["revision"]</code>，没有显式 pin 时留空，以免每次升级都换命名空间。<code>ObjectKey.extra_attributes</code> 不参与相等与哈希，不能用来做隔离。复用的前提是计算语义等价、物理布局也能正确解释；“字符串相等”不是充分条件。</p>
 
 <h3 id="q10为什么-key-要包含前缀链">Q10：为什么 key 要包含前缀链？</h3>
 <p>同一文本块处在不同历史后面时，其 hidden state 与深层 KV 会不同。把前一块 hash 纳入当前 hash，可以让历史变化传播到后续身份。还需稳定编码、模型/租户 namespace 等；hash 抗碰撞不能替代正确的输入定义。</p>
@@ -177,8 +176,7 @@
 
 
 <h3 id="q14mp-模式相对进程内模式的取舍是什么">Q14：MP 模式相对进程内模式的取舍是什么？</h3>
-<p>独立服务允许跨引擎共享与独立生命周期，隔离缓存服务的 CPU 工作和故障边界。代价是 RPC、设备 IPC/共享内存、服务部署和更复杂的异步生命周期。不是完全消除引擎侧开销，也不是只要 server 活着缓存就永不丢失。</p>
-
+<p>先说版本前提：<strong>新基线 bcafb031 已经没有进程内路径</strong>，所以这道题现在考的是版本演进，不是选型；进程内实现与 <code>LMCacheConnectorV1</code> 只存在于 ff9185d 及更早的基线。取舍本身仍然值得讲：独立服务支持跨引擎共享和独立的生命周期，能把缓存服务的 CPU 工作和故障边界隔离出来；代价是 RPC、设备 IPC/共享内存、服务部署，以及更复杂的异步生命周期。能答到机制层面更好，下面是三个例子。①服务端对 <code>STORE</code>/<code>RETRIEVE</code> 使用客户端亲和的线程池（默认 <code>--max-gpu-workers=1</code>），所以同一个 worker 的传输是串行的，不需要给共享的 GPU 临时缓冲加锁，但并发度要自己调。②多 server 部署时，命中数取各 server 的最小值；各 server 不一致时，再向下取整到 chunk 边界。多出来的尾锁要显式释放，否则 L1 里会留下没人使用却被钉住的对象。③服务不健康时，被丢弃的 retrieve 必须“恰好上报一次”，否则 vLLM 的异步加载会永久停在 <code>WAITING_FOR_REMOTE_KVS</code>。这些开销都真实存在于引擎侧：MP 并没有“把成本搬走”，也不是“只要 server 活着，缓存就永不丢失”。</p>
 
 <h3 id="q15scheduler-与-worker-各做什么">Q15：Scheduler 与 Worker 各做什么？</h3>
 <p>Scheduler 决定可跳过多少计算、何时分配 block 与调度请求； Worker 处理实际 GPU buffer 的加载/存储及数据就绪依赖。 Connector 把两侧元数据连接起来。查询到 key 不等于数据已落在 worker 的目标 page。</p>

@@ -131,6 +131,32 @@
 </tbody></table></div>
 <p>平均命中率说明不了尾延迟。建议把请求按结果分开统计：冷启动、L1 命中、L2 命中、部分命中、查找超时、加载失败后重算；再按 prompt 长度、租户和并发度分组。生产监控里不要把原文、token 内容或不断增长的 request id 放进指标标签。</p>
 
+<h3 id="11-新基线导出的指标名">1.1 这些定义对应到哪些真实指标</h3>
+<p>上面的定义要落地，就要知道 LMCache 实际导出了什么。MP 模式的指标统一使用 <code>lmcache_mp.</code> 前缀。到了 Prometheus 一侧，点号会变成下划线，counter 加 <code>_total</code>，histogram 加单位后缀，再加 <code>_sum</code>/<code>_count</code>/<code>_bucket</code>，例如 <code>lmcache_mp_l2_store_throughput_GB_per_second_sum</code>（官方文档 <code>docs/source/mp/observability/metrics.rst:38-42</code>，基线 <code>bcafb031</code>，下同）。抓取端点容易配错：<code>lmcache server</code> 的 <code>/metrics</code> 由 HTTP 前端在 <code>--http-port</code>（默认 8080）上提供，<strong><code>--prometheus-port</code> 会被它忽略</strong>；只有没有 HTTP 前端的入口（<code>python -m lmcache.v1.multiprocess.server</code>、<code>lmcache trace replay</code>）才使用 <code>--prometheus-port</code>（默认 9090）（<code>docs/source/mp/observability/metrics.rst:11-24</code>）。配置了 <code>--otlp-endpoint</code> 后会切换为推送模式。官方文档说明，此时这些入口都不再自己提供 <code>/metrics</code>，应改为抓取 OpenTelemetry Collector 的 Prometheus 出口（<code>docs/source/mp/observability/index.rst:95-97</code>、<code>docs/source/mp/observability/metrics.rst:886-889</code>）。文档明确写出“本地 <code>/metrics</code> 返回 404”的对象是 Coordinator（<code>docs/source/mp/observability/metrics.rst:35-36</code>）。<code>lmcache server</code> 在推送模式下访问本地 <code>/metrics</code> 时具体返回什么状态码，源码未核。另外，第一次 store/retrieve 之前，<code>/metrics</code> 是空的，先发送一些流量再查看（同文档 <code>docs/source/mp/observability/metrics.rst:22-24</code>）。</p>
+<p>按本页第 1 节的指标分类，对应的代码注册点如下（文件路径相对 LMCache 仓库根）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>你想回答的问题</th><th>指标名（去掉 <code>lmcache_mp.</code> 前缀）</th><th>注册位置</th></tr></thead>
+<tbody>
+<tr><td>命中率：查了多少 token、命中多少、分别来自哪一层</td><td><code>lookup_requested</code>、<code>lookup_hit</code>、<code>lookup_hit_l1</code>、<code>lookup_hit_l2</code>、<code>lookup_hit_l1_keys</code>、<code>lookup_hit_l2_keys</code>、<code>lookup_prompt</code>、<code>lookup_request_hit</code>、<code>lookups</code>、<code>lookup_early_exit</code></td><td><code>lmcache/v1/mp_observability/subscribers/metrics/lookup.py:89-165</code>；口径说明见 <code>docs/source/mp/observability/metrics.rst:279-324</code></td></tr>
+<tr><td>L2 是否真的在搬运字节</td><td><code>l2_store_submitted(_objects)</code>、<code>l2_store_completed(_objects)</code>、<code>l2_load_completed</code>、<code>l2_prefetch_lookup(_objects)</code>、<code>l2_prefetch_load_submitted(_objects)</code>、<code>l2_prefetch_load_completed</code>、<code>l2_evicted_objects</code></td><td><code>lmcache/v1/mp_observability/subscribers/metrics/l2.py:58-117</code></td></tr>
+<tr><td>搬运速度（按 adapter 分）</td><td><code>l2_store_throughput</code>、<code>l2_load_throughput</code>（histogram，单位 GB/s，带 <code>l2_name</code>）</td><td><code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:50-66</code></td></tr>
+<tr><td>写回与预取有多少在途、占用多少内存</td><td><code>num_inflight_l2_stores</code>、<code>l2_store_adapters</code>；<code>num_inflight_l2_loads</code>、<code>inflight_load_memory_usage_bytes</code>、<code>l2_prefetch_adapters</code></td><td><code>lmcache/v1/distributed/storage_controllers/store_controller.py:279</code>、<code>lmcache/v1/distributed/storage_controllers/store_controller.py:289</code>；<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:619</code>、<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:629</code>、<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:639</code></td></tr>
+<tr><td>L1 用了多少、staging 占了多少</td><td><code>l1_memory_usage_bytes</code>、<code>l1_usage_ratio</code>、<code>l1_staging_bytes</code>；读写与淘汰计数 <code>l1_read</code>/<code>l1_write</code>/<code>l1_evicted</code></td><td><code>lmcache/v1/distributed/l1_manager/base.py:243</code>、<code>lmcache/v1/distributed/l1_manager/base.py:251</code>、<code>lmcache/v1/distributed/l1_manager/base.py:257</code>；<code>lmcache/v1/mp_observability/subscribers/metrics/l1.py:32-42</code></td></tr>
+<tr><td>L2 用量（按 adapter）</td><td><code>l2_usage_bytes</code>（带 <code>l2_name</code>）</td><td><code>lmcache/v1/distributed/storage_manager.py:276</code></td></tr>
+<tr><td>失败与异常</td><td><code>l1_allocation_failure</code>、<code>l1_read_failure</code>、<code>l2_prefetch_failure</code>（<code>reason</code> ∈ <code>l1_oom</code>/<code>l1_contended</code>/<code>not_found</code>）</td><td><code>lmcache/v1/mp_observability/subscribers/metrics/l1_failures.py:41</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/l1_failures.py:50</code>；<code>lmcache/v1/mp_observability/subscribers/metrics/l2_failures.py:45</code></td></tr>
+</tbody></table></div>
+<p>需要注意统计口径：官方 <code>metrics.rst</code> 没有收齐代码里的所有指标，例如在该文档中搜不到 <code>l1_staging_bytes</code>、<code>l2_store_adapters</code>、<code>l2_prefetch_adapters</code>。做看板时以代码注册点为准，以文档为辅。</p>
+
+<h3 id="12-四条反直觉的口径">1.2 四条容易读反的指标</h3>
+<p>有几个指标的名字和真实含义相差较远，正好对应第 1 节表中的“常见误用”：</p>
+<ul>
+<li><strong><code>l1_read_failure</code> 不是未命中计数器。</strong>它统计的是 <code>reserve_read</code> 失败。MP 模式下，<code>reserve_read</code> 只在查找成功之后才调用；所以它非零意味着查找与预留之间发生了竞争或意外淘汰，健康系统中应接近零（代码注释 <code>lmcache/v1/mp_observability/subscribers/metrics/l1_failures.py:10-14</code>；标签含 <code>during</code> ∈ <code>l2_store</code>/<code>l1_retrieve</code> 与 <code>reason</code> ∈ <code>not_found</code>/<code>write_locked</code>，见 <code>lmcache/v1/mp_observability/subscribers/metrics/l1_failures.py:50-56</code>）。把它当成 miss 率，会得出“命中很差”的错误结论。</li>
+<li><strong><code>l2_load_throughput</code> 长期为空，不等于坏了。</strong>只有真的把 chunk 从 L2 读回 L1 时，它才有样本。工作集整体能装进 L1 时，查找都由 L1 服务，这个直方图会一直为空，而 store 吞吐非零（官方说明 <code>docs/source/mp/observability/metrics.rst:657-666</code>）。想测这条路径，可以写入足够多的不同数据，逼出 L1 淘汰；也可以在 store 与 load 之间重启 server。</li>
+<li><strong>在混合模型上，token 口径与 key 口径可能给出相反印象。</strong>token 口径只把“L1 能单独服务的前缀”计给 L1。在全注意力层加滑窗层的混合模型上，L1 可能持有全部全注意力 key，而 L2 只补了几个滑窗 key；此时 token 计数会把整段命中记为 L2，key 计数却显示大部分数据来自 L1（<code>docs/source/mp/observability/metrics.rst:367-374</code>）。要回答“这次命中有多依赖 L2”，用 token 口径；要回答“L2 实际搬了多少数据”，用 key 口径。</li>
+<li><strong>命中率的分母要和官方 PromQL 对齐。</strong>文档给出的两个比值都以整个 prompt 为分母（<code>lookup_prompt</code>），而不是 <code>lookup_requested</code>（<code>docs/source/mp/observability/metrics.rst:332-343</code>）；<code>lookup_requested</code> 只统计 chunk 对齐的 token（<code>docs/source/mp/observability/metrics.rst:279-282</code>）。换分母会得到不同的数值，报告里必须写明使用的是哪一个。</li>
+</ul>
+<p>抓取侧还有一个成本问题：<code>cache_salt</code> 是按租户或隔离域取值的高基数标签，很多 counter 都带有它。存储成本敏感时，建议在抓取阶段用 <code>metric_relabel_configs</code> 丢掉这个标签（<code>docs/source/mp/observability/metrics.rst:326-330</code>）。这与本页第 1 节末尾“不要把不断增长的 request id 放进标签”属于同一类问题。</p>
+
 <h2 id="2-实验按阶梯一步一步做">2. 实验按阶梯一步一步做</h2>
 <p>每一步只多加一样东西，这样才知道收益（或损失）来自哪里：</p>
 <ol>
@@ -158,13 +184,13 @@
 <div class="table-scroll"><table>
 <thead><tr><th>优化</th><th>好处</th><th>代价或前提</th></tr></thead>
 <tbody>
-<tr><td>chunk 大小</td><td>大 chunk 摊薄 hash、RPC 和元数据开销，顺序带宽更高</td><td>尾部不能复用的部分变多，部分命中和多取的浪费变大；小 chunk 灵活但容易被提交开销拖慢。学习版本常用 256 token，但要服从 block/组的协商，并按负载验证</td></tr>
-<tr><td>批量与流水</td><td>合并查找、批量传输、流水线能提高利用率</td><td>batch 太大会推迟第一个能用的结果，失败或取消时占用的资源也更多。流水稳定后接近最慢一段的时间，但有启动、收尾和资源竞争</td></tr>
-<tr><td>逐层加载（Layerwise）</td><td>加载下一层的同时计算当前层，减少关键路径上的传输时间</td><td>需要正确的逐层依赖、布局和模型支持；不是给函数加个 async 就能自动重叠</td></tr>
-<tr><td>压缩 / 量化</td><td>减少字节数，在带宽受限时有潜力</td><td>增加编解码时间、缩放元数据和可能的质量损失；PCIe/GPU 空闲而编码很贵时反而变慢。要比较完整的“编码 + 传输 + 解码”和原路径，并报告任务质量。CacheGen、普通 KV 量化和任意序列化插件是不同的东西，见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/cachegen.rst">CacheGen</a>、<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/serde.rst">序列化</a></td></tr>
-<tr><td>CacheBlend</td><td>复用不在前缀位置的片段，选择性重算一部分来恢复片段之间的依赖</td><td>必须在真实的 RAG/多文档任务上评估质量和时延，不能说和完整 Prefill 逐位相同。MP 和进程内的开启方式不同，见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/kv_cache_optimizations/cacheblend.rst">CacheBlend</a></td></tr>
-<tr><td>延迟卸载（Lazy offload）</td><td>不急着把将来未必用到的数据写出去</td><td>要和引擎的淘汰、抢占配合；不能等 page 被别人复用了才去读旧 KV。见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/lazy_offload.rst">Lazy offload</a></td></tr>
-<tr><td>缓存感知路由</td><td>请求发到能复用最多的实例</td><td>应估算“排队 + 缺失部分的重算 + 加载传输”的总代价，而不是永远选命中最长的实例。这是设计建议；目录可能过时，要实际查找验证，并控制热点和租户公平</td></tr>
+<tr><td>chunk 大小</td><td>大 chunk 摊薄 hash、RPC 和元数据开销，顺序带宽更高</td><td>尾部不能复用的部分变多，部分命中和多取造成的浪费变大；小 chunk 更灵活，但容易被提交开销拖慢。学习版本常用 256 token，但要服从 block/组的协商，并按负载验证</td></tr>
+<tr><td>批量与流水</td><td>合并查找、批量传输、流水线可以提高利用率</td><td>batch 太大会推迟第一个可用结果的到达，失败或取消时占用的资源也更多。流水稳定后，耗时接近最慢一段，但仍有启动、收尾和资源竞争开销</td></tr>
+<tr><td>逐层加载（Layerwise）</td><td>加载下一层的同时计算当前层，减少关键路径上的传输时间</td><td>需要正确的逐层依赖、布局和模型支持；并不是给函数加上 async 就能自动重叠</td></tr>
+<tr><td>压缩 / 量化</td><td>减少字节数，在带宽受限时可能有收益</td><td>会增加编解码时间、缩放元数据，并可能带来质量损失；如果 PCIe/GPU 空闲而编码成本很高，反而会变慢。要比较完整的“编码 + 传输 + 解码”路径和原路径，并报告任务质量。CacheGen、普通 KV 量化和任意序列化插件是不同的东西，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/cachegen.rst">CacheGen</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/serde.rst">序列化</a></td></tr>
+<tr><td>CacheBlend</td><td>复用不在前缀位置的片段，选择性重算一部分，以恢复片段之间的依赖</td><td>必须在真实的 RAG/多文档任务上评估质量和时延，不能说它与完整 Prefill 逐位相同。MP 和进程内的开启方式不同，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">CacheBlend</a></td></tr>
+<tr><td>延迟卸载（Lazy offload）</td><td>不急着把将来未必用到的数据写出去</td><td>要和引擎的淘汰、抢占配合；不能等 page 被其他请求复用后才去读旧 KV。见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/lazy_offload.rst">Lazy offload</a></td></tr>
+<tr><td>缓存感知路由</td><td>把请求发到能复用最多内容的实例</td><td>应估算“排队 + 缺失部分的重算 + 加载传输”的总代价，而不是永远选择命中最长的实例。这是设计建议；目录可能过时，需要实际查找验证，并控制热点和租户公平</td></tr>
 </tbody></table></div>
 
 <h2 id="5-故障怎么处理">5. 故障怎么处理</h2>
@@ -182,23 +208,31 @@
 </tbody></table></div>
 <p>“失败就回退到重算”需要 Connector 和调度器一起支持，并且确保没有用到坏数据，不能随便捕获异常后继续算。有些部署要求出错立即报错而不是回退，例如严格的 PD 交接失败策略。缓存未命中、加载失败、超时在指标里应该能区分开，即使某层接口最后都把它们当作“0 命中”处理。各类故障的演练方法见<a href="../../../07-practice/measurement-and-drills.html#4-故障演练">故障演练</a>。</p>
 
+<h3 id="51-背压加在哪一侧">5.1 背压实际加在哪一侧</h3>
+<p>上表“L1 空间不足”一行写的是“背压、减少预取或准入”。要把它变成可执行的处理动作，需要先知道预取和写回两条路径的限流方式并不对称。</p>
+<p><strong>预取（L2→L1）有明确准入</strong>：控制器按字节预算放行，而不是按任务个数放行。只有两个条件同时满足，才会启动队首请求：staging 字节数加上在途 lookup 字节数，小于 <code>inflight_watermark</code> × 该 L1 容量；并且空闲字节数减去 lookup 字节数后，仍足够容纳这次请求（<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:1116-1157</code>，基线 <code>bcafb031</code>）。水位默认 0.5（<code>lmcache/v1/distributed/config.py:695-697</code>），CLI 参数是 <code>--l2-prefetch-inflight-watermark</code>，取值范围 (0, 1] 在 <code>lmcache/v1/distributed/config.py:724-728</code> 校验。这里有一个明确例外：没有任何在途请求时，队首请求无条件放行（<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:1134-1135</code>）；注释说明，这是为了避免“永远放不下的请求”堵住队列。所以<strong>准入通过不等于内存已经预留成功</strong>，之后仍可能按 cell 报 <code>l1_oom</code>／<code>l1_contended</code>，并重新规划。另外，旧参数 <code>--l2-prefetch-max-in-flight</code> 已被弃用并忽略，只会打印一条 warning（<code>lmcache/v1/distributed/config.py:1101-1106</code>），按它调参不会生效。</p>
+<p>算一遍会更直观：L1 容量 16 GiB、水位 0.5，预算就是 8 GiB = 8192 MiB；设单个请求的最坏加载量为 288 MiB。已有 28 个请求处于 staging 时，占用 28 × 288 MiB = 8064 MiB = 7.875 GiB，仍小于 8192 MiB，所以第 29 个请求会被放行。放行后，staging 变成 29 × 288 MiB = 8352 MiB，已超过预算，下一个请求就会等待。可见检查发生在放行之前，<strong>放行后短暂超出预算是正常语义</strong>，不是 bug。</p>
+<p><strong>写回（L1→L2）这一侧，在 <code>store_controller.py</code> 内没有看到在途任务上限</strong>：数据按形状分组后，直接提交给每个目标 adapter（从 <code>lmcache/v1/distributed/storage_controllers/store_controller.py:592</code> 开始）。唯一的限制是：<code>reserve_read</code> 拿不到读锁时跳过该 key，并发出 <code>L1_READ_FAILED</code> 事件（<code>lmcache/v1/distributed/storage_controllers/store_controller.py:648-665</code>）。这是对该文件穷举阅读后的结论，不能推广为“整个系统没有任何写回限流”；更上层是否限制 <code>finish_write</code> 的频率，本轮未核。因此，可观测的背压征兆只有两类：gauge <code>lmcache_mp.num_inflight_l2_stores</code> 持续非零（<code>lmcache/v1/distributed/storage_controllers/store_controller.py:279</code>），以及 <code>/status</code> 中 <code>report_status()</code> 返回的 <code>in_flight_task_count</code> 与 <code>pending_keys_count</code>（<code>lmcache/v1/distributed/storage_controllers/store_controller.py:338-347</code>）。写回循环本身是一个后台线程，<code>poll</code> 超时为 500 ms（<code>lmcache/v1/distributed/storage_controllers/store_controller.py:47</code>、<code>lmcache/v1/distributed/storage_controllers/store_controller.py:464</code>）。如果 L1 副本因被读者占用而无法删除，就进入延迟集合，每 500 ms 最多重试一次（<code>lmcache/v1/distributed/storage_controllers/store_controller.py:821-827</code>）。</p>
+<p>因此，处理“L1 空间不足”时，先看 <code>l1_staging_bytes</code> 与 <code>l1_usage_ratio</code>，判断是 staging 占满还是 resident 占满；再决定是降低预取水位（有对应开关），还是限制上游写入速率（这一侧目前要靠部署侧控制并发与对象大小）。注意，淘汰不是即时发生的：L1 与 L2 的淘汰分别由每秒运行一次的轮询线程处理（<code>lmcache/v1/distributed/storage_controllers/eviction_controller.py:165</code>、<code>lmcache/v1/distributed/storage_controllers/eviction_controller.py:305</code>），默认触发水位是 0.8，每次回收比例是 0.2（<code>lmcache/v1/distributed/config.py:444-448</code>）。</p>
+
 <h2 id="6-上生产前的检查">6. 上生产前的检查</h2>
-<p><strong>安全与隔离</strong>：KV 里可能带有敏感的上下文信息。至少要设计模型和租户命名空间、服务身份认证、网络访问控制、加密要求、数据保留与删除、审计，以及防止跨租户命中带来的侧信道。<code>cache_salt</code> 能隔离 key，但如果谁都能冒用别人的 salt，它就不是访问控制。</p>
-<p><strong>资源预算</strong>：内存要算 <code>resident + staging + 在途传输 buffer + 分配器和注册开销 + 运行时 + 余量</code>；磁盘要算副本、临时文件和写放大。用文件后端测试时，注明操作系统 page cache 的状态。</p>
+<p><strong>安全与隔离</strong>：KV 中可能带有敏感的上下文信息。至少要设计模型和租户命名空间、服务身份认证、网络访问控制、加密要求、数据保留与删除、审计，以及防止跨租户命中造成侧信道泄露。<code>cache_salt</code> 能隔离 key；但如果谁都能冒用别人的 salt，它就不是访问控制。它同时也是指标标签，抓取侧要按 1.2 节的说明控制基数。</p>
+<p><strong>资源预算</strong>：内存要计算 <code>resident + staging + 在途传输 buffer + 分配器和注册开销 + 运行时 + 余量</code>；磁盘要计算副本、临时文件和写放大。用文件后端测试时，要注明操作系统 page cache 的状态。</p>
 <p><strong>最低检查清单</strong>：</p>
 <ul>
-<li>用固定版本验证运行时和二进制兼容、Connector 实际从哪里加载、模型/布局/组是否支持。</li>
-<li>分清请求 RPC、HTTP 管理、Mooncake Master 和元数据服务的端口与网络边界。</li>
-<li>限制预取、写回、连接数、线程和每个租户的资源，保证读取和查找不会被大量写入饿死。</li>
-<li>验证优雅下线：停止接新任务 → 完成或取消在途操作 → 解锁 → 释放内存。</li>
-<li>明确缓存丢失后的恢复负载和 SLO，不只是测试“进程能重新启动”。</li>
+<li>用固定版本验证运行时和二进制兼容性、Connector 的实际加载来源，以及模型/布局/组是否受支持。</li>
+<li>分清请求 RPC、HTTP 管理、Mooncake Master 和元数据服务的端口与网络边界；确认 <code>/metrics</code> 实际在 <code>--http-port</code> 还是 <code>--prometheus-port</code> 上。</li>
+<li>限制预取、写回、连接数、线程和每个租户的资源，确保读取和查找不会被大量写入饿死；按 5.1 节确认所用开关在当前版本中仍然生效。</li>
+<li>验证优雅下线：停止接收新任务 → 完成或取消在途操作 → 解锁 → 释放内存。</li>
+<li>明确缓存丢失后的恢复负载和 SLO，不只测试“进程能否重新启动”。</li>
 <li>建立观测：TTFT/ITL、实际 token 命中、staging 占用、带宽、失败次数，以及锁和会话是否泄漏。</li>
 </ul>
-<p>观测入口见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/observability/index.rst">Observability</a>、<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/http_api.rst">HTTP API</a>。HTTP 返回 200 不一定代表所有后端都健康，要看具体接口返回的内容。</p>
+<p>观测入口见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/observability/index.rst">Observability</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/observability/metrics.rst">指标清单</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/http_api.rst">HTTP API</a>。HTTP 返回 200 不一定代表所有后端都健康，要看具体接口返回的内容。</p>
+
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先把指标定义清楚">1. 先把指标定义清楚</a><a class="level-2" href="#2-实验按阶梯一步一步做">2. 实验按阶梯一步一步做</a><a class="level-2" href="#3-慢在哪里怎样拆">3. 慢在哪里，怎样拆</a><a class="level-2" href="#4-常见优化和它们的代价">4. 常见优化和它们的代价</a><a class="level-2" href="#5-故障怎么处理">5. 故障怎么处理</a><a class="level-2" href="#6-上生产前的检查">6. 上生产前的检查</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先把指标定义清楚">1. 先把指标定义清楚</a><a class="level-3" href="#11-新基线导出的指标名">1.1 这些定义对应到哪些真实指标</a><a class="level-3" href="#12-四条反直觉的口径">1.2 四条容易读反的指标</a><a class="level-2" href="#2-实验按阶梯一步一步做">2. 实验按阶梯一步一步做</a><a class="level-2" href="#3-慢在哪里怎样拆">3. 慢在哪里，怎样拆</a><a class="level-2" href="#4-常见优化和它们的代价">4. 常见优化和它们的代价</a><a class="level-2" href="#5-故障怎么处理">5. 故障怎么处理</a><a class="level-3" href="#51-背压加在哪一侧">5.1 背压实际加在哪一侧</a><a class="level-2" href="#6-上生产前的检查">6. 上生产前的检查</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

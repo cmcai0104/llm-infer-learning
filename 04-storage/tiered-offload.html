@@ -145,6 +145,8 @@
 
 <p>还要记住 host 主层在 vLLM 这个框架里<strong>不是暂存区而是一个真正的缓存</strong>：它按 LRU/ARC 管理，chunk 留在 host 内存里直接服务后续命中，只有 host 容量耗尽才淘汰最久未用的 chunk，而且被淘汰的 chunk 仍然活在收到过它的那些二级层里。操作单位是 chunk——一段固定长度的 token 对应的 KV，默认一个 chunk 等于一个加速器 block，<code>blocks_per_chunk</code> 可以放大它以获得更大的 I/O。</p>
 
+
+<p>还有两处边界值得在这里先标出来，免得把“当前形态”误当成“固定形态”。第一，本节讲的下沉默认服务于<strong>跨请求的前缀复用</strong>；另有一类工作下沉的目的完全不同，是在<strong>单个请求的 decode 过程中扩展容量</strong>——OasisKV（预印本）利用解码期注意力的稀疏性并用投机解码预测下一步要读的 token，只在 HBM 里驻留一个子集，它报告在 HBM 中只驻留 2,048 个 KV token 时，LongBench v2 与 AIME24–25、GPQA-Diamond 上的平均精度与全注意力相差 0.61 分。两类目的对“什么时候必须到位”的要求不同，机制不能互相套用，本页只讲前者。第二，vLLM“所有数据流经 host”这条原则正在被重新讨论：RFC #54777（<strong>open，2026-09-01 创建</strong>）提出把 GPUDirect Storage 作为与 CPU 并列的<strong>主层</strong>而不是二级层。在本项目的 vLLM 新基线上可以看到这份提案里的接口重构已经落地——<code>OffloadingWorker.submit_store()</code> / <code>submit_load()</code> 现在接收已解析好的 <code>device_ptrs: DevicePointers</code>，<code>vllm/v1/kv_offload/fs/worker.py</code> 也定义了 <code>FSOffloadingWorker</code> 与 <code>ThreadPoolFSWorker</code> 基类；但 <code>vllm/v1/kv_offload/factory.py</code> 只注册了 <code>CPUOffloadingSpec</code> 与 <code>TieringOffloadingSpec</code>，整个 <code>kv_offload/</code> 下没有 cuFile/GDS 后端，<code>FSOffloadingWorker</code> 在该基线的 <code>vllm/</code> 代码里也没有任何使用者。<strong>所以是“重构已落地、GDS 本身未落地、RFC 仍 open”</strong>，本节表格里那一行设计原则对当前已注册的两种 spec 依然成立。</p>
 <h2 id="granularity-across-layers">2. 粒度贯穿五层</h2>
 
 <p>“块太小”这句话在分层卸载里至少有五个互不相同的所指，它们可以各自独立选择，也各自独立出问题。<a href="../05-transfer/transport-and-lifetime.html#3-3-what-granularity-cannot-decide">传输页</a>已经区分过 token 粒度、层粒度、发布粒度和重试粒度，这里换一个维度，沿着数据流列出字节被重新切分的五个位置：</p>
@@ -188,6 +190,8 @@
 
 <p>同一个问题还有别的解法。KVBM 不统一 host 表示，而是在远端直访时协商布局：两个 worker 各自向 NIXL 注册内存区，然后交换序列化的布局元数据，内容包括 <code>LayoutConfig</code>（层数、page size、inner dim、dtype）、<code>BlockSetID</code>、基址与 stride（含对齐）、设备 ID 与内存类型。文档说没有这一步，TP=4 对 TP=8 的远端取数会导致数据损坏或 token 错位。HiCache 则把布局暴露给外部：一个 KV 感知的路由器要查同一份 L3 数据，就得重建后端使用的对象 key，Mooncake 后端的形式是 <code>{key_prefix}_{page_hash}{suffix}</code>，而 suffix 取决于模型的池布局、并行布局和解析后的 <code>--page-size</code>，所以引擎通过 <code>/server_info</code> 和 <code>GET /get_hicache_l3_cache_layout</code> 直接把布局发出去，而不是让每个路由器自己推。并且外部查找只对 rank 复制 / MLA 的池开放，MHA 或按 rank 分片的辅助池会返回 <code>enabled: false</code>。三条路线解决的是同一类问题的不同侧面：host 侧统一表示、远端直访时协商、把命名规则外部化。</p>
 
+
+<p>同一个改动在另一本账上也成立，这本账是对象<strong>数</strong>而不是带宽。Range（预印本）给出的计数式是：对象数 = chunk 数 × 层数 × TP rank 数。按它的口径（LMCache 默认 256 token/chunk，逐层加载时“一个 chunk 的一层”算一个对象），一个 128K token 的前缀是 512 个 chunk，在 80 层模型上逐层加载是 40,960 个对象，再乘八路张量并行、每个 rank 持有每个对象的一个切片，就是 327,680 个。vLLM 的 consolidated I/O 与规范 host 布局正好消掉 <strong>× TP rank 数</strong> 这一项：二级层看到的是汇聚后的单份对象，而不是每 rank 一份。<strong>这条对应关系是本页的推导，Range 没有讨论 vLLM 的布局</strong>；它为什么值得单独算，见下一节（2.6）。</p>
 <h3 id="page-first-tradeoff">2.4 page_first 的反向代价</h3>
 
 <p>HiCache 的 host 池布局有三个选项，它们之间的取舍是“一次布局选择同时影响两段链路、方向相反”的典型。<code>layer_first</code> 与 GPU 计算核兼容（GPU 内存默认就是这个）。<code>page_first</code> 和 <code>page_first_direct</code> 把同一页的所有 KV 放进连续内存，于是可以作为单个对象零拷贝整体交给 L3，提高 L2↔L3 的 I/O 效率。但 GPU 的 KV 计算天然逐层进行，所以 <code>page_first</code> 的数据从 L2 传到 GPU 时<strong>必须按“每层一个 token”的粒度传输</strong>——刚才为 L3 赢得的大块，在这一段上被打碎了。<code>page_first_direct</code> 就是为缓解这一点而存在：它把一页内属于同一层的所有 token 聚在一起，使 L2→GPU 的传输能按“页 × 层”聚合。这些是 live 文档的描述，没有版本号，也没有给出量化收益。</p>
@@ -211,6 +215,33 @@
 
 <p>报告指出，已有的 <code>VLLM_KV_OFFLOAD_MAX_BATCH_DESCRIPTORS</code>（#43018）只是把一次加载拆成更多次调用，<strong>所有调用仍在同一个引擎步内</strong>，停顿不变。报告者提议的改法是每步最多提交 <code>VLLM_KV_OFFLOAD_MAX_LOAD_SUBMIT_DESCRIPTORS</code>（默认 8192）个描述符，其余在后续步从 <code>get_finished()</code> 提交，请求停在 <code>WAITING_FOR_REMOTE_KVS</code> 直到最后一片完成；<code>wait()</code> 与 <code>shutdown()</code> 一次提交剩余全部；store 与加急加载不变，设为 0 恢复旧行为。代价是一次大加载摊到多个步：8192 × 40 KiB ≈ 0.336 GB/步，6.6 GB ÷ 0.336 GB ≈ 20 步，与报告所说“约 20 步”一致。报告给的效果（AgentX 负载、并发 32、30 分钟）是引擎步数 62,253 → 86,776、输出 706 → 859 tok/s、平均 TTFT 23.8 → 17.4 s。报告者称已有实现与单元测试、可以开 PR，<strong>但这不是已合并的上游行为</strong>，默认值 8192 与“约 20 步”也都绑定这一款机型与模型。</p>
 
+
+<h3 id="object-count-cost">2.6 第三层的对象数：字节完全不变，TTFT 也会变</h3>
+
+<p>2.5 节的描述符数属于第 5 层，它在带宽不变时单独决定提交停顿。第 3 层的 chunk / 存储对象也有同样的性质：一旦 chunk 大小定下来，对象<strong>数</strong>就定了，而主机侧的成本是<strong>按对象</strong>收的，不是按字节、也不是按发起 I/O 的那个处理器收的。Range（预印本）用一组“只改对象数、其余全部不变”的实验把这件事单独测了出来。</p>
+
+<p>实验固定一个 65,280 token 的请求，其中 49,152 token 命中、恢复 6 GiB，新算后缀 2,016 MiB，每次只要 2 个输出 token；同一份字节分别被命名成 192、768、3,072、6,144 个对象（对应对象大小 32 MiB、8 MiB、2 MiB、1 MiB），最后一档另有一个用真实逐层回调的 6,144 对象点。中位客户端 TTFT（秒）：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>对象数</th><th>192<br />(32 MiB)</th><th>768<br />(8 MiB)</th><th>3,072<br />(2 MiB)</th><th>6,144<br />(1 MiB)</th><th>6,144 逐层<br />(1 MiB)</th></tr></thead>
+<tbody>
+<tr><td>重算</td><td>4.793</td><td>4.782</td><td>4.766</td><td>4.756</td><td>4.760</td></tr>
+<tr><td>前缀常驻 HBM</td><td>1.724</td><td>1.734</td><td>1.735</td><td>1.737</td><td>1.730</td></tr>
+<tr><td>现成 cuFile 路径</td><td>2.124</td><td>2.184</td><td>2.538</td><td>3.012</td><td>2.664</td></tr>
+<tr><td>现成 fs*/O_DIRECT 路径</td><td>2.206</td><td>2.235</td><td>2.320</td><td>2.895</td><td>2.235</td></tr>
+<tr><td>论文方案 Range</td><td>1.790</td><td>1.796</td><td>1.797</td><td>1.803</td><td>1.788</td></tr>
+</tbody>
+</table></div>
+
+<p>现成 cuFile 路径从 2.124 s 涨到 3.012 s，<strong>字节、模型、命中 token 与 GPU 计算全都一样，只有对象数变成 32 倍</strong>；比值 3.012 ÷ 2.124 = 1.418，即 TTFT 多了约 42%（推导）。同一张表里论文方案那一行从 1.790 到 1.803 几乎是平的，说明这 42% 不是介质决定的，而是实现的收费方式决定的。设备侧确实不是瓶颈：同一台机器上原生 cuFile 工具以 32 MiB 请求读同样的 6 GiB，单线程 15.61–16.10 GiB/s、四线程 22.91–23.10 GiB/s，而该 NVMe 阵列的上限是 22.8 GiB/s——盘已经被喂满了。</p>
+
+<p>单位成本可以从离线诊断里算出来。固定 1 MiB 对象、把负载加倍（6,144 → 12,288 个对象）后，介质阶段从 0.325 s 涨到 0.655 s，<strong>串行主机阶段从 0.418 s 涨到 0.819 s</strong>，两个阶段不重叠——主机阶段要等最后一次读返回才开始，所以它整段压在请求的关键路径上。折合每对象 0.418 ÷ 6,144 = 68.0 µs、0.819 ÷ 12,288 = 66.6 µs（推导），与原文给的“约 67 µs 每对象”一致。</p>
+
+<p>主机侧成本为什么会按对象线性累加，论文把现有软件栈在取回与存储全链路上按对象收费的环节列了五处（67 µs 是其中读恢复那一段的实测，写入侧的两处不在其内）：批量取回 API 在真正下发之前，为每个对象构造一个 key、一个路径和一次分配；每个对象是一个文件、一次原生调用；每个对象由它自己的一次 GPU 传输交付；在写入侧，批量存储 API 遍历对象、把每个提交给标量路径；每个对象再往一个只增不减的索引里加一条记录。<strong>2.5 节那个“提交停顿”只是其中一个环节</strong>——“带宽不是瓶颈”在这里有更上一层的含义：带宽之外还有一整条按对象计费的主机侧流水，批量形状的接口如果内部仍是逐对象循环，那它还是逐对象的。</p>
+
+<p>关于“逐层加载是不是最慢”，两组数据要分开读，不能混用。在论文第 2.2 节的动机诊断里，同一次恢复在 192 对象时 2.713–2.774 s、6,144 对象时 3.738–3.810 s、真实逐层加载时 4.455–4.620 s，逐层确实是三者中最慢的，原因就是它制造的对象最多——一个本意是“用重叠换时间”的机制，在按对象收费的实现上先输掉了更多。但在上表那次最终的服务扫描里，逐层那一列是 2.664 s，介于 192 对象的 2.124 s 与 6,144 对象的 3.012 s 之间。两组数不是同一批测量（动机诊断更早做，最终扫描按 cuFile 口径报告），<strong>不能相减或相除，也不能用后者去否定前者</strong>。能同时站住的结论是方向性的：逐层加载把对象数抬到最高一档，它省下的重叠必须大于这笔按对象计的开销才划算。</p>
+
+<p>这组数字的适用条件要连着记：vLLM 0.25.1 + LMCache 0.5.2、Llama-3.1-8B-Instruct、BF16 KV、<strong>单张 H100 NVL、TP = 1、一次只服务一个请求</strong>，两块 NVMe 组成的 ext4 阵列；每格 3 次重复取中位数，作者明确写这些有限样本的汇总<strong>既不支持分布模型也不支持置信区间</strong>。并发服务是论文自述的未来工作。换句话说，“对象数单独影响 TTFT”这条机制可以带走，具体的 2.124 / 3.012 不能外推到并发部署。</p>
 <h2 id="save-path">3. 保存路径：写也在关键路径上</h2>
 
 <p>卸载常被说成“异步，不影响用户”。对单个请求的 TTFT 来说大体如此——vLLM 团队就指出 GPU→CPU 的卸载时延不面向用户，因为它异步进行，请求不必等它完成。但保存仍然要占带宽、占 CPU、占 HBM，而且解码期产生的 KV 要边产生边处理。</p>
@@ -259,6 +290,9 @@
 
 <p>当下一层是远端而不是本地 DRAM 时，加载时延可能直接超过 prefill 时延。LMCache 报告在 B200 机器上对比了 prefill 时延与不同网络带宽下的加载时延（Fig 15）：<strong>网络带宽 32 Gbit/s 时，只有输入超过 256K token，加载才比朴素 prefill 快</strong>；64 或 128 Gbit/s 时，所有测到的长度上加载都更快。注意单位是 Gbit/s：32 Gbit/s = 4 GB/s = 3.73 GiB/s。论文据此主张加载决策必须自适应——低带宽下只在上下文长度超过交叉点时才启用加载。这个交叉点随模型规模、每 token KV 字节数、prefill 吞吐和实际可得带宽移动，<strong>256K 不是常数</strong>，它是该机器、该模型组合下的曲线。</p>
 
+
+<p>交叉点还有第二个维度，它不在带宽轴上。py-kvcache 的测量（预印本，学生项目，2026 年 1–7 月完成）给出的形态是：同一份负载换一张更快的 GPU，交叉点可能直接越过整个 trace 的分布——他们回放 Bailian 生产 trace 时，在较弱 GPU 上外部缓存改善 TTFT，<strong>而在 H100 上平均请求长度落到 break-even 点以下，即使命中，外部缓存相对纯 GPU 前缀缓存也没有 TTFT 收益</strong>，因为此时 GPU 内存本身就留得住足够多的前缀。作者据此主张把外部 KV 缓存当成<strong>一个与部署绑定的准入决策</strong>，而不是“命中即赚”。</p>
+<p>把两条放在一起，交叉点由四个量共同决定：可得带宽、模型的每 token KV 字节数、prefill 吞吐，以及缓存层自身的固定开销。该文给的其他对照数字（80k token 文档、仅磁盘配置下 py-kvcache 比 LMCache 快 2.0×，其中预加载贡献 1.34×、40k token 时 1.66×；GPU+CPU+disk 三层配置下比 LMCache 快 1.23×、与 vLLM 原生 KV Offload 相差约 4%）各自绑定它们的实现与测试床，本页只引用其摘要与引言，<strong>未核其测试床规格与基准细节</strong>，不作为选型依据。</p>
 <h2 id="inflight-states">5. in-flight 状态与三种异步失败</h2>
 
 <p>一旦保存和加载都变成异步，系统里就出现了“已经发起但还没完成”的条目。三个公开报告的故障恰好分别对应发得太多、发得太保守、发得太早。</p>
@@ -295,6 +329,14 @@
 
 <p>讨论中维护者的定位是：已经落地的提升被投机性提升抢占。提出的改法把它表述成一个状态缺失——<strong>落地的提升直接进入 <code>ref_cnt = 0</code> 并被标记为可淘汰，而此时还没有任何人读过它</strong>；但 <code>ref_cnt ≥ 1</code> 本来就表示“可读且被持有”，所以提升可以“落地即持有”：<code>complete_write()</code> 之后立刻对同一批 key 调 <code>prepare_read()</code>（<code>ref_cnt</code> 0→1、<code>mark_non_evictable</code>），它对 <code>lookup()</code> 仍报 HIT 但不再是淘汰候选；真正的读者在 <code>prepare_load()</code> 里取得自己的引用后，用 <code>complete_read()</code> 放掉这个 pin；从未被读的情况由 <code>on_request_finished()</code> 兜底。同一段讨论里还提出必须给被 pin 的块总量设上限，否则足够多的未读提升会让 <code>prepare_store()</code> 分配失败——把一个淘汰问题换成一个分配失败问题。讨论另有一条设计走向：把“这次提升该不该发起”抽象成一个 <code>should_promote(...)</code> 式的决策点，放在分层管理器之外，并讨论它是否该与“级联该不该在压力下发起”合并成同一个策略。<strong>这些都是讨论中的方案，相关 PR 当时未定，该 issue 后被标记为 stale。</strong></p>
 
+
+<p>这段讨论之后的实现状态可以直接去源码里核。在本项目的 vLLM 新基线（<code>_baseline-20261116/vllm</code>）上，<code>vllm/v1/kv_offload/tiering/</code> 已经存在，<code>tiering/base.py</code> 定义了一组 <code>vllm:kv_offload_tiering_*</code> 指标名，其中 <code>PROMOTION_ALLOCATION_FAILURES</code>、<code>ACTIVE_PROMOTION_JOBS</code>、<code>BACKPRESSURE_STORES_DROPPED</code>、<code>BACKPRESSURE_BLOCKS_DROPPED</code>、<code>DEFERRED_RELEASE_CHUNKS</code> 正对着上面讨论里的几个风险，说明它们在实现里已被显式计量。但<strong>指标名只说明“被计量”，不说明“已解决”</strong>，继续读代码可以看到这件事的实际形态：</p>
+<ul>
+<li><code>tiering/manager.py</code> 的 <code>_initiate_promotion()</code> 在提升开始时就先在主层 <code>prepare_write()</code> 占住槽位，把 <code>ref_cnt</code> 置为 <strong>−1</strong>（“尚未就绪、不可读”），注释说明这样同一个引擎步内后续 <code>lookup()</code> 看到的是在途状态，从而<strong>避免重复发起同一次提升</strong>；真正的 <code>submit_load()</code> 推迟到 <code>on_schedule_end()</code>，同一步内排队的 chunk 合成一次批量作业。</li>
+<li>主层满时 <code>prepare_write()</code> 返回 <code>None</code>，此时记一次 <code>on_promotion_allocation_failure()</code> 并返回 <code>False</code>，注释写明“调用方应把该 chunk 当作不可用，而不是无限重试”。这正是讨论里担心的“把淘汰问题换成分配失败问题”——实现选择了<strong>显式失败并计数</strong>，而不是让提升无限排队。</li>
+<li>但“已就位未被读”这个状态仍然没有持有者：<code>prepare_store()</code> 的注释写得很直接——提升完成（secondary→primary 的 load）会通过 <code>complete_write()</code> 把 <code>ref_cnt</code> 从 −1 变成 <strong>0</strong>，“<em>making it evictable for the first time</em>”。代码里用到 <code>prepare_read()</code> 自增 <code>ref_cnt</code> 的地方是 primary→secondary 的级联写，保护的是传输期间的源块，<strong>不是“落地即 pin 到第一个读者取走为止”</strong>。</li>
+</ul>
+<p>所以准确的说法是：这个基线对<strong>重复提升</strong>和<strong>容量耗尽</strong>两件事有明确机制与计量，而 5.3 节报告的那个状态缺口（刚落地、尚无读者、立刻可被后续提升挤掉）在该基线上仍然存在。相关 issue 当时被标记 stale，上面的判断来自<strong>本页对该基线源码的直接阅读</strong>，不是对 issue 结论的转述，也不构成对这套实现是否会在真实负载下抖动的结论——那需要实测。</p>
 <h3 id="state-summary">5.4 归纳：in-flight 至少需要四个状态</h3>
 
 <p>把三个故障放在一起，可以归纳出一条：<strong>in-flight 条目只有“有/无”两种取值一定会出事，至少需要四个状态，而且每个状态都要有明确的持有者。</strong>下面这张表是<strong>本页对上述来源的归纳</strong>，不是任何一份来源的原文：</p>
@@ -396,6 +438,36 @@
 
 <p>其中前四项与最后一项在 vLLM 的分层框架里已有对应：它通过标准 <code>/metrics</code> 端点暴露主层填充率、加速器↔host 传输吞吐与耗时、各层 lookup 与传输延迟、各层命中率，二级层还可以自定义计数器、直方图与量规并被自动注册。</p>
 
+
+<p>本节开头那个故障的镜像形态同样值得记住：<strong>读计数器全零也可能是假象</strong>。一份对 LMCache 的块设备层刻画（预印本，作者自述是<strong>观察性对比而非因子实验</strong>）报告，旧路径在四组负载下 SSD 块层只看到 0–0.05 MB 的读，但这完全依赖 page cache 是热的；做一次 <code>flush_ram</code> 把页缓存清掉之后，同一条路径立刻发出约 1 GB 的顺序读、耗时 683 ms。换成 <code>O_DIRECT</code> 之后，读成本从隐藏变成显式而稳定，代价是某组负载的 warm TTFT 从 27 ms 升到 93 ms——因为 99 个 warm 请求每次都要从 SSD 重读同一个约 12 MB 的部分 chunk。所以这里的判别动作和第 7 节那个 <code>/flush_cache</code> 实验是同一类：<strong>先把上一级缓存清掉，再看同一条路径的计数器会不会动</strong>。</p>
+<p>这条结论的边界很窄，不能读成“<code>O_DIRECT</code> 一定更慢”。两个快照之间同时换了版本与硬件（旧：2025 年 9 月归档，vLLM 0.9.0 + LMCache 0.3.0、Samsung 980 SSD；新：2026 年 3–4 月，vLLM 0.11.0 + LMCache 0.3.16.dev11、RTX 5090 工作站），四组负载各 100 个<strong>无状态</strong>请求、全部落在不到两个完整 256-token chunk 的短上下文区间，压的是不完整尾块而不是长前缀。去重的收益也只在精确重复那一组上显著（写入从 1.62 GB 压到 11.75 MB），另外三组仍在 2–5 GB。作者还提醒曾观测到约 10.4 GB/s 的尖峰，超过该机 PCIe Gen4 ×4 约 8 GB/s 的上限，不能当作物理吞吐解读——这本身就是“计数器要先核口径”的一个例子。</p>
+
+<!-- APPEND-ROW 04-storage/tiered-offload.html #sources -->
+<tr>
+<td>Range，arXiv 2610.21241（<a href="https://arxiv.org/abs/2610.21241">链接</a>）</td>
+<td>2.6 节对象数单独决定 TTFT 的 Table 3 五列数字；每对象约 67 µs 与两阶段不重叠；五个按对象收费的环节；原生 cuFile 15.61–23.10 GiB/s 对 22.8 GiB/s 阵列上限；对象数 = chunk × 层 × TP rank 的计数式（2.3 节末）</td>
+<td><strong>预印本，未注明会议，未经同行评审。</strong>vLLM 0.25.1 + LMCache 0.5.2、Llama-3.1-8B-Instruct、BF16、单张 H100 NVL、两块 NVMe 组 ext4 阵列、<strong>TP=1 且一次只服务一个请求</strong>；固定请求 65,280 token、命中 49,152 token（恢复 6 GiB）、新算后缀 2,016 MiB、每次 2 个输出 token；每格 3 次重复取中位，作者明示不支持分布模型与置信区间；并发服务是其未来工作。§2.2 动机诊断（192/6,144/逐层为 2.713–2.774 / 3.738–3.810 / 4.455–4.620 s）与 Table 3 的最终扫描<strong>不是同一批测量</strong>，不可相减或互相替代。42% 与 68.0/66.6 µs 是本页复算。与 vLLM canonical 布局的对应关系是本页推导，原文未讨论。</td>
+</tr>
+<tr>
+<td>LMCache SSD 卸载块层刻画，arXiv 2610.21249（<a href="https://arxiv.org/abs/2610.21249">链接</a>）</td>
+<td>第 7 节“读计数器全零可能是 page cache 假象”；<code>flush_ram</code> 后约 1 GB 顺序读 / 683 ms；去重只在精确重复负载上把写入从 1.62 GB 压到 11.75 MB；<code>O_DIRECT</code> 下 warm TTFT 27 ms → 93 ms</td>
+<td><strong>预印本；原文自述是观察性对比而非因子实验。</strong>两个快照之间同时更换了版本与硬件（vLLM 0.9.0 + LMCache 0.3.0 / Samsung 980 对 vLLM 0.11.0 + LMCache 0.3.16.dev11 / RTX 5090 + Crucial P310）；四组负载各 100 个无状态请求，全部落在不足两个完整 256-token chunk 的短上下文区间；<strong>不能据此断言 <code>O_DIRECT</code> 一定更慢</strong>。原文另提醒观测到约 10.4 GB/s 尖峰超过该机 PCIe Gen4 ×4 上限，不可作物理吞吐。</td>
+</tr>
+<tr>
+<td>py-kvcache，arXiv 2609.11744（<a href="https://arxiv.org/abs/2609.11744">链接</a>）</td>
+<td>4.2 节交叉点的第二个维度：同一 trace 换快 GPU 可能整体落到 break-even 之下，外部 KV 缓存应作准入决策；2.0× / 1.34× / 1.66× / 1.23× / 约 4% 的对照倍数</td>
+<td><strong>预印本，学生项目（2026 年 1–7 月完成，两位导师指导）。</strong>本页只读其摘要与引言，<strong>未核测试床规格与 LongBench / SCBench 细节</strong>；倍数各自绑定其实现与硬件，不作为选型依据；“H100 上落在 break-even 以下”是该 trace 与该部署的结论。</td>
+</tr>
+<tr>
+<td>OasisKV，arXiv 2608.08097（<a href="https://arxiv.org/abs/2608.08097">链接</a>）</td>
+<td>第 1 节末：下沉还有另一类目的——单请求 decode 期的容量扩展；HBM 只驻留 2,048 个 KV token 时平均精度与全注意力相差 0.61 分</td>
+<td><strong>预印本；本页只读其摘要与引言。</strong>这是<strong>有损</strong>方法，精度结论绑定 LongBench v2、AIME24–25、GPQA-Diamond 这组基准；本页只用它说明“目的不同”，不引用其吞吐倍数，也不把它的机制套到前缀复用型下沉上。</td>
+</tr>
+<tr>
+<td>vLLM 新基线源码 <code>vllm/v1/kv_offload/</code>（本机 <code>_baseline-20261116/vllm</code>）与 RFC <a href="https://github.com/vllm-project/vllm/issues/54777">#54777</a>、<a href="https://github.com/vllm-project/vllm/issues/38260">#38260</a></td>
+<td>5.3 节末：<code>tiering/base.py</code> 的指标名、<code>_initiate_promotion()</code> 用 <code>ref_cnt = −1</code> 占位去重、主层满时计一次分配失败并按不可用处理、提升落地经 <code>complete_write()</code> 变为 <code>ref_cnt = 0</code> 即可被淘汰；第 1 节末：<code>OffloadingWorker</code> 已接收 <code>device_ptrs</code>、存在 <code>FSOffloadingWorker</code> 基类但无使用者、<code>factory.py</code> 只注册 CPU 与 Tiering 两种 spec、无 cuFile/GDS 后端</td>
+<td>按文件内容直接核对，<strong>未执行任何命令，因此未独立验证该工作副本的 commit 哈希</strong>；结论随版本变化。源码里有某个指标名或某段注释<strong>不等于</strong>对应风险已被消除；是否会在真实负载下抖动需要实测，本页没有实测。RFC #54777 与 #38260 均为 open，<strong>不得写成已实现行为</strong>。</td>
+</tr>
 <h2 id="gains-and-versions">8. 收益怎么说，以及为什么数字会过期</h2>
 
 <p>卸载的收益在不同指标上放大倍数完全不同，这一点必须连基线一起说。vLLM 团队在 Llama-3.1-8B-Instruct + H100 上的两个微基准给了一个干净的对照：单请求 TTFT 随 prompt 大小不同降低 2 到 22 倍；而 10,000 个独立的 512-token 请求的并发吞吐，随 CPU 命中率升高最多提升 9 倍——<strong>在同样的 512 token 这个长度上 TTFT 只降了约 2 倍，吞吐却是 9 倍</strong>。原文据此明说：KV 卸载的主要收益是吞吐最大化，而不是单请求时延。这组测试刻意关闭了 GPU 前缀缓存以便观察 CPU 命中的效果，这个前提不能省略。</p>
@@ -544,7 +616,7 @@ vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <stro
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#tiers-and-paths">1. 层次与必经路径</a><a class="level-2" href="#granularity-across-layers">2. 粒度贯穿五层</a><a class="level-3" href="#layout-and-block-size">2.1 从引擎页到物理块：一个可复算的例子</a><a class="level-3" href="#bandwidth-vs-message-size">2.2 带宽是消息大小的函数</a><a class="level-3" href="#consolidated-io">2.3 consolidated I/O 与规范 host 布局</a><a class="level-3" href="#page-first-tradeoff">2.4 page_first 的反向代价</a><a class="level-3" href="#descriptor-stall">2.5 第五种粒度：描述符数单独决定提交停顿</a><a class="level-2" href="#save-path">3. 保存路径：写也在关键路径上</a><a class="level-2" href="#load-and-overlap">4. 加载与重叠：异步不等于隐藏</a><a class="level-3" href="#buffer-worked-example">4.1 一个完整算例（推导）</a><a class="level-3" href="#load-vs-prefill-crossover">4.2 远端加载并不总是赢</a><a class="level-2" href="#inflight-states">5. in-flight 状态与三种异步失败</a><a class="level-3" href="#too-many">5.1 发得太多：提交停顿</a><a class="level-3" href="#too-conservative">5.2 发得太保守：请求护航</a><a class="level-3" href="#too-early">5.3 发得太早或没人持有：提升抖动</a><a class="level-3" href="#state-summary">5.4 归纳：in-flight 至少需要四个状态</a><a class="level-2" href="#prefetch-and-eviction">6. 预取与淘汰：决定质量的是“看得见多远的未来”</a><a class="level-3" href="#scheduler-aware">6.1 用调度器队列里的未来信息</a><a class="level-3" href="#hit-distribution">6.2 命中率要看落在哪一层</a><a class="level-3" href="#two-sources-of-future">6.3 两种未来信息：本地队列与全局事件</a><a class="level-3" href="#prefetch-budget">6.4 HiCache 的预取预算</a><a class="level-3" href="#position-encoding">6.5 “能搬运”不等于“能复用”</a><a class="level-2" href="#observability">7. 观测与故障：写路径全绿、命中为零</a><a class="level-2" href="#gains-and-versions">8. 收益怎么说，以及为什么数字会过期</a><a class="level-2" href="#exercises">练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#sources">来源与适用边界</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#tiers-and-paths">1. 层次与必经路径</a><a class="level-2" href="#granularity-across-layers">2. 粒度贯穿五层</a><a class="level-3" href="#layout-and-block-size">2.1 从引擎页到物理块：一个可复算的例子</a><a class="level-3" href="#bandwidth-vs-message-size">2.2 带宽是消息大小的函数</a><a class="level-3" href="#consolidated-io">2.3 consolidated I/O 与规范 host 布局</a><a class="level-3" href="#page-first-tradeoff">2.4 page_first 的反向代价</a><a class="level-3" href="#descriptor-stall">2.5 第五种粒度：描述符数单独决定提交停顿</a><a class="level-3" href="#object-count-cost">2.6 第三层的对象数：字节完全不变，TTFT 也会变</a><a class="level-2" href="#save-path">3. 保存路径：写也在关键路径上</a><a class="level-2" href="#load-and-overlap">4. 加载与重叠：异步不等于隐藏</a><a class="level-3" href="#buffer-worked-example">4.1 一个完整算例（推导）</a><a class="level-3" href="#load-vs-prefill-crossover">4.2 远端加载并不总是赢</a><a class="level-2" href="#inflight-states">5. in-flight 状态与三种异步失败</a><a class="level-3" href="#too-many">5.1 发得太多：提交停顿</a><a class="level-3" href="#too-conservative">5.2 发得太保守：请求护航</a><a class="level-3" href="#too-early">5.3 发得太早或没人持有：提升抖动</a><a class="level-3" href="#state-summary">5.4 归纳：in-flight 至少需要四个状态</a><a class="level-2" href="#prefetch-and-eviction">6. 预取与淘汰：决定质量的是“看得见多远的未来”</a><a class="level-3" href="#scheduler-aware">6.1 用调度器队列里的未来信息</a><a class="level-3" href="#hit-distribution">6.2 命中率要看落在哪一层</a><a class="level-3" href="#two-sources-of-future">6.3 两种未来信息：本地队列与全局事件</a><a class="level-3" href="#prefetch-budget">6.4 HiCache 的预取预算</a><a class="level-3" href="#position-encoding">6.5 “能搬运”不等于“能复用”</a><a class="level-2" href="#observability">7. 观测与故障：写路径全绿、命中为零</a><a class="level-2" href="#gains-and-versions">8. 收益怎么说，以及为什么数字会过期</a><a class="level-2" href="#exercises">练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#sources">来源与适用边界</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

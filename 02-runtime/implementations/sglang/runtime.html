@@ -154,19 +154,22 @@
     participant U as 用户
     participant H as HTTP / Tokenizer
     participant S as Scheduler
-    participant C as Prefix Cache
+    participant C as UnifiedRadixCache
     participant R as ModelRunner / GPU
     participant D as Detokenizer
 
     U-&gt;&gt;H: Prompt + Sampling Params
     H-&gt;&gt;H: 模板处理、分词、校验
     H-&gt;&gt;S: Tokenized Request
-    S-&gt;&gt;C: 查找可复用前缀
-    C--&gt;&gt;S: 命中长度、位置、可用状态
+    S-&gt;&gt;C: 排序用匹配（calc_priority）
+    C--&gt;&gt;S: num_matched_prefix_tokens（此时不加锁）
+    S-&gt;&gt;C: 准入时再匹配 + lock(last_node)
+    C--&gt;&gt;S: device_prefix_len / host_hit_length / 三个 NodeId
     S-&gt;&gt;S: 检查 token 预算与 KV 容量
-    opt 需要外部缓存
-        S-&gt;&gt;C: 发起加载
-        C--&gt;&gt;S: 数据就绪后允许使用
+    opt 需要从 host 回载（HiCache）
+        S-&gt;&gt;C: init_load_back(best_match_node, host_hit_length, mem_quota)
+        C--&gt;&gt;S: True = 已提交逐层 H2D；False = 放弃回载
+        C--&gt;&gt;R: layer_done_counter 逐层置位，attention 边收边算
     end
     S-&gt;&gt;R: Prefill 未命中的后缀
     R--&gt;&gt;S: Logits / 采样结果
@@ -180,9 +183,52 @@
         D--&gt;&gt;H: 文本增量
         H--&gt;&gt;U: 流式输出
     end
-    S-&gt;&gt;C: 完成请求，更新缓存与引用
+    S-&gt;&gt;C: checkpoint 入树、换锁、重复页归还
     S-&gt;&gt;S: 回收请求私有资源
-</code></pre></details></figure><p>Prefill 通常已产生首个输出 token 所需的 logits，不应统一把首 token 算作额外 Decode 步骤。图中没有展开 speculative、embedding、PD 等专用路径。</p>
+</code></pre></details></figure>
+<p>Prefill 通常已产生首个输出 token 所需的 logits，不应统一把首 token 算作额外 Decode 步骤。图中没有展开 speculative、embedding、PD 等专用路径。</p>
+<p>本页引用的源码路径都相对 SGLang 仓库的 <code>python/sglang/srt/</code>，基线 <code>8f44124e60</code>。</p>
+<h3 id="31-匹配发生三次职责不同">3.1 匹配发生多次，职责不同</h3>
+<p>一条请求在一轮里会被匹配不止一次，三个调用点都走同一个封装 <code>match_kv_cache()</code>：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>调用点</th>
+<th>目的</th>
+<th>是否建立引用保护</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SchedulePolicy.calc_priority</code>（排序前的批量匹配）</td>
+<td>拿到 <code>num_matched_prefix_tokens</code> 用于排序与准入估算</td>
+<td>否</td>
+</tr>
+<tr>
+<td><code>Req.init_next_round_input</code>（建 batch 时的每请求匹配）</td>
+<td>确定本轮真正的 <code>prefix_len</code> 与三个节点句柄</td>
+<td>否（匹配本身不加锁）</td>
+</tr>
+<tr>
+<td>准入提交时 <code>req.lock = tree_cache.lock(req.last_node)</code></td>
+<td>把匹配到的路径钉住，防止被淘汰</td>
+<td>是</td>
+</tr>
+</tbody>
+</table></div>
+<p>排序与准入之间请求没有持锁，所以中间发生的淘汰可以把刚才匹配到的节点收走——这就是“匹配到了但用不上”的真实来源，而不是某个随机抖动。调用点见 <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/common.py#L184-L232"><code>mem_cache/common.py:184-232</code></a>、<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/schedule_batch.py#L1178-L1191"><code>managers/schedule_batch.py:1178-1191</code></a>、<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/schedule_policy.py#L236-L242"><code>managers/schedule_policy.py:236-242</code></a>。</p>
+<p>匹配返回的不是索引张量，而是长度加三个 <code>NodeId</code>（整数句柄）。调用方要拿物理索引，得再走一次 <code>prefix_device_indices(req)</code>，它沿根路径把每个节点的 <code>value</code> 张量 <code>torch.cat</code> 起来，再截到 <code>req.prefix_len</code>（<code>mem_cache/unified_radix_cache.py:4961-4975</code>、<code>mem_cache/unified_cache/unified_tree_core.py:1235-1251</code>）。物理分页的四级映射见 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#3-地址映射与物理分页">KV 页：地址映射</a>。</p>
+<h3 id="32-外部缓存分支的就绪判据与放弃点">3.2 “需要外部缓存”这一支：就绪怎么判、失败怎么退</h3>
+<p>开了 HiCache 之后，匹配结果里 <code>host_hit_length &gt; 0</code>（或某个窗口、状态组件有 host 命中）会触发 <code>init_load_back(...)</code> → <code>load_back(node_id, mem_quota, req)</code>。这条路径有三个“就地放弃”的判据，<strong>任一成立就把刚加的两把锁都放掉并返回 <code>False</code></strong>（<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_radix_cache.py#L2396-L2432"><code>mem_cache/unified_radix_cache.py:2396-2432</code></a>）：</p>
+<ol>
+<li>要搬的 token 数 <code>kv_tokens</code> 小于 <code>max(1, load_back_threshold)</code>（<code>load_back_threshold</code> 硬编码为 <code>10</code>，见 <code>mem_cache/unified_radix_cache.py:654</code>），而且没有任何辅助组件的传输要做——搬 10 个 token 以下不值得一次 H2D 的固定开销。</li>
+<li><code>kv_tokens + result.delta &gt; mem_quota</code>：回载本身要占 device 行，超过调度器给的额度就不做。<code>result.delta</code> 是加锁时从“可淘汰”账挪到“受保护”账的 token 数。</li>
+<li><code>owner_rows_ready(...)</code> 为假：池里确实放不下，且淘汰之后仍放不下。</li>
+</ol>
+<p>还有一个只在特定硬件后端出现的放弃点：若配置了 <code>c128_attn_allocator</code>（NPU DSV4 的 <code>TREE_BLOCK</code> sidecar），在上面第 3 条之前还会先查一次 <code>ensure_c128_capacity</code>，不通过同样放掉两把锁并返回 <code>False</code>（<code>mem_cache/unified_radix_cache.py:2408-2421</code>）。</p>
+<p>放弃不等于请求失败。调度器拿到的 <code>req.prefix_len</code> 是 <strong>device 命中长度</strong>，与 host 命中是两个数；放弃回载只是让 host 那段不参与复用，请求按 device 命中长度继续 prefill 剩下的后缀。</p>
+<p>回载提交之后，“数据就绪”不是一个布尔开关，而是<strong>逐层计数</strong>：<code>start_loading()</code> 取一个 <code>producer_id</code>，H2D 在传输流上<strong>在 <code>range(transfer_layer_id_max)</code> 上</strong>逐层发拷贝，每层结束调一次 <code>on_layer_done(layer_id)</code> 推进 <code>layer_done_counter</code>，attention 因此可以边收边算，而不必等整个前缀搬完（<code>managers/cache_controller.py:1235-1282</code>、<code>mem_cache/l2_transfer.py:237-261</code>）。备份方向（D2H）没有这个需求，所以 <code>submit_device_to_host</code> 一次调用覆盖全部层（<code>mem_cache/l2_transfer.py:205-216</code>）。两个方向的不对称在 §6 再展开。</p>
+<p>更外一层的 L3（外部存储）预取另有停止策略，默认 <code>timeout</code>（<code>arg_groups/fields/memory.py:184-190</code>）：计时从第一次被阻塞的准入轮询开始，预算是 <code>prefetch_timeout_base + 页数 × 每页系数</code>，其中页数用整除截断（<code>mem_cache/unified_radix_cache.py:2820-2832</code>）。超时按已落地的页数截断复用范围，不是整请求失败。</p>
 <h2 id="4-三类运行时对象">4. 三类运行时对象</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -221,56 +267,347 @@
         result = run_batch(batch)
         process_batch_result(batch, result)
 </code></pre>
-<p>以上是伪代码，用于说明循环顺序，不是独立可运行程序。</p>
-<p>当前源码可从以下函数开始：</p>
-<ul>
-<li><code>event_loop_normal</code></li>
-<li><code>event_loop_overlap</code></li>
-<li><code>get_next_batch_to_run</code></li>
-<li><code>run_batch</code></li>
-<li><code>process_batch_result</code></li>
-</ul>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/scheduler.py">Scheduler 实现</a></p>
-<p>重叠循环会保留批次和结果队列，在 GPU 执行时推进部分 CPU 工作，并延后处理某些结果。需要关心：</p>
-<ol>
-<li>哪些结果是下一轮真正依赖的。</li>
-<li>哪些路径必须关闭或缩小 overlap。</li>
-<li>哪个 event/stream 保证读写顺序。</li>
-<li>旧 batch 引用何时可以释放。</li>
-<li>语法约束等采样依赖是否要求先处理上一轮结果。</li>
-</ol>
+<p>以上是伪代码，用于说明循环顺序，不是独立可运行程序。对应源码从 <code>event_loop_normal</code>、<code>event_loop_overlap</code>、<code>get_next_batch_to_run</code>、<code>run_batch</code>、<code>process_batch_result</code> 进入（<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/scheduler.py#L2166-L2272"><code>managers/scheduler.py:2166-2272</code></a>）。</p>
+<h3 id="51-重叠循环改变了什么">5.1 重叠循环把“处理上一批结果”推后到发射之后</h3>
+<p>重叠循环多了一个 <code>result_queue</code>。顺序是：收请求 → 选 batch → <code>run_batch(batch)</code> 发射到 GPU → 把 <code>(batch.copy(), result)</code> 压进队列 → <strong>然后</strong>处理上一批的结果 → 最后对本批做采样。</p>
 <pre><code class="language-text">概念时间线：
 
-CPU： [准备 batch n] [处理旧结果 / 准备后续工作] [处理 batch n 结果]
-GPU：                [执行 batch n...........] [执行下一批......]
+CPU： [准备 batch n] [发射 n] [处理 batch n-1 结果] [对 n 采样] [准备 n+1]
+GPU：            [执行 batch n ..........................]
 
+重叠的是 CPU 调度工作与 GPU 前向；GPU 的 forward_stream 上相邻批次仍然顺序执行。
 CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 </code></pre>
+<h3 id="52-下一轮真正依赖哪些结果">5.2 下一轮真正依赖上一批的哪些结果</h3>
+<p>源码给出的答案是两类，而不是“全部”：</p>
+<ol>
+<li><strong>哪些请求已经结束</strong>。<code>should_process_last_batch_early()</code> 的 docstring 写明提前处理的目的是“让它结束掉的请求永远不会被再发射一次”（<code>managers/scheduler.py:2277-2278</code>）。如果上一批的结果还没处理，调度器就可能把一个已经满足停止条件的请求再放进下一个 batch。</li>
+<li><strong>语法约束的状态机进度</strong>。该函数（<code>managers/scheduler.py:2274-2293</code>）的判断分三段：<code>last_batch is None</code> 直接返回假（<code>:2279-2280</code>）；再查一个由环境变量 <code>SGLANG_DISABLE_OVERLAP_AFTER_PREFILL</code> 打开的分支——上一批是 extend 时提前处理，为的是 TTFT（<code>:2282-2290</code>）；<strong>最后</strong>才返回 <code>last_batch.grammar_needs_sync()</code>（<code>:2292-2293</code>）。所以语法同步是最后一个返回分支，不是唯一条件。循环里对本批采样的那一行带着注释“It depends on the result of the last batch (e.g., grammar), so we run it after the last batch is processed”（<code>managers/scheduler.py:2264-2267</code>）：带语法约束时下一批的 bitmask 需要上一批已提交 token 推进过的 FSM，所以采样被排在“处理上一批结果”之后。</li>
+</ol>
+<p>注意这里的机制是<strong>插入一个同步点</strong>（提前处理上一批），不是关闭重叠；投机解码的 overlap 路径另有 <code>_advance_pending_grammar()</code>，把队列里尚未处理的 decode 结果先推进 FSM，让这段 CPU 工作与 target 的 verify 前向重叠（<code>managers/scheduler.py:2295-2303</code>）。</p>
+<h3 id="53-哪些路径必须关闭-overlap">5.3 哪些路径会把 overlap 直接关掉</h3>
+<p>这不是靠经验判断的，启动参数的后处理里有明确的覆盖点：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>条件</th>
+<th>结果</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pp_size &gt; 1</code>（流水并行）</td>
+<td><code>disable_overlap_schedule = True</code></td>
+<td><code>arg_groups/overrides.py:1879-1884</code></td>
+</tr>
+<tr>
+<td>diffusion LLM（<code>dllm_algorithm</code> 非空）</td>
+<td>同上</td>
+<td><code>arg_groups/overrides.py:1974-1983</code></td>
+</tr>
+<tr>
+<td>embedding 模型用 sparse head</td>
+<td>同上</td>
+<td><code>arg_groups/overrides.py:1038-1046</code></td>
+</tr>
+<tr>
+<td><strong>开启 Radix Cache 的</strong> Mamba 类模型，且 <code>mamba_radix_cache_strategy == "auto"</code> 时落到 <code>no_buffer</code></td>
+<td><code>mamba_radix_cache_strategy = "no_buffer"</code> 且 <code>disable_overlap_schedule = True</code></td>
+<td><code>arg_groups/overrides.py:454-488</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>最后一条有两道前置条件，都写在同一个后处理函数里（<code>arg_groups/overrides.py:454-488</code>）：模型必须真的走 Mamba 前缀缓存，否则函数直接返回空（<code>:470-472</code>）；并且<strong>不能关掉 Radix Cache</strong>——<code>if view.disable_radix_cache: return {}</code>（<code>:474-475</code>）。所以带 <code>--disable-radix-cache</code> 的部署不会因为这条规则被关掉 overlap。满足前提后，只有 <code>mamba_radix_cache_strategy == "auto"</code> 才自动决策：若“想要重叠调度或想要分页（<code>page_size &gt; 1</code>）”且该模型支持 <code>extra_buffer</code>，选 <code>extra_buffer</code>；否则落到 <code>no_buffer</code> 并顺带把 <code>disable_overlap_schedule</code> 置真（<code>:478-487</code>）。</p>
+<p>因果要说准。§5.1 已经说明 overlap 是<strong>让 CPU 准备下一批与 GPU 执行当前批重叠</strong>，GPU 的 <code>forward_stream</code> 上相邻批次仍然顺序执行，<strong>不存在两次前向同时写同一份递归状态</strong>。需要 <code>extra_buffer</code> 的原因在缓存侧：开启 Mamba 前缀缓存后，树里要保留可复用的状态检查点，而请求自己的递归状态还在被继续推进，额外的状态槽位正是用来把“树持有的检查点”与“在飞请求正在写的状态”分开（分页也有同样的需求，所以 <code>wants_paging</code> 与 <code>wants_overlap</code> 并列）。没有这份 buffer，就只能退回 <code>no_buffer</code> 并关掉重叠调度，以简化这两者的时序。</p>
+<h3 id="54-哪个-event-保证读写顺序">5.4 哪个 event/stream 保证读写顺序</h3>
+<p>重叠带来的具体风险是：<strong>调度线程认为某段 KV 已经没人用了，而前向线程还在写它</strong>。缓存控制器为此设了两道 fence，源码注释直说这是防内存损坏，不是性能优化：</p>
+<ul>
+<li>备份（D2H）提交前：<code>device_to_host_stream.wait_stream(write_fence_stream)</code>。注释给的场景是“重叠调度下一个已完成的请求正在被缓存，而下一次前向还在写它的最后一个 token”（<code>managers/cache_controller.py:1100-1107</code>）。</li>
+<li>回载（H2D）提交前：<code>host_to_device_stream.wait_stream(load_fence_stream)</code>，因为被回收的页可能仍被前向线程写（<code>managers/cache_controller.py:1246-1252</code>）。</li>
+</ul>
+<p>调度侧还有一道 <code>_apply_war_barrier()</code>：让 <code>schedule_stream</code> 上后续的写等在本次前向的共享读之后（<code>managers/scheduler.py:2149-2160</code>）。另外分页 allocator 里被释放的页在 <code>need_sort</code> 模式下先进 <code>staged_pages</code>，只有在分配压力逼着合并时才 <code>_staged_guard_event.synchronize()</code>，把在飞的 KV 写等掉（<code>mem_cache/allocator/paged.py:172-188</code>）。</p>
+<p>“旧 batch 引用何时可以释放”由此得到答案：<code>result_queue</code> 里存的是 <code>batch.copy()</code>，在 <code>process_batch_result</code> 处理完之后出队；而物理页的释放还要再等上面这些 event，两件事不是一回事。</p>
 <h2 id="6-内存与缓存分层">6. 内存与缓存分层</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TD
-    S[&quot;Scheduler / ModelRunner / Attention backend&quot;] --&gt; A[&quot;allocation.py&lt;br/&gt;批次级分配策略&quot;]
-    A --&gt; H[&quot;hybrid_cache&lt;br/&gt;按 layer 路由不同状态池&quot;]
-    H --&gt; AL[&quot;allocator&lt;br/&gt;空闲 slot 索引&quot;]
-    AL --&gt; P[&quot;pool&lt;br/&gt;GPU 张量与物理布局&quot;]
-    P &lt;--&gt;|&quot;H2D / D2H&quot;| PH[&quot;pool_host&lt;br/&gt;Host 镜像&quot;]
-    PH &lt;--&gt;|&quot;读写对象&quot;| ST[&quot;storage&lt;br/&gt;外部后端&quot;]
-    RC[&quot;Prefix cache&lt;br/&gt;保留、匹配、共享、淘汰策略&quot;] --&gt; AL
+    S[&quot;Scheduler / ModelRunner / Attention backend&quot;] --&gt; A[&quot;allocation.py&lt;br/&gt;批次级助手：alloc_for_extend / alloc_for_decode_default&quot;]
+    A --&gt; KS[&quot;kv_storage_of(...)&lt;br/&gt;StaticKVStorage / KVStorage&lt;br/&gt;take_tokens / take_extend / take_decode&quot;]
+    KS --&gt;|&quot;make_room 回调&quot;| RC[&quot;UnifiedRadixCache&lt;br/&gt;evict_for_alloc(KVDemand)&quot;]
+    KS --&gt; AL[&quot;allocator&lt;br/&gt;free_pages 页表、alloc_extend / alloc_decode&quot;]
+    AL --&gt; P[&quot;pool&lt;br/&gt;各层 K/V 张量与物理布局&quot;]
+    A --&gt; RT[&quot;ReqToTokenPool&lt;br/&gt;req_to_token: (size+1) x max_context_len, int32&quot;]
+    RC --&gt; AL
+    P &lt;--&gt;|&quot;逐层 H2D / 全层 D2H&quot;| PH[&quot;pool_host&lt;br/&gt;Host 镜像&quot;]
+    PH &lt;--&gt;|&quot;读写对象&quot;| ST[&quot;storage&lt;br/&gt;外部后端（L3）&quot;]
     RC --&gt; PH
     RC --&gt; ST
-</code></pre></details></figure><p>构建层还负责形状、容量、dtype 与对象创建。不能让底层 pool 反过来承担所有调度和命中策略。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/README.md">内存模块分层说明</a></p>
+</code></pre></details></figure>
+<p>这张图的要点不是“六层各做一点”，而是中间那一层 <code>KVStorage</code> 把<strong>“先腾地方，再分配”这个顺序固定了下来</strong>：分配助手把 <code>make_room</code> 作为回调传下去，<code>take_*</code> 在调 allocator 之前先调它，而 <code>make_room</code> 的实现就是去前缀树里淘汰。于是前缀缓存不是旁路的“策略模块”，它是分配路径上的一环。</p>
+<h3 id="61-decode-需要新-slot-的完整调用链">6.1 “Decode 需要一个新 slot”沿调用链走一遍</h3>
+<p>按源码顺序，<code>page_size &gt; 1</code> 的分页路径是：</p>
+<ol>
+<li><code>alloc_for_decode_default(batch, token_per_req)</code> 先 <code>batch.maybe_evict_swa()</code>，释放已经滑出窗口的 SWA token（<code>mem_cache/allocation.py:678-686</code>）。</li>
+<li>取 <code>last_loc = req_to_token[req_pool_indices, seq_lens - 1]</code>——每个请求当前最后一个 token 的物理索引，kernel 要靠它判断新 token 是续在同一页还是必须开新页（<code>mem_cache/allocation.py:696-698</code>）。</li>
+<li><code>alloc_paged_token_slots_decode(...)</code> → <code>_storage(tree_cache).take_decode(...)</code>。</li>
+<li><code>StaticKVStorage.take_decode</code> 第一件事是 <code>make_room(len(seq_lens) * allocator.page_size)</code>，注释写明这是“假设每个请求都要新开一页”的高估（<code>mem_cache/static_kv_storage.py:383-385</code>）。</li>
+<li><code>make_room</code> → <code>evict_from_tree_cache</code> → allocator 的 <code>evict_to_free_tokens</code>。注意这里有一个短路：<strong>只有 <code>available_size() &lt; num_tokens</code> 时才真的去淘汰</strong>（<code>mem_cache/allocator/base.py:246-259</code>），所以高估的腾空量在池子宽裕时完全没有代价。</li>
+<li>真要淘汰时 → <code>tree_cache.evict_for_alloc(KVDemand(full_tokens=n))</code> → <code>evict_pool_shortfalls</code> 算出缺口 → <code>_evict_device_walk</code> 走淘汰堆（§7 与 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#57-淘汰演练">淘汰演练</a>）。</li>
+<li><code>allocator.alloc_decode(seq_lens, seq_lens_cpu, last_loc)</code>：<strong>先</strong>按最坏上界 <code>bs &gt; len(free_pages)</code>（每个请求至多开一页）判断要不要 <code>merge_and_sort_free()</code>——<code>need_sort</code> 时正是在这里 <code>_staged_guard_event.synchronize()</code>，把在飞的 KV 写等掉；<strong>再</strong>调 <code>get_num_new_pages(..., decode=True)</code> 算精确新页数，若精确值仍大于 <code>len(free_pages)</code> 就返回 <code>None</code>。之后才由 Triton <code>alloc_decode_kernel</code> 或 naive 版填 <code>out_indices</code>，最后 <code>free_pages = free_pages[num_new_pages:]</code>（<code>mem_cache/allocator/paged.py:287-333</code>，先后顺序见 <code>:298-308</code>）。</li>
+<li>回到助手，<code>req_to_token_pool.write((req_pool_indices, locs), out_cache_loc.to(torch.int32))</code>，把物理索引写进请求行（<code>mem_cache/allocation.py:716-718</code>）。</li>
+</ol>
+<p><strong>这一步里没有 H2D</strong>：decode 的新 slot 是纯 device 分配。H2D 只在回载路径出现（§3.2、§6.4）。</p>
+<h3 id="62-两笔独立的显存-req_to_token-与-kv-池">6.2 两笔独立的显存：<code>req_to_token</code> 与 KV 池</h3>
+<p><code>ReqToTokenPool</code> 的 <code>req_to_token</code> 是一张 <code>int32</code> 的 device 张量，形状 <code>(size + 1, max_context_len)</code>；第 0 行是 padding 行，因为 CUDA Graph 补齐批次时 <code>req_pool_indices</code> 默认是 0，落到这一行的读写不伤人；空闲槽位是 <code>list(range(1, size + 1))</code>（<code>mem_cache/memory_pool.py:414-424</code>）。它和 KV 池是两笔独立开销：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>M</mi><mtext>req_to_token</mtext></msub>
+  <mo>=</mo>
+  <mo stretchy="false">(</mo><msub><mi>R</mi><mtext>max</mtext></msub><mo>+</mo><mn>1</mn><mo stretchy="false">)</mo>
+  <mo>×</mo><msub><mi>L</mi><mtext>ctx</mtext></msub>
+  <mo>×</mo><mn>4</mn><mtext> B</mtext>
+</math>
+</div>
+<p>代入 <code>--max-running-requests 256</code>、<code>max_context_len = 32768</code>：<math xmlns="http://www.w3.org/1998/Math/MathML"><mo stretchy="false">(</mo><mn>256</mn><mo>+</mo><mn>1</mn><mo stretchy="false">)</mo><mo>×</mo><mn>32768</mn><mo>×</mo><mn>4</mn></math> = 33 685 504 B = 32.125 MiB。这笔钱和 KV 内容无关，纯粹是索引表；把 <code>max_context_len</code> 翻到 131072 就是 128.5 MiB。它不随 KV dtype 变化，也不能用“显存减权重”的估算覆盖掉。</p>
+<p>allocator 侧的可用量则以 token 为单位：<code>available_size() = (len(free_pages) + num_staged_pages) * page_size</code>（<code>mem_cache/allocator/paged.py:166-167</code>）。<code>free_pages</code> 存的是 <code>int64</code> 的<strong>页号</strong>，初值 <code>arange(1, num_pages + 1)</code>——和请求表一样，<strong>页 0 保留做 padding</strong>（<code>mem_cache/allocator/paged.py:406-410</code>；<code>page_size = 1</code> 的 <code>TokenToKVPoolAllocator</code> 同样从 1 开始，<code>mem_cache/allocator/token.py:42-46</code>）。</p>
+<h3 id="63-腾空量与实际占用量的差">6.3 腾空量是高估，实际占用要另算</h3>
+<p>extend 与 decode 的腾空量都是“假设每个请求都要新开一页”：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>路径</th>
+<th>传给 <code>make_room</code> 的 token 数</th>
+<th>实际新占页数</th>
+<th>出处</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>extend</td>
+<td><code>extend_num_tokens + bs × page_size × shard_size</code>（非页交错分片时 <code>shard_size = 1</code>）</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><munderover><mo movablelimits="false">∑</mo><mi>i</mi><mi>B</mi></munderover><mo stretchy="false">(</mo><mo>⌈</mo><msub><mi>S</mi><mi>i</mi></msub><mo>/</mo><mi>P</mi><mo>⌉</mo><mo>−</mo><mo>⌈</mo><msub><mi>F</mi><mi>i</mi></msub><mo>/</mo><mi>P</mi><mo>⌉</mo><mo stretchy="false">)</mo></math></td>
+<td><code>mem_cache/static_kv_storage.py:297-313</code>；<code>mem_cache/utils.py:241-246</code></td>
+</tr>
+<tr>
+<td>decode</td>
+<td><code>bs × page_size</code></td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>|</mo><mrow><mo>{</mo><mi>i</mi><mo>:</mo><msub><mi>S</mi><mi>i</mi></msub><mo>mod</mo><mi>P</mi><mo>=</mo><mn>1</mn><mo>}</mo></mrow><mo>|</mo></mrow></math></td>
+<td><code>mem_cache/static_kv_storage.py:383-385</code>；<code>mem_cache/utils.py:236-239</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>其中 <var>P</var> 是 <code>page_size</code>，<var>F</var><sub>i</sub> 是请求 <var>i</var> 的前缀长度，<var>S</var><sub>i</sub> 是扩展后的序列长度，<var>B</var> 是批大小。decode 那一行的判据读作：<strong>只有新长度对页大小取模等于 1 的请求才跨进新页</strong>（因为前缀长度正好是 <code>seq_len - 1</code>）。</p>
+<p>代入两组数字：</p>
+<ul>
+<li><strong>Decode，<code>page_size = 64</code>、<code>bs = 32</code>、<code>token_per_req = 1</code></strong>：腾空请求 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>32</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>2048</mn></math> 个 token（等于 32 页）；实际写进 <code>out_cache_loc</code> 的只有 32 个 slot；实际从 <code>free_pages</code> 扣掉的页数是“新长度 ≡ 1 (mod 64) 的请求个数”，取值范围 0 到 32，长度分布均匀时期望约 0.5 页。<strong>最坏情况 32 页、常态 0 到 1 页，而请求的是 32 页。</strong>这个高估之所以可以接受，正是因为 §6.1 第 5 步的短路：池子够用时它一个节点都不淘汰。</li>
+<li><strong>Extend，<code>page_size = 64</code>、<code>bs = 8</code>、每个请求前缀 1000、扩展到 1500</strong>：<code>extend_num_tokens = 8 × 500 = 4000</code>，腾空请求 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>4000</mn><mo>+</mo><mn>8</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>4512</mn></math> 个 token。实际新页数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mo stretchy="false">(</mo><mo>⌈</mo><mn>1500</mn><mo>/</mo><mn>64</mn><mo>⌉</mo><mo>−</mo><mo>⌈</mo><mn>1000</mn><mo>/</mo><mn>64</mn><mo>⌉</mo><mo stretchy="false">)</mo><mo>=</mo><mn>8</mn><mo>×</mo><mo stretchy="false">(</mo><mn>24</mn><mo>−</mo><mn>16</mn><mo stretchy="false">)</mo><mo>=</mo><mn>64</mn></math> 页 = 4096 token，比腾空量少 416 个 token。kernel 用的严格上界是 <code>extend_num_tokens // page_size + bs + 1 = 4000 // 64 + 8 + 1 = 71</code> 页，确实 ≥ 64（<code>mem_cache/allocator/paged.py:229-231</code>）。</li>
+</ul>
+<p>上界存在的理由在注释里：Triton 版和 naive 版 kernel 在 <code>free_pages</code> 不够深时都会越界读（一个真越界、一个把行夹到重复），所以上界不够用时必须先付精确计数的代价（<code>mem_cache/allocator/paged.py:235-248</code>）。这也是为什么 <code>get_num_new_pages</code> 坚持用 CPU 张量——避免为了算一个标量去同步 GPU（<code>mem_cache/utils.py:229-234</code>）。</p>
+<h3 id="64-加载逐层备份全层两处-fence">6.4 加载逐层、备份全层，以及两处 fence</h3>
+<p>回载与备份的物理落点不对称，而且这个不对称是有理由的：</p>
+<ul>
+<li><strong>H2D 逐层</strong>：<code>submit_host_to_device</code> 在 <code>for layer_id in range(transfer_layer_id_max)</code> 里逐层调 <code>host_pool.load_to_device_per_layer_physical(...)</code>，每层结束回调一次 <code>on_layer_done</code>（<code>mem_cache/l2_transfer.py:218-262</code>）。目的是让 attention 在第 k 层只等第 k 层的数据。</li>
+<li><strong>D2H 全层</strong>：<code>submit_device_to_host</code> 一次调 <code>host_pool.backup_from_device_all_layer_physical(...)</code>（<code>mem_cache/l2_transfer.py:205-216</code>）。备份没有“边收边算”的消费者，拆成逐层只会增加提交次数。</li>
+</ul>
+<p>两处 fence 已在 §5.4 列出：写出前等 <code>write_fence_stream</code>，加载前等 <code>load_fence_stream</code>。把它们放在这一节再提一次的理由是，fence 的两侧分别是<strong>池层</strong>（谁在写物理页）和<strong>控制器层</strong>（谁在搬这些页），而不是两个 CUDA stream 的随意串联。</p>
+<p>具体的 host pool 子类按模型与布局选：<code>MHATokenToKVPoolHost</code>、<code>MLATokenToKVPoolHost</code>、<code>MambaPoolHost</code>、<code>UnifiedPageEnvelopeHostPool</code> 等，抽象基类是 <code>HostKVCache</code>（<code>mem_cache/pool_host/base.py</code>）。布局差异与跨实例复用的限制见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存</a>。</p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/README.md">内存模块分层说明</a>（源码基线 SGLang <code>8f44124e60</code>）。</p>
 <h2 id="7-unified-cache-的结构">7. Unified Cache 的结构</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
-    C[&quot;UnifiedRadixCache&lt;br/&gt;控制器：执行 pool / host I/O 与延迟动作&quot;] --&gt; T[&quot;UnifiedTreeCore&lt;br/&gt;逻辑树、计数器、淘汰候选&quot;]
-    T --&gt; F[&quot;FullComponent&quot;]
-    T --&gt; S[&quot;SWAComponent&quot;]
-    T --&gt; M[&quot;MambaComponent&quot;]
-    F --&gt; P[&quot;各自的索引、锁引用、有效性与物理资源&quot;]
+    C[&quot;UnifiedRadixCache&lt;br/&gt;控制器：执行 pool / host I/O 与延迟动作&quot;] --&gt; B{&quot;tree_core_registry&lt;br/&gt;SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND&lt;br/&gt;默认 rust&quot;}
+    B --&gt;|&quot;默认&quot;| RU[&quot;Rust 端口&lt;br/&gt;rust_tree_core/adapter.py&quot;]
+    B --&gt;|&quot;不兼容时回落&quot;| PY[&quot;UnifiedTreeCore（Python）&lt;br/&gt;逻辑树、计数器、淘汰候选&lt;br/&gt;语义参考实现&quot;]
+    PY --&gt; F[&quot;TREE_TOKEN 槽位&lt;br/&gt;FullComponent&quot;]
+    PY --&gt; S[&quot;TREE_WINDOW 槽位（可多个）&lt;br/&gt;SWAComponent&quot;]
+    PY --&gt; M[&quot;TREE_STATE 槽位&lt;br/&gt;MambaComponent&quot;]
+    PY --&gt; K[&quot;TREE_BLOCK 槽位&lt;br/&gt;硬件后端的 sidecar&quot;]
+    F --&gt; P[&quot;各自的 value / host_value / lock_ref / host_lock_ref&quot;]
     S --&gt; P
     M --&gt; P
-</code></pre></details></figure><p>核心思想是“树决定，控制器执行”。逻辑树维护前缀结构；组件处理状态差异；控制器协调实际资源和 I/O。</p>
-<p>Full、SWA、Mamba 的淘汰数据结构和规则不完全相同。当前组件文档指出 Full 使用可淘汰叶集合，辅助组件有自己的 LRU；不应把所有组件概括为同一个简单 LRU。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/unified_cache/components/README.md">组件架构与 API</a></p>
+    K --&gt; P
+    C &lt;--&gt; HC[&quot;HybridCacheController&lt;br/&gt;L2 / L3 队列与完成回执&quot;]
+</code></pre></details></figure>
+<p>核心思想仍是“树决定，控制器执行”：逻辑树维护前缀结构与淘汰候选，组件处理各类状态的差异，控制器协调物理资源和 I/O。有两件事必须先讲清楚，否则后面的行号都对不上实际执行体。</p>
+<h3 id="71-默认路径是-unifiedradixcache而且树核心默认是-rust-端口">7.1 默认路径是 UnifiedRadixCache，而且树核心默认是 Rust 端口</h3>
+<p>第一，<code>RadixCache</code> 不是默认实现。缓存选择链的兜底分支是 <code>create_unified_radix_cache(ctx)</code>（<code>mem_cache/registry.py:84-152</code>）；<code>RadixCache</code> 只剩三个落点：FlexKV 后端的基类、纯 SWA 模型 <code>PureSWARadixCache</code> 的基类、以及 <code>SchedulePolicy</code> 里用来做批内前缀去重的“模拟树”。读 <code>mem_cache/radix_cache.py</code> 的四个操作，读到的是<strong>参考实现</strong>。</p>
+<p>第二，连默认的树核心都不是 Python。<code>select_tree_core_backend</code> 读环境变量 <code>SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND</code>，默认 <code>"rust"</code>；Python 实现要在以下条件之一成立时才被选中（<code>mem_cache/unified_cache/tree_core_registry.py:68-128</code>）：</p>
+<ul>
+<li>开了 session-aware caching；</li>
+<li>树里有<strong>多个</strong> window 槽位（原生核心只保留一个）；</li>
+<li>有原生核心不认识的槽位家族，或者配置了自定义组件类；</li>
+<li>平台不是 Linux，或设备不是 cpu/cuda；</li>
+<li>PyTorch 版本在 Rust 核心支持区间之外；</li>
+<li>Rust 扩展既没有预编译也没有可用工具链。</li>
+</ul>
+<p>所以本页和 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练</a> 里的行号都指向 Python 的 <code>mem_cache/unified_cache/unified_tree_core.py</code>：它是<strong>可读的语义定义</strong>，线上默认跑的是行为对应的 Rust 端口。两者是否逐项等价，本资料未核对。</p>
+<h3 id="72-组件不是固定三种而是按槽位家族分配">7.2 组件不是固定三种，而是按槽位家族分配</h3>
+<p><code>create_unified_radix_cache</code> 从 <code>kv_storage_of(...).tree_slots()</code> 取出 <code>TreeSlot</code> 列表写进 <code>params.tree_slots</code>（<code>mem_cache/registry.py:184-207</code>），家族有四个：<code>TREE_TOKEN</code>（整段 KV）、<code>TREE_WINDOW</code>（滑动窗口，<strong>可以有多个</strong>）、<code>TREE_STATE</code>（递归状态检查点）、<code>TREE_BLOCK</code>（硬件后端的 sidecar）。<code>ComponentType</code> 退化成一个整数槽位 id，节点的 <code>component_data</code> 是按 id 索引的列表。因此“Full / SWA / Mamba 三个组件”在新基线应读作“token / window（可多个）/ state / block 四个家族”。</p>
+<p>它们的淘汰数据结构不同：Full 用 <code>evictable_device_leaves</code> 这个可淘汰叶集合，辅助组件各有自己的 LRU 链。不应把所有组件概括为同一个简单 LRU。</p>
+<h3 id="73-命中折叠沿路径逐节点取交集">7.3 命中折叠：沿路径逐节点取交集后的最深接受点</h3>
+<p>多组件共存时，“共同可用前缀”的计算点很明确：<code>_match_prefix_helper</code> 下行到每个节点，对<strong>全部</strong>组件的 validator 求值，<code>all(...)</code> 全真才更新 <code>best_match_node</code>（<code>mem_cache/unified_cache/unified_tree_core.py:1038-1056</code>）。这不是“取各组件命中长度的最小值”，而是沿路径逐节点取交集，再取其中<strong>最深</strong>的接受点。</p>
+<p>写法上有个细节值得注意：源码是 <code>all([validator(node) for validator in validators])</code>——先把列表构造完再求 <code>all</code>，<strong>不短路</strong>。这是刻意的，因为 SWA 的 validator 是有状态的，必须看到路径上的每一个节点。</p>
+<p>三类 validator 的判据（<code>mem_cache/unified_cache/components/full.py:112-123</code>、<code>mem_cache/unified_cache/components/swa.py:312-332</code>、<code>mem_cache/unified_cache/components/mamba.py:184-198</code>）：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>device-only 判据</th>
+<th>允许 host 时的判据</th>
+<th>是否有状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FULL（TREE_TOKEN）</td>
+<td><code>value is not None</code></td>
+<td><code>value is not None or node.backuped</code></td>
+<td>否</td>
+</tr>
+<tr>
+<td>SWA（TREE_WINDOW）</td>
+<td>没有 device 值 → 累计归零；有值 → 累计 += <code>len(node.key)</code>，返回<strong>累计 ≥ 窗口长度</strong></td>
+<td>host 墓碑也算有数据</td>
+<td><strong>是</strong></td>
+</tr>
+<tr>
+<td>MAMBA（TREE_STATE）</td>
+<td><code>value is not None</code>（<strong>非 host-only checkpoint 模式</strong>；<code>_mamba_host_only_checkpoint()</code> 为真时 device-only 也接受 <code>host_value is not None</code>，见 <code>mem_cache/unified_cache/components/mamba.py:188-198</code>）</td>
+<td><code>value is not None or host_value is not None</code></td>
+<td>否</td>
+</tr>
+</tbody>
+</table></div>
+<p>SWA 那一行是整节里最容易读错的地方，所以把它的判据写成式子。<strong>当路径上已经出现过一次 SWA 数据缺口之后</strong>，设从最近一次缺口之后到候选节点 <var>n</var> 的那些节点为 <var>R</var>(n)，窗口长度为 <var>W</var>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <mtext>SWA 接受 </mtext><mi>n</mi>
+  <mo>⟺</mo>
+  <munder><mo movablelimits="false">∑</mo><mrow><mi>m</mi><mo>∈</mo><mi>R</mi><mo stretchy="false">(</mo><mi>n</mi><mo stretchy="false">)</mo></mrow></munder>
+  <mrow><mo>|</mo><mtext>key</mtext><mo stretchy="false">(</mo><mi>m</mi><mo stretchy="false">)</mo><mo>|</mo></mrow>
+  <mo>≥</mo><mi>W</mi>
+</math>
+</div>
+<p>两个补充条件。其一，上面的限定不可省：累计变量的<strong>初值是无穷大</strong>（<code>state = {"len": float("inf")}</code>，<code>mem_cache/unified_cache/components/swa.py:317</code>），语义是“还没遇到窗口数据的缺口”——在第一次缺口出现之前判据恒成立，如果从根起一路都有 SWA 数据（例如整条前缀短于一个窗口，从未被裁剪过），SWA 就不构成约束，每个节点都被接受。其二，当节点的 SWA 数据两层都缺时，如果这棵树<strong>并不拥有</strong>该 SWA 状态（逐请求 ring、或只有 draft 使用的分页 SWA），<code>gates_prefix_match</code> 为假，validator 直接放行；树拥有窗口状态时默认 <code>swa_gates_prefix_match = True</code>（<code>mem_cache/cache_init_params.py:60-63</code>、<code>mem_cache/kv_cache_builder.py:412-421</code>）。</p>
+<h3 id="74-一个可手推的折叠算例">7.4 一个可手推的折叠算例</h3>
+<p>设定：Full + SWA + Mamba 混合模型，<code>page_size = 1</code>（Mamba 组件在没有 extra buffer 时强制 1，<code>mem_cache/unified_cache/components/mamba.py:93-96</code>），SWA 窗口 <var>W</var> = 8 token，Mamba 检查点间隔 8，故检查点网格 <code>lcm(8, 1) = 8</code>（<code>mem_cache/unified_cache/components/mamba.py:101-103</code>）。关闭 HiCache，所以只有 device 一层。树上有一条链，四个节点各 4 个 token：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>节点</th>
+<th>key 长度</th>
+<th>覆盖 token</th>
+<th>FULL value</th>
+<th>SWA value</th>
+<th>STATE value</th>
+<th>为什么是这样</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>4</td>
+<td>1–4</td>
+<td>有</td>
+<td>无</td>
+<td>无</td>
+<td>离窗口尾部 &gt; 8，SWA 槽位已被 <code>free_out_of_window_slots</code> 释放；深度 4 不在网格 8 上</td>
+</tr>
+<tr>
+<td>B</td>
+<td>4</td>
+<td>5–8</td>
+<td>有</td>
+<td>无</td>
+<td>有</td>
+<td>同上出窗；深度 8 命中网格，保存了一个状态检查点</td>
+</tr>
+<tr>
+<td>C</td>
+<td>4</td>
+<td>9–12</td>
+<td>有</td>
+<td>有</td>
+<td>无</td>
+<td>在最后 8 个 token 内，窗口数据保留；深度 12 不在网格上</td>
+</tr>
+<tr>
+<td>D</td>
+<td>4</td>
+<td>13–16</td>
+<td>有</td>
+<td>有</td>
+<td>有</td>
+<td>同上保留；深度 16 命中网格</td>
+</tr>
+</tbody>
+</table></div>
+<p>SWA 数据必然是路径上的一段<strong>后缀</strong>（释放是从最旧的 token 开始的），状态检查点只可能落在网格深度上——表里的分布不是随手设的。传入 <code>match_prefix</code> 的匹配 key 是这 16 个 token（例如请求输入长度 ≥ 17，这样 <code>input_len − 1</code> 的上限在此不构成约束）。逐节点求值：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>节点</th>
+<th>FULL</th>
+<th>SWA 累计 / 判定</th>
+<th>STATE</th>
+<th><code>all()</code></th>
+<th><code>best_match_node</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>真</td>
+<td>无数据 → 累计归 0；<code>gates</code> 为真 → <strong>假</strong></td>
+<td>假</td>
+<td>假</td>
+<td>仍为 root</td>
+</tr>
+<tr>
+<td>B</td>
+<td>真</td>
+<td>无数据 → 累计归 0 → <strong>假</strong></td>
+<td>真</td>
+<td>假</td>
+<td>仍为 root</td>
+</tr>
+<tr>
+<td>C</td>
+<td>真</td>
+<td>累计 0 + 4 = 4 &lt; 8 → <strong>假</strong></td>
+<td>假</td>
+<td>假</td>
+<td>仍为 root</td>
+</tr>
+<tr>
+<td>D</td>
+<td>真</td>
+<td>累计 4 + 4 = 8 ≥ 8 → <strong>真</strong></td>
+<td>真</td>
+<td><strong>真</strong></td>
+<td><strong>D</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>结果（<code>_match_post_processor</code>，<code>mem_cache/unified_cache/unified_tree_core.py:1160-1224</code>）：</p>
+<ul>
+<li><code>value</code> 列表在下行时逐节点追加未被淘汰的 FULL device 值，接受点 D 处 <code>best_match_device_value_len = 4</code>；</li>
+<li><code>device_prefix_len = 4 + 4 + 4 + 4 = 16</code>（只数接受点之前的 chunk）；</li>
+<li><code>full_kv_hit_length = 16</code>（每个节点的 <code>prefix_len</code> 之和，与接受与否无关）；</li>
+<li><code>host_hit_length = 0</code>、<code>window_host_hit_lengths = {SWA: 0}</code>（没开 HiCache，没有 host 值）；</li>
+<li><code>swa_branching_seqlen</code>：<code>swa_boundary_len = 16 + 0 = 16</code>，<code>aligned_seqlen = 16</code>，不满足 <code>&gt; 16</code> → <code>None</code>；</li>
+<li><code>mamba_branching_seqlen = branching_checkpoint_depth(16, 16, 8)</code>：<code>16 // 8 × 8 = 16</code>，不满足 <code>&gt; 16</code> → <code>None</code>（<code>mem_cache/unified_cache/components/mamba.py:68-74</code>）。</li>
+</ul>
+<p><strong>现在把 SWA 的尾部再裁短一节</strong>：假设 C 的窗口槽位也已被释放（另一个请求的 decode 推进后 <code>maybe_evict_swa</code> 收走了它），只有 D 还有 SWA 数据。重算 SWA 一列：A 归零、B 归零、C 归零（无数据）、D 累计 0 + 4 = 4 &lt; 8 → 假。于是<strong>四个节点全部被拒，<code>best_match_node</code> 停在 root，<code>device_prefix_len = 0</code></strong>——尽管这 16 个 token 的 Full KV 一个都没丢，仍在 GPU 上。</p>
+<p>这就是 SWA validator 的反直觉之处：它要求的不是“窗口内的数据还在”，而是<strong>从候选边界往根方向累计的窗口数据必须满一个完整窗口</strong>，所以它只会接受足够深的节点；一旦窗口尾部被裁到不足一个窗口，整条路径都不可接受。此时 <code>swa_branching_seqlen</code> 变成 <code>aligned_seqlen = 16</code>（因为 <code>16 &gt; swa_boundary_len = 0</code>），它的作用是把“Full KV 其实命中到 16”这个事实记下来，供后续插入在该位置分支（<code>mem_cache/unified_cache/components/swa.py:344-350</code>）。</p>
+<h3 id="75-开了-hicache-之后有哪些不同以及一个已知限制">7.5 开了 HiCache 之后有哪些不同，以及一个已知限制</h3>
+<p>开 HiCache 时树核心同时维护<strong>两套</strong> validator：一套允许 host（决定 <code>best_match_node</code>，给 L3 预取当锚点），一套只看 device（决定 <code>best_match_device_node</code> 与调度器拿到的 <code>device_prefix_len</code>），见 <code>mem_cache/unified_cache/unified_tree_core.py:1028-1055</code>。相应地：</p>
+<ul>
+<li>下行时的剪枝条件是 <code>child.evicted and not child.backuped</code>——device 空但 host 有备份的节点仍可继续往下走（<code>mem_cache/unified_cache/unified_tree_core.py:1060-1062</code>）；</li>
+<li><code>value</code> 列表只追加 <strong>未被淘汰</strong>节点的 device 值（<code>mem_cache/unified_cache/unified_tree_core.py:1073-1074</code>），所以 <code>device_prefix_len</code> 天然不会把 host-only 的段算进去；</li>
+<li>FULL 的 finalize 从 <code>best_match_node</code> 沿 parent 走到 <code>last_device_node</code>，累加这些节点 <code>host_value</code> 的长度得到 <code>host_hit_length</code>（<code>mem_cache/unified_cache/components/full.py:132-147</code>）。</li>
+</ul>
+<p>有一条结构性不变量要记住：FULL 的 device 常驻段<strong>总是靠根那一侧</strong>，host-only 段是后缀。加锁代码里直接把反例写成断言——“FULL invariant broken: evicted ancestor above device-on segment”（<code>mem_cache/unified_cache/components/full.py:328-332</code>）。所以不会出现“祖先在 host、子孙在 device”的分布，淘汰是自叶向根进行的。</p>
+<p>最后是源码自述的一处缺口，可以直接当作已知限制记下来：<code>mem_cache/unified_cache/components/swa.py:360-366</code> 的 TODO 写明，<strong>load_back 目前可能恢复一段长度超过 <code>sliding_window_size</code> 的 host 墓碑</strong>，所以 <code>swa_host_hit</code> 没有按窗口上限截断；等 load_back 被限制为只取一个窗口的页之后才会在那里加 cap。后果是调度器按 <code>swa_host_hit</code> 做的预算可能小于实际的 device 池消耗。这不是本资料的推测，而是实现里尚未关闭的一致性缺口。</p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/components/README.md">组件架构与 API</a>（源码基线 SGLang <code>8f44124e60</code>）。</p>
 <h2 id="8-runtimecontext-的阅读提示">8. RuntimeContext 的阅读提示</h2>
 <p>当前仓库把进程级运行状态组织到 RuntimeContext：</p>
 <ul>
@@ -281,87 +618,103 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 <li>Per-forward：一次前向执行范围内的状态。</li>
 <li>Parallel：rank、group 与并行规模等信息。</li>
 </ul>
-<p>理解作用域很重要：某个进程内的配置或状态修改不会自动传播到其他进程；每个 worker 的专属值也不能随意写成所有 worker 共用的全局状态。</p>
-<p>阅读依据：<a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/.agents/skills/sglang-runtime-context/SKILL.md">Runtime context 项目说明</a>。本文仅解释设计，不修改运行时配置。</p>
+<p>理解作用域很重要：某个进程内的配置或状态修改不会自动传播到其他进程；每个 worker 的专属值也不能随意写成所有 worker 共用的全局状态。本页前面几节读到的 <code>get_memory()</code>、<code>get_schedule()</code>、<code>get_parallel()</code> 都是从这里取 namespace 配置的入口。</p>
+<p>阅读依据：<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/.agents/skills/sglang-runtime-context/SKILL.md">Runtime context 项目说明</a>（源码基线 SGLang <code>8f44124e60</code>）。本文仅解释设计，不修改运行时配置。</p>
 <h2 id="9-源码阅读路线">9. 源码阅读路线</h2>
+<p>源码基线：SGLang <code>8f44124e60</code>（完整提交 <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>）；下表与本页正文中的所有路径都相对 <code>python/sglang/srt/</code>。本表只负责<strong>定位</strong>；原来挂在这里的“需要回答的问题”，与 KV 存储相关的那几条已经在 §3、§6、§7 和 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练</a> 里给出了答案，不再以提问形式留给读者。<strong>第 10–14 行的行号指向 Python 的语义参考实现</strong>，线上默认执行体是 Rust 端口（§7.1）。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>顺序</th>
 <th>源码入口</th>
-<th>需要回答的问题</th>
+<th>这一步看什么</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>1</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/tokenizer_manager.py">TokenizerManager</a></td>
-<td>输入如何变成内部请求？响应如何关联到用户？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/tokenizer_manager.py"><code>managers/tokenizer_manager.py</code></a></td>
+<td>输入如何变成内部请求；响应如何关联回用户</td>
 </tr>
 <tr>
 <td>2</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/scheduler.py">Scheduler</a></td>
-<td>请求如何入队？何时 Prefill、何时 Decode？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/scheduler.py#L2166-L2303"><code>managers/scheduler.py:2166-2303</code></a></td>
+<td>§5：发射与结果处理的先后、<code>should_process_last_batch_early</code> 的三段判断、WAR barrier</td>
 </tr>
 <tr>
 <td>3</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/schedule_batch.py">ScheduleBatch / Req</a></td>
-<td>长度、状态与 KV 索引如何表示？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/schedule_batch.py#L1214-L1233"><code>managers/schedule_batch.py:1214-1233</code></a></td>
+<td><code>_compute_max_prefix_len</code>：匹配长度最多 <code>input_len - 1</code>，再被 <code>logprob_start_len</code>、dLLM block 夹住</td>
 </tr>
 <tr>
 <td>4</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/schedule_policy.py">Schedule policy</a></td>
-<td>优先级与预算怎样影响复用和公平性？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/schedule_policy.py#L236-L422"><code>managers/schedule_policy.py:236-422</code></a></td>
+<td>排序阶段的匹配只为排序与准入估算；批内前缀去重用的是模拟树</td>
 </tr>
 <tr>
 <td>5</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/tp_worker.py">TpModelWorker</a></td>
-<td>调度数据如何进入执行层？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/tp_worker.py"><code>managers/tp_worker.py</code></a></td>
+<td>调度数据如何进入执行层</td>
 </tr>
 <tr>
 <td>6</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/model_executor/model_runner.py">ModelRunner</a></td>
-<td>模型、显存、backend、Graph 如何组织？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/model_executor/model_runner.py"><code>model_executor/model_runner.py</code></a></td>
+<td>模型、显存、backend、CUDA Graph 如何组织</td>
 </tr>
 <tr>
 <td>7</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/model_executor/forward_batch_info.py">ForwardBatch</a></td>
-<td>Kernel 需要哪些元数据？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/model_executor/forward_batch_info.py"><code>model_executor/forward_batch_info.py</code></a></td>
+<td>Kernel 需要哪些长度与索引元数据</td>
 </tr>
 <tr>
 <td>8</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/models/llama.py">Llama 模型实现</a></td>
-<td>Attention、MLP、残差与并行线性层怎样组合？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/README.md"><code>mem_cache/README.md</code></a></td>
+<td>allocator、pool、prefix cache 的职责边界</td>
 </tr>
 <tr>
 <td>9</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/README.md">内存模块说明</a></td>
-<td>allocator、pool、prefix cache 的职责边界？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/allocation.py#L362-L560"><code>mem_cache/allocation.py:362-560</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/allocation.py#L678-L718"><code>:678-718</code></a></td>
+<td>§6.1 的调用链；<code>_prefix_kv_indices</code> 对“已持有行”与“新请求”的分支</td>
 </tr>
 <tr>
 <td>10</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/registry.py">缓存工厂</a></td>
-<td>当前配置选择了哪条缓存路径？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/static_kv_storage.py#L269-L409"><code>mem_cache/static_kv_storage.py:269-409</code></a></td>
+<td><code>make_room</code> 先行的顺序，以及两个腾空量公式（§6.3）</td>
 </tr>
 <tr>
 <td>11</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/unified_radix_cache.py">UnifiedRadixCache</a></td>
-<td>匹配、引用、加载、回写如何协调？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/registry.py#L84-L216"><code>mem_cache/registry.py:84-216</code></a></td>
+<td>当前配置选哪条缓存路径；<code>tree_slots</code> 从何而来（§7.1、§7.2）</td>
 </tr>
 <tr>
 <td>12</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/cache_controller.py">HiCacheController</a></td>
-<td>I/O 队列、完成状态与资源生命周期在哪里？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py#L993-L1224"><code>mem_cache/unified_cache/unified_tree_core.py:993-1224</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py#L1636-L1706"><code>:1636-1706</code></a></td>
+<td>下行循环、死节点剪枝、拆分的 value 二分与 lock_ref 整值复制</td>
 </tr>
 <tr>
 <td>13</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/disaggregation/prefill.py">PD Prefill</a> / <a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/disaggregation/decode.py">Decode</a></td>
-<td>如何握手、等待数据、进入 Decode？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_radix_cache.py#L1596-L1782"><code>mem_cache/unified_radix_cache.py:1596-1782</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_radix_cache.py#L1255-L1342"><code>:1255-1342</code></a></td>
+<td>入树时的页对齐、重复页归还、行改指与换锁；淘汰走的两层终止判据</td>
 </tr>
 <tr>
 <td>14</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/managers/detokenizer_manager.py">DetokenizerManager</a></td>
-<td>token 如何恢复为流式文本？</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/components/full.py"><code>components/full.py</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/components/swa.py#L312-L379"><code>components/swa.py:312-379</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/components/mamba.py#L184-L227"><code>components/mamba.py:184-227</code></a>（均在 <code>mem_cache/unified_cache/</code> 下）</td>
+<td>§7.3 三类 validator 与 finalize；段锁的获取与释放</td>
+</tr>
+<tr>
+<td>15</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/cache_controller.py#L1071-L1282"><code>managers/cache_controller.py:1071-1282</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/l2_transfer.py#L205-L262"><code>mem_cache/l2_transfer.py:205-262</code></a></td>
+<td>§6.4：逐层 H2D、全层 D2H、两处 fence、ack 队列</td>
+</tr>
+<tr>
+<td>16</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/prefill.py"><code>disaggregation/prefill.py</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/decode.py"><code>disaggregation/decode.py</code></a></td>
+<td>如何握手、等待数据、进入 Decode</td>
+</tr>
+<tr>
+<td>17</td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/detokenizer_manager.py"><code>managers/detokenizer_manager.py</code></a></td>
+<td>token 如何恢复为流式文本</td>
 </tr>
 </tbody>
 </table></div>
@@ -378,17 +731,19 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 关联测试：
 尚未确认的问题：
 </code></pre>
-<p>推荐从现有测试学习边界条件：</p>
+<p>推荐从现有测试学习边界条件（源码基线 SGLang <code>8f44124e60</code>，路径相对仓库根）：</p>
 <ul>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/test/registered/radix_cache/test_radix_cache_hit.py">Radix 缓存命中测试</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_core.py">Unified Radix 树核心测试</a></li>
-<li><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_load_back.py">Unified Radix 加载恢复测试</a></li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/registered/radix_cache/test_radix_cache_hit.py"><code>test/registered/radix_cache/test_radix_cache_hit.py</code></a>：Radix 缓存命中</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_core.py"><code>test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_core.py</code></a>：树核心</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_insert_walk.py"><code>test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_insert_walk.py</code></a>：插入走查（拆分、重复页归还）</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_load_back.py"><code>test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_load_back.py</code></a>：加载恢复</li>
+<li><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_rust.py"><code>test/registered/unit/mem_cache/unified_radix_cache/test_unified_radix_cache_rust.py</code></a>：Rust 树核心一致性（§7.1 的两套实现）</li>
 </ul>
 <p>测试是否能在 CPU 环境直接运行取决于其实际依赖，不能只凭 <code>unit</code> 目录名称判断。</p>
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-职责划分">1. 职责划分</a><a class="level-2" href="#2-常见-python-文本生成路径">2. 常见 Python 文本生成路径</a><a class="level-2" href="#3-一次请求的运行时序">3. 一次请求的运行时序</a><a class="level-2" href="#4-三类运行时对象">4. 三类运行时对象</a><a class="level-2" href="#5-正常与重叠调度">5. 正常与重叠调度</a><a class="level-2" href="#6-内存与缓存分层">6. 内存与缓存分层</a><a class="level-2" href="#7-unified-cache-的结构">7. Unified Cache 的结构</a><a class="level-2" href="#8-runtimecontext-的阅读提示">8. RuntimeContext 的阅读提示</a><a class="level-2" href="#9-源码阅读路线">9. 源码阅读路线</a><a class="level-2" href="#10-阅读笔记模板">10. 阅读笔记模板</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-职责划分">1. 职责划分</a><a class="level-2" href="#2-常见-python-文本生成路径">2. 常见 Python 文本生成路径</a><a class="level-2" href="#3-一次请求的运行时序">3. 一次请求的运行时序</a><a class="level-3" href="#31-匹配发生三次职责不同">3.1 匹配发生多次，职责不同</a><a class="level-3" href="#32-外部缓存分支的就绪判据与放弃点">3.2 “需要外部缓存”这一支：就绪怎么判、失败怎么退</a><a class="level-2" href="#4-三类运行时对象">4. 三类运行时对象</a><a class="level-2" href="#5-正常与重叠调度">5. 正常与重叠调度</a><a class="level-3" href="#51-重叠循环改变了什么">5.1 重叠循环把“处理上一批结果”推后到发射之后</a><a class="level-3" href="#52-下一轮真正依赖哪些结果">5.2 下一轮真正依赖上一批的哪些结果</a><a class="level-3" href="#53-哪些路径必须关闭-overlap">5.3 哪些路径会把 overlap 直接关掉</a><a class="level-3" href="#54-哪个-event-保证读写顺序">5.4 哪个 event/stream 保证读写顺序</a><a class="level-2" href="#6-内存与缓存分层">6. 内存与缓存分层</a><a class="level-3" href="#61-decode-需要新-slot-的完整调用链">6.1 “Decode 需要一个新 slot”沿调用链走一遍</a><a class="level-3" href="#62-两笔独立的显存-req_to_token-与-kv-池">6.2 两笔独立的显存：req_to_token 与 KV 池</a><a class="level-3" href="#63-腾空量与实际占用量的差">6.3 腾空量是高估，实际占用要另算</a><a class="level-3" href="#64-加载逐层备份全层两处-fence">6.4 加载逐层、备份全层，以及两处 fence</a><a class="level-2" href="#7-unified-cache-的结构">7. Unified Cache 的结构</a><a class="level-3" href="#71-默认路径是-unifiedradixcache而且树核心默认是-rust-端口">7.1 默认路径是 UnifiedRadixCache，而且树核心默认是 Rust 端口</a><a class="level-3" href="#72-组件不是固定三种而是按槽位家族分配">7.2 组件不是固定三种，而是按槽位家族分配</a><a class="level-3" href="#73-命中折叠沿路径逐节点取交集">7.3 命中折叠：沿路径逐节点取交集后的最深接受点</a><a class="level-3" href="#74-一个可手推的折叠算例">7.4 一个可手推的折叠算例</a><a class="level-3" href="#75-开了-hicache-之后有哪些不同以及一个已知限制">7.5 开了 HiCache 之后有哪些不同，以及一个已知限制</a><a class="level-2" href="#8-runtimecontext-的阅读提示">8. RuntimeContext 的阅读提示</a><a class="level-2" href="#9-源码阅读路线">9. 源码阅读路线</a><a class="level-2" href="#10-阅读笔记模板">10. 阅读笔记模板</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -208,9 +208,9 @@
 <li><strong>本次请求</strong>：Prefill 算出的 KV 要交给 Decode。交接失败时，可能需要明确报错，而不是悄悄重算。</li>
 <li><strong>后续请求</strong>：已经算好的前缀可以存进共享层，让任何兼容的 Prefill worker 复用。</li>
 </ul>
-<p>学习版本的 LMCache MP 做法是在 <code>MultiConnector</code> 里同时用 <code>NixlConnector</code> 和 <code>LMCacheMPConnector</code>，两边的引擎各配一个 LMCache server。版本前提和 real-blocks 修复要求见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/disaggregated_prefill.rst">PD 分离指南</a>。别的系统也可以用 Mooncake Transfer Engine 做交接，但不能照搬 NIXL 的配置。</p>
-<p>容量要分开算：请求级交接的速率、跨请求读写的速率、Decode 端在途序列的 KV、TP/PP 布局是否兼容、交接期间的双份 buffer、副本保存多久。Prefill 和 Decode 的并行度不同时，必须有验证过的布局转换（重新切分）支持——“字节传成功了”不代表布局会自动转换。</p>
-<p><strong>面试官会追问</strong>：首 token 由哪个阶段产生？路由怎样转发流式输出？Prefill 什么时候可以释放原来的 GPU KV？Decode 超时后，谁来清理哪些对象？跨请求缓存写失败会不会影响当前请求？这些答案要来自具体协议，而不是画几个方框。</p>
+<p>按新基线 bcafb031 的官方文档，LMCache MP 的做法是在 <code>MultiConnector</code> 里同时使用 <code>NixlConnector</code> 和 <code>LMCacheMPConnector</code>，两边的引擎各配一个 LMCache server。版本前提和 real-blocks 修复要求见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/disaggregated_prefill.rst">PD 分离指南</a>。别的系统也可以用 Mooncake Transfer Engine 做交接，但不能照搬 NIXL 的配置。</p>
+<p>容量要分开算：请求级交接的速率、跨请求读写的速率、Decode 端在途序列的 KV、TP/PP 布局是否兼容、交接期间的双份 buffer，以及副本保存多久。Prefill 和 Decode 的并行度不同时，必须有经过验证的布局转换（重新切分）支持；“字节传成功了”不代表布局会自动转换。</p>
+<p><strong>面试官会追问</strong>：首 token 由哪个阶段产生？路由怎样转发流式输出？Prefill 什么时候可以释放原来的 GPU KV？Decode 超时后，由谁清理哪些对象？跨请求缓存写失败会不会影响当前请求？这些答案要来自具体协议，而不是画几个方框。</p>
 
 <h2 id="3-设计题三rag-片段顺序变化">3. 设计题三：RAG 片段顺序变化</h2>
 <p>同一个文档，放在不同的 system prompt 后面，或者排在其他文档的前后，普通前缀命中都会减少。有三类做法：</p>
@@ -222,7 +222,7 @@
 <p>比较方案时要同时报告质量和时延，不能只统计“文档块在存储里有没有”。也不能把旧的 K 做一下位置旋转，就说所有层都和新上下文一致了。</p>
 
 <h2 id="4-源码导航按问题找文件">4. 源码导航：按问题找文件</h2>
-<p>下面都是 LMCache 仓库里的相对路径。读法是先看设计文档，再看实现，最后看测试。这些只是入口，不要求一个月内把整个目录精读完。</p>
+<p>下面都是 LMCache 仓库里的相对路径，按新基线 <a href="https://github.com/LMCache/LMCache/tree/bcafb031401d404a5dabae4853f5e23bf9e5685c">bcafb031</a> 核对。读法是先看设计文档，再看实现，最后看测试。这些只是入口，不要求一个月内把整个目录精读完。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr><th>想弄清楚</th>
@@ -237,14 +237,14 @@
 <code>tests/v1/test_mp_lookup_state.py</code></td>
 </tr>
 <tr><td>key 与多 group 如何表示？</td>
-<td><code>docs/design/v1/distributed/storage_manager.md</code></td>
+<td><code>docs/design/v1/cache-identity.md</code></td>
 <td><code>lmcache/v1/distributed/api.py</code>；
-<code>lmcache/v1/multiprocess/token_hasher.py</code></td>
+<code>lmcache/v1/common/token_hasher.py</code></td>
 </tr>
 <tr><td>谁保护正在写的数据？</td>
-<td><code>docs/design/v1/distributed/l1_manager.md</code></td>
-<td><code>lmcache/v1/distributed/l1_manager.py</code>；
-<code>tests/v1/distributed/test_l1_manager.py</code></td>
+<td><code>docs/design/v1/distributed/l1_manager_interface.md</code></td>
+<td><code>lmcache/v1/distributed/l1_manager/</code>（包）；
+<code>tests/v1/distributed/test_l1_interface.py</code></td>
 </tr>
 <tr><td>跨层预取如何规划与限流？</td>
 <td><code>docs/design/v1/distributed/storage_controllers/prefetch_controller.md</code></td>
@@ -255,14 +255,19 @@
 <td><code>lmcache/v1/distributed/l2_adapters/base.py</code></td>
 </tr>
 <tr><td>如何接 Mooncake？</td>
-<td><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/l2_storage/mooncake_store.rst">Mooncake adapter 指南</a></td>
+<td><a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/l2_storage/mooncake_store.rst">Mooncake adapter 指南</a></td>
 <td><code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py</code>；
 <code>csrc/storage_backends/mooncake/</code></td>
 </tr>
+<tr><td>engine-driven 传输怎样工作？</td>
+<td><code>docs/design/v1/multiprocess/engine_driven_transfer_design.md</code></td>
+<td><code>lmcache/v1/multiprocess/modules/engine_driven_transfer.py</code>；
+对照默认路径 <code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py</code></td>
+</tr>
 <tr><td>GPU KV layout 从哪里识别？</td>
 <td><code>docs/design/v1/gpu_connector/layout-invariant.md</code></td>
-<td><code>lmcache/v1/gpu_connector/utils.py</code>；
-<code>lmcache/v1/gpu_connector/kv_format/</code></td>
+<td><code>lmcache/v1/common/utils.py</code>（<code>normalize_kv_and_discover_format</code>）；
+<code>lmcache/v1/common/kv_format/</code></td>
 </tr>
 <tr><td>copy 为什么有不同路径？</td>
 <td><code>docs/design/v1/multiprocess/lmcache_driven_transfer_copy_paths.md</code></td>
@@ -276,17 +281,16 @@
 <td><code>docs/design/integration/sglang/lmcache-unified-radix-cache.md</code></td>
 <td><code>lmcache/integration/sglang/</code></td>
 </tr>
-<tr><td>旧版 LMCacheEngine 在哪里？</td>
-<td><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/legacy/index.rst">进程内模式资料</a></td>
-<td><code>lmcache/inprocess/v1/cache_engine.py</code>；
-<code>lmcache/inprocess/v1/token_database.py</code></td>
+<tr><td>旧版 <code>LMCacheEngine</code> 在哪里？</td>
+<td>新基线已经没有进程内实现，也没有 <code>docs/source/legacy/</code>；只能回旧基线查看</td>
+<td>旧基线 ff9185d 的 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/lmcache/inprocess/v1/cache_engine.py"><code>lmcache/inprocess/v1/cache_engine.py</code></a>、<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/lmcache/inprocess/v1/token_database.py"><code>lmcache/inprocess/v1/token_database.py</code></a></td>
 </tr>
 </tbody>
 </table></div>
-<p>LMCache 上游的测试可能依赖 GPU、native 扩展和测试夹具；做了离线练习不等于跑过这些测试。测试环境和命令以上游的 <code>AGENTS.md</code> 和<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/developer_guide/contributing.rst">贡献指南</a>为准。</p>
+<p>LMCache 上游的测试可能依赖 GPU、native 扩展和测试夹具；做了离线练习，不等于跑过这些测试。测试环境和命令以上游的 <code>AGENTS.md</code> 和<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/developer_guide/contributing.rst">贡献指南</a>为准。</p>
 <p>Mooncake 对照入口（Mooncake 仓库相对路径）：</p>
 <ul>
-<li><code>docs/source/design/architecture.md</code>：组件边界，控制和数据怎样分开。</li>
+<li><code>docs/source/design/architecture.md</code>：组件边界，以及控制和数据怎样分开。</li>
 <li><code>docs/source/design/store/mooncake-store.md</code>：Put/Get、对象和租约。</li>
 <li><code>docs/source/design/transfer-engine/index.md</code>：segment 和传输接口。</li>
 <li><code>docs/source/design/hicache-design.md</code>：SGLang 分层缓存、预取和布局。</li>
@@ -297,11 +301,12 @@
 <h2 id="5-进一步阅读">5. 进一步阅读</h2>
 <h3 id="51-先跑起来">5.1 先跑起来</h3>
 <ul>
-<li><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/getting_started/quickstart.rst">Quickstart</a>、<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/getting_started/compatibility.rst">兼容性</a>：先确定版本和运行方式。</li>
-<li><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/index.rst">MP 总览</a>、<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/configuration.rst">MP 配置</a>：部署边界和真实的默认值。</li>
-<li><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/observability/index.rst">Observability</a>：把架构里的各个阶段变成能测量的事件。</li>
-<li><a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/l2_storage/mooncake_store.rst">Mooncake adapter 指南</a>：把两套系统组合起来学，而不是孤立地学 API。</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/getting_started/quickstart.rst">Quickstart</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/getting_started/compatibility.rst">兼容性</a>：先确定版本和运行方式。</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/index.rst">MP 总览</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/configuration.rst">MP 配置</a>：部署边界和真实的默认值。</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/observability/index.rst">Observability</a>：把架构里的各个阶段变成能测量的事件。</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/l2_storage/mooncake_store.rst">Mooncake adapter 指南</a>：把两套系统组合起来学，而不是孤立地学 API。</li>
 </ul>
+
 <h3 id="52-带着问题读论文">5.2 带着问题读论文</h3>
 <p>论文里的实验结果只适用于它报告的配置，替代不了自己复现；也不要把论文里的设计都说成现在的默认实现。每篇带一个问题去读：</p>
 <ul>

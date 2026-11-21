@@ -181,55 +181,56 @@
 <p>这条路径有更多缓存管理能力和可替换后端，同时也增加进程边界、缓存副本、锁与数据布局转换。需要从端到端测量它的价值。</p>
 <p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/lmcache/index.md">LMCache 集成</a>。</p>
 <h2 id="3-lmcache-进程内模式与-mp-模式">3. LMCache 进程内模式与 MP 模式</h2>
-<p>检索时很容易同时看到 2025 年博客与当前文档。旧架构解释了重要概念，但启动方式和具体组件不能直接混用。</p>
+<p>检索时很容易同时看到 2025 年的博客和当前文档。旧架构解释了一些重要概念，但在 LMCache 新基线 bcafb031（2026-11-14）里，<strong>进程内这条路径已经被删除，而不只是“不推荐”</strong>：仓库里没有 <code>lmcache/inprocess/</code> 目录，<code>docs/source/legacy/</code> 也已不存在，<code>docs/source/mp/l2_storage/mooncake_store.rst</code> 是仓库内唯一的 Mooncake 接入指南。因此下表只用于历史换算。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>维度</th>
-<th>进程内模式：历史路径</th>
-<th>MP 模式：本手册重点</th>
+<th>进程内模式：历史路径（钉 ff9185d）</th>
+<th>MP 模式：新基线唯一路径（bcafb031）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>引擎侧入口</td>
-<td><code>LMCacheConnectorV1</code> 等相应版本 Connector</td>
-<td><code>LMCacheMPConnector</code></td>
+<td><code>LMCacheConnectorV1</code> 等相应版本的 Connector</td>
+<td><code>LMCacheMPConnector</code>（同目录下已没有第二个连接器）</td>
 </tr>
 <tr>
 <td>运行位置</td>
-<td>LMCache 逻辑加载到推理进程相关执行路径</td>
+<td>LMCache 逻辑加载到推理进程的相关执行路径中</td>
 <td>独立 LMCache server，通过 Connector 连接</td>
 </tr>
 <tr>
 <td>存储组织</td>
-<td><code>LMCacheEngine</code>、<code>StorageManager</code>、本地/远端 backend</td>
-<td>L1 Manager、StoreController、PrefetchController、L2 adapter</td>
+<td><code>LMCacheEngine</code>、进程内 <code>StorageManager</code>、本地/远端 backend</td>
+<td>L1 Manager、StoreController、PrefetchController、EvictionController、L2 adapter；MP server 内另有一个同名的 <code>StorageManager</code></td>
 </tr>
 <tr>
 <td>Mooncake 入口</td>
 <td>Python remote connector，<code>mooncakestore://...</code></td>
-<td><code>mooncake_store</code> L2 adapter，依赖可选 native 扩展</td>
+<td><code>--l2-adapter '{"type": "mooncake_store", ...}'</code>，依赖可选的 native 扩展</td>
 </tr>
 <tr>
 <td>配置</td>
 <td><code>LMCACHE_CONFIG_FILE</code>、YAML、<code>remote_url</code> 等</td>
-<td><code>lmcache server</code> 参数与 <code>--l2-adapter</code> 配置</td>
+<td><code>lmcache server</code> 参数与 <code>--l2-adapter</code> JSON</td>
 </tr>
 <tr>
 <td>资源边界</td>
 <td>与引擎进程的内存和生命周期耦合较强</td>
-<td>进程可独立管理，但增加 IPC、锁、服务生命周期</td>
+<td>进程可以独立管理，但增加了 IPC、锁和服务生命周期的复杂度</td>
 </tr>
 </tbody>
 </table></div>
-<p>当前 LMCache 在线文档把进程内 Mooncake 页面标为 deprecated，并推荐 MP；仓库仍保留两条集成指南。维护旧系统时应按已锁定版本阅读旧指南，不能只改 Connector 名称就完成迁移。</p>
+<p>维护旧系统时，要按已锁定的版本阅读旧指南。只改 Connector 名称不等于完成迁移：key 字段、L2 adapter 配置和 server 命令行开关都只属于新架构。两套架构里都有叫 <code>StorageManager</code> 的组件，引用时要说清它运行在哪个进程里。</p>
 <p><strong>重要的 L1/L2 命名差别</strong>：</p>
 <ul>
 <li>SGLang HiCache 常用：L1=GPU，L2=host，L3=外部 Mooncake。</li>
-<li>LMCache MP 常用 CPU 配置：L1=CPU，L2=外部存储；GPU 属于引擎侧。</li>
-<li>“L2”只表达框架内的相对层级，不代表所有框架的同一硬件，更不代表 CPU L2 cache。</li>
+<li>LMCache MP 常用的 CPU 配置：L1=CPU，L2=外部存储；GPU 属于引擎侧。</li>
+<li>“L2”只表示框架内部的相对层级，不代表各框架指的是同一种硬件，更不是 CPU 的 L2 cache。</li>
 </ul>
+
 <h2 id="4-lmcache-mp-写路径">4. LMCache MP 写路径</h2>
 <p>典型 CPU L1 配置中的概念步骤：</p>
 <ol>
@@ -300,6 +301,22 @@
 </tbody>
 </table></div>
 <p>这张表比一组脱离版本的环境变量更值得在面试中展示。</p>
+<p>在这份版本矩阵之外，LMCache 侧的 Mooncake adapter 还有三条约束值得连着读。前两条按新基线 bcafb031 的代码写；第三条引用一篇社区回顾博客（中文，2026-05-26）自报的测试表。</p>
+<ul>
+<li><strong>RDMA 模式下，L1 必须预注册，而且没有独立开关。</strong>在新基线里，预注册不是一个可以单独打开的选项，而是<strong>由 <code>protocol</code> 与 L1 描述符共同推导</strong>出来的。adapter 工厂看到 <code>setup_config["protocol"] == "rdma"</code> 时，要求调用方传入有效的 <code>l1_memory_desc</code>；描述符缺失，或者 <code>ptr == 0 / size &lt;= 0</code>，都会直接抛出 <code>ValueError</code>，而不会悄悄退回非 RDMA 路径。TCP 不需要预注册。官方文档的描述是：MP 模式下，分布式存储管理器会自动把 L1 描述符传给 adapter 工厂；配置 RDMA 时建议用 <code>--no-l1-use-lazy</code> 关闭惰性分配，让整块 L1 在注册前就已分配。注册动作在 C++ 侧 <code>csrc/storage_backends/mooncake/connector.cpp</code> 的 <code>MooncakeConnector::preregister_l1_memory</code> 中完成：按 Mooncake 全局配置的 <code>max_mr_size</code> 把 L1 切成若干段逐段注册，任何一段失败，就回滚已注册的部分并抛错。打开预注册后，<strong>惰性注册随之关闭</strong>：每次 I/O 的缓冲区都必须落在已注册区间内，而且不能跨越两个注册段，否则直接抛错。这正好印证了上面那条“传了 <code>&quot;rdma&quot;</code> 不等于数据自动走 RDMA”：还需要一个连续、有效且已注册的 L1 描述符。（2026-05 那篇博客把预注册描述成新增的独立配置开关，<strong>那是当时那次改动的形态，不是现在的接口</strong>。）</li>
+<li><strong>批量操作有；“key 已存在时按 miss 处理”在新基线中未见。</strong>一次 store 常涉及成百上千个 KV chunk，逐个走 RPC 的延迟不可接受，所以 C++ connector 对 get / set / exists / delete 都提供了批量实现，并且刻意把一次 LMCache 批次整体交给 Mooncake 的批量 API；它不把批次拆给多个 worker，因为 Mooncake 内部已经并行。几种操作的容错口径不一样，引用时不要混：批量 <code>GET</code> 失败时按<strong>单个 key</strong> 记 0 并继续；<code>EXISTS</code> 返回负值时按“不存在”处理；<code>DELETE</code> 失败只记日志；批量 <code>SET</code> 只要有一项返回非 0，就<strong>抛异常</strong>。同一篇博客还提到，当时把 Mooncake 的 “key exists” 错误改成按 miss 处理；在 bcafb031 的 adapter 与 C++ connector 里<strong>没有读到对应的错误码映射</strong>，所以不要把它写成当前行为。“重复写同一个内容 key 是正常情形、不是故障”这条设计原则本身仍然成立，见<a href="../../kv-cache-storage.html#3-不可变对象与完整发布">存储页第 3 节</a>。</li>
+<li><strong>按操作类型分 worker lane。</strong>lookup / retrieve / store / delete 四类操作的时延相差两到三个数量级：lookup 只要几十微秒，但对排队极其敏感；store 要几十毫秒，但能容忍排队。共用同一个线程池时，一次 store 突发就会把 lookup 排到后面，p99 随之恶化。新基线保留了这个机制，并写进了用户文档：<code>--l2-adapter</code> 的 JSON 里，<code>num_workers</code> 是共享池大小（默认 4）；<code>per_op_workers</code> 是一个可选字典，键只能是 <code>lookup</code>（EXISTS）、<code>retrieve</code>（GET）、<code>store</code>（SET）、<code>delete</code>（DELETE）。没有列出的 lane 回落到共享池，不要求四个都配置。</li>
+</ul>
+<p>最后这一条附带的博客自报数字（Mooncake RDMA、1024 个 key、1 MiB value、每轮 4 次 store，单位 ms）值得完整抄下来，因为它同时是一个“倍数要连同另一侧代价一起说”的例子：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>配置</th><th>Lookup avg</th><th>Lookup p99</th><th>Load avg</th><th>Load p99</th><th>Store avg</th><th>Store p99</th></tr></thead>
+<tbody>
+<tr><td>共享 4 workers</td><td>0.947</td><td>16.832</td><td>3.399</td><td>41.165</td><td>5.292</td><td>51.390</td></tr>
+<tr><td>按 op 分 lane（1/1/2）</td><td>0.266</td><td>0.483</td><td>2.590</td><td>3.506</td><td>3.216</td><td><strong>67.434</strong></td></tr>
+</tbody>
+</table></div>
+<p>博客的结论是 Lookup p99 下降约 35×、Load p99 下降约 12×，两项都能复算：16.832 ÷ 0.483 = 34.8，41.165 ÷ 3.506 = 11.7。<strong>但同一张表里，store p99 从 51.390 ms 升到 67.434 ms，恶化 31%（67.434 ÷ 51.390 = 1.31），博客正文没有提到这一点。</strong>这里不是质疑表格造假，数据就印在表里；要指出的是引用方式的问题：把 lookup 的 35 倍单独拿出来，会让人以为隔离是纯收益，而实际上它让 store 这条 lane 付出了一部分尾延迟。31% 的恶化是本页复算得出的，<strong>原文既没有给出这个数，也没有解释原因，不能替它编一个理由</strong>。这组数据只给了 key 数、value 大小和每轮 store 次数，没有测试床硬件说明，<strong>本资料库也没有任何 GPU/RDMA 实测</strong>。做选型时，该问的是“我的负载里，store 尾延迟在不在关键路径上”，而不是“p99 能降多少倍”。来源：<a href="https://blog.lmcache.ai/zh/2026/05/26/%e5%bd%93%e5%bc%80%e6%ba%90%e9%81%87%e8%a7%81%e5%bc%80%e6%ba%90%ef%bc%9almcache-%e4%b8%8e-mooncake-%e7%9a%84%e4%b8%80%e6%ac%a1%e5%8f%8c%e5%90%91%e5%a5%94%e8%b5%b4/">LMCache 博客《当开源遇见开源：LMCache 与 Mooncake 的一次双向奔赴》（2026-05-26）</a>，社区博客，无测试床硬件说明；代码口径为 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py">bcafb031 的 Mooncake L2 adapter</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/csrc/storage_backends/mooncake/connector.cpp">C++ connector</a> 与<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/l2_storage/mooncake_store.rst">官方 adapter 文档</a>。</p>
+
 <h2 id="7-sglang-hicache另一条重要知识线">7. SGLang HiCache：另一条重要知识线</h2>
 <p>HiCache 将前缀树与多级缓存结合。节点管理相应前缀，热数据在 GPU/host，更冷的数据可以存入 Mooncake。</p>
 <h3 id="预取策略">预取策略</h3>

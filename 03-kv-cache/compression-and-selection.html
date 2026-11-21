@@ -150,6 +150,20 @@
 
 <p>这张表要带走的是：三者作用在不同项上，<strong>不能互相替代</strong>。想降 decode 的 ITL 斜率，传输态编码帮不上；想在带宽受限的链路上降 TTFT，运行态量化只能按压缩比线性地省网络时间，再往下就得靠编码。</p>
 
+
+<h3 id="1-3-precision-spectrum">1.3 传输态还有第三种选择：按 token 分配精度，而不是留或丢</h3>
+
+<p>上表里的"选择性保留"那一行隐含了一个二元假设：一个 token 的 KV 要么原样传，要么不传。在 PD 分离（prefill 与 decode 跑在不同 worker 上，prefill 算出来的 KV 必须经网络送给 decode）里，这个假设可以放宽。SpectrumKV（arXiv:2606.08635，<strong>预印本，未经同行评审</strong>）把 PD 的 KV 传输重新表述为<strong>按 token 分配精度</strong>的问题：注意力 sink 和高重要度 token 用 FP16，中等重要度用 INT8，低重要度在模型扛得住时用 INT4。它与运行态量化的区别在于同一条序列内各 token 的位宽<strong>不同</strong>；与剪枝的区别在于最低一档仍然携带信息。</p>
+
+<p>在给定归一化传输预算 <code>b</code>（相对全 FP16 传输的字节比例）下，三档的占比由预算直接定出：<code>0.25 ≤ b ≤ 0.5</code> 时不用 FP16，<code>f₈ = 4b−1</code>、<code>f₄ = 2−4b</code>；<code>0.5 ≤ b ≤ 1</code> 时不用 INT4，<code>f₁₆ = 2b−1</code>、<code>f₈ = 2−2b</code>。重要度分由 <code>I_j = A_j·exp(−λ·Δ_j)</code> 给出，<code>A_j</code> 是观测到或近似的注意力重要度统计量、<code>Δ_j = n−j</code> 是离当前位置的距离；注意力测量不可用时退化为 KV 范数。</p>
+
+<p>读这篇论文的收益数字时，有一处必须自己算清楚。<strong><code>b = 0.5</code> 代入上面的映射得 <code>f₈ = 4×0.5−1 = 1</code>，也就是全部 token 走 INT8，三档策略在这个预算上退化成均匀 INT8</strong>——论文的 Table 14 也明说"在 <code>b = 0.5</code> 上 Uniform INT8 与 SpectrumKV Greedy 结果完全相同"。所以摘要里那组 WikiText-2 困惑度（序列长 2048、<code>b = 0.5</code>：Qwen2.5-7B +1.97%、Mistral-7B −0.06%、Gemma-2-9B −0.44%，而首尾硬剪枝基线 PDTrim 为 +25.85%、+22.07%、+35.63%）证明的其实是"低精度全量保留优于二元剪枝"，<strong>不是</strong>"三档比两档好"。同一行的 Uniform INT8 和 RandomTier 数字与它一字不差，正好说明在这个预算上重要度排序没起作用。</p>
+
+<p>三档真正起作用、也真正出问题的地方在更紧的预算上。序列长 4096 的 needle-in-a-haystack 检索、<code>b = 0.3</code> 时：Qwen2.5-7B 上三档贪心策略只有 4.2%（<code>b = 0.4</code> 时甚至 0.0%），关掉 INT4 的自适应两档是 52.6%，PDTrim 是 26.3%；Mistral 的两档验证版与 Gemma 的三档都保持 100%。换句话说，连续精度谱相对剪枝的优势是真的（52.6% 对 26.3%，因为低精度副本让更大比例的上下文仍然"在场"，而针可能恰好落在被剪掉的区域），但<strong>低档位要用哪个位宽是模型相关的</strong>，这正是第 5.5 节要讲的准入探针。</p>
+
+<p>这个范式还顺带改变了冷数据回填的代价结构。在硬剪枝系统里，被丢掉的 token 之后若需要，必须把完整的 FP16 重新搬一次（2 字节/元素）；在混合精度系统里 decode 端已经有一份近似表示，回填只需补精度差，<strong>最多 <code>2 − 0.25 = 1.75</code> 字节/元素</strong>（从 INT8 升则是 <code>2 − 1 = 1</code> 字节/元素）。按字节算这只省 12.5%，谈不上大；真正的收益是<strong>第一次注意力计算时不存在完全的信息空洞</strong>，不必等升级完成。这段是论文提出的设计论证，<strong>没有对应的实测数据</strong>。</p>
+
+<p>最后是这篇来源的边界。实验在作者自述的云上 RTX 4080 SUPER 32GB 与 RTX 4090 48GB 上跑，栈为 PyTorch 2.11.0+cu130、Transformers 5.9.0；困惑度在 WikiText-2 上测，检索用自建的 NIAH（序列 4096、19 个插入深度）；<code>b = 0.5</code> 下报告的 50%–62% TTFT 下降是<strong>传输路径的 GPU 计时</strong>，论文自己声明其中不含完整的 PD 调度器、连续批处理、网络争用和冷层回填策略，因此不能当作端到端服务收益。</p>
 <h2 id="2-granularity-asymmetry">2. 量化粒度，以及 K 和 V 的不对称</h2>
 
 <h3 id="2-1-four-granularities">2.1 四种粒度，以及 scale 个数怎么长</h3>
@@ -405,6 +419,43 @@
 
 <p>第 1 条里的"约 7k"要按 4.3 节理解：它是 Llama-3.1-8B 在 H100 + FA3 + v0.19.1 上的盈亏点，换环境要重算。</p>
 
+
+<h3 id="4-8-traffic-crossover">4.8 为什么"上下文短就别用"是必然的：流量交差点 s*</h3>
+
+<p>4.7 的第一条判据是经验性的——H100 + FA3 + v0.19.1 上拟合出的盈亏点约 7k token。换一套硬件和 kernel，这个数会变（4.3 节的表里从 7,010 变到 741,565）。但"短上下文下压缩必然不划算"这件事本身有一个不依赖拟合的理由，只要做字节账就能得到。arXiv:2609.30854（SoK <strong>预印本</strong>）给出的量叫<strong>流量交差点</strong>：每步 KV 字节等于每步权重字节时的上下文长度。</p>
+
+<p>令 <code>P</code> 为参数量、<code>w_p</code> 与 <code>w_kv</code> 为权重与 KV 的元素字节数、<code>L</code> 层、<code>n_kv</code> 个 KV head、head 维度 <code>d_h</code>，一步 decode 读 <code>P·w_p + 2·b·L·n_kv·d_h·s·w_kv</code> 字节（权重每步读一次，与批大小无关；KV 随批线性增长）。令两项相等：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>s</mi><mo>&#8727;</mo></msup><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mi>P</mi><msub><mi>w</mi><mi>p</mi></msub></mrow><mrow><mn>2</mn><mi>b</mi><mi>L</mi><msub><mi>n</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub><msub><mi>d</mi><mi>h</mi></msub><msub><mi>w</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mrow></mfrac><mo>=</mo><mfrac><mrow><msup><mi>s</mi><mo>&#8727;</mo></msup><mo stretchy="false">(</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><mi>b</mi></mfrac></math>
+</div>
+
+<p>交差点随批大小呈双曲下降，也就是说<strong>加大并发会让系统更早进入 KV 主导区，而不是更晚</strong>。代入 Llama-3-70B BF16（<code>P = 70×10⁹</code>、<code>L = 80</code>、<code>n_kv = 8</code>、<code>d_h = 128</code>）：分母的 <code>2×80×8×128×2 = 327,680</code> 字节/token，于是 <code>s*(1) = 140×10⁹ ÷ 327,680 ≈ 427.2k</code> token（论文中 <code>k</code> 一律指 1000）。论文列出的三个模型：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>模型（BF16）</th><th>b=1</th><th>b=8</th><th>b=32</th><th>b=128</th><th>b=256</th></tr></thead>
+<tbody>
+<tr><td>Llama-3-8B</td><td>122.5k</td><td>15.3k</td><td>3.8k</td><td>957</td><td>479</td></tr>
+<tr><td>Llama-3-70B</td><td>427.2k</td><td>53.4k</td><td>13.4k</td><td>3.3k</td><td>1.7k</td></tr>
+<tr><td>Llama-3.1-405B</td><td>1.57M</td><td>196.2k</td><td>49.0k</td><td>12.3k</td><td>6.1k</td></tr>
+</tbody>
+</table></div>
+
+<p>在访存受限区间里步时间就是字节除以带宽，所以把 KV 字节减少 <code>c</code> 倍带来的加速比只取决于字节比：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>S</mi><mo stretchy="false">(</mo><mi>c</mi><mo>;</mo><mi>s</mi><mo>,</mo><mi>b</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mi>c</mi><mo stretchy="false">(</mo><mi>s</mi><mo>+</mo><msup><mi>s</mi><mo>&#8727;</mo></msup><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo><mo stretchy="false">)</mo></mrow><mrow><mi>s</mi><mo>+</mo><mi>c</mi><mo>&#8201;</mo><msup><mi>s</mi><mo>&#8727;</mo></msup><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo></mrow></mfrac><mo>,</mo><mstyle scriptlevel="0"><mspace width="1em"></mspace></mstyle><munder><mo movablelimits="false">lim</mo><mrow><mi>s</mi><mo>&#8594;</mo><mn>0</mn></mrow></munder><mi>S</mi><mo>=</mo><mn>1</mn><mo>,</mo><mstyle scriptlevel="0"><mspace width="0.5em"></mspace></mstyle><munder><mo movablelimits="false">lim</mo><mrow><mi>s</mi><mo>&#8594;</mo><mi>&#8734;</mi></mrow></munder><mi>S</mi><mo>=</mo><mi>c</mi></math>
+</div>
+
+<p>两个极限解释了文献里加速比为何互相对不上：权重主导区里压缩被权重项稀释，加速比趋近 1；KV 主导区里它精确收敛到压缩倍数。论文用 Llama-3-70B 在单张 B200（8.0 TB/s，条带化页）批大小 1 上做了算例（<strong>推导值，不是实测</strong>）：128k 上下文（低于 427.2k）时 2-bit 量化只得 1.25×；512k（高于交差点）时同一技术得 1.91×。本页复算一遍：128k 下 BF16 的 KV 是 <code>128,000 × 327,680 ≈ 41.9</code> GB、权重 140 GB，合 181.9 GB；2-bit 的 KV 降到 5.2 GB，合 145.2 GB，<code>181.9 ÷ 145.2 = 1.253</code>。512k 下分别是 307.8 GB 与 161.0 GB，<code>307.8 ÷ 161.0 = 1.912</code>。同一算法因为工作点落在 <code>s*</code> 哪一侧，效果差了 50% 以上。</p>
+
+<p>第二个容易错的地方是<strong>复合压缩不能把加速比相乘</strong>。闭式解满足次乘法性 <code>S(c₁c₂) ≤ S(c₁)·S(c₂)</code>（仅在 <code>s → 0</code> 或 <code>s → ∞</code> 时取等）。论文的例子：512k 下 2-bit 量化 1.91×、字节减半项（<code>c = 2</code>，如 INT8 或 50% 驱逐）单独为 1.37×，直接相乘预测 2.63×，而按联合字节因子算出的真实值是 2.05×（2-bit 叠加 50% 驱逐，KV 降到 10.5 GB，<code>307.8 ÷ 150.5 = 2.045</code>）。</p>
+
+<p>把这个式子和本页第 3 节连起来读，还有一层修正是本页的<strong>推导</strong>：公式里的 <code>c</code> 是<strong>实际</strong>字节减少倍数，不是标称位宽比。3.2 节算过"2 bit"在分组元数据之后实际约 3 bit，于是 <code>c = 16/3 ≈ 5.33</code> 而不是 8。代回 512k、<code>b = 1</code>：<code>5.33×(512+427.2) ÷ (512+5.33×427.2) = 5009 ÷ 2790 = 1.80×</code>，比标称口径的 1.91× 低。标称位宽先经元数据打折、再经交差点打折，两次都会让期望值下修。</p>
+
+<p>还有第三个区间。容量交差点 <code>s_cap = (C_hbm − P·w_p) / (2·L·n_kv·d_h·w_kv)</code> 给出"权重与 cache 共存时显存装得下多长上下文"：Llama-3-8B BF16 在一张 H100 上是 488k token、在 B200 或 MI300X 上是 1.34M；Llama-3-70B 在 H100 上分子为负（装不下），在 B200 / MI300X 上是 159k；Llama-3.1-405B 在三者上都为负。超过 <code>s_cap</code> 之后不是"压缩划不划算"的问题，而是必须卸载或多卡放置。于是三个区间的查表顺序是：先看是否超过 <code>s_cap</code>（决定能不能放下），再看是否超过 <code>s*(b)</code>（决定压缩能兑现多少），最后才谈具体技术。</p>
+
+<p>边界：这些都是对 FLOP 与字节的记账恒等式，假设步时间等于字节除以带宽（访存受限）、权重每步读一次、attention kernel 每步只读一遍 cache；表中数值为推导量而非测量，绝对时间随实现带宽变化而比值不变；论文的 <code>k</code> 指 1000，<code>GB</code> 为十进制。与 4.2 节的盈亏点不是同一个量：那里的交点来自拟合的斜率与截距（含量化 kernel 的固定开销），这里的交差点只来自字节账、不含任何固定开销，两者指向同一个工程结论但不能互相代入。</p>
 <h2 id="5-silent-numerical-failures">5. "能跑但数值错"的三类故障</h2>
 
 <p>量化 KV 的典型失败不是报错，而是服务正常启动、请求返回 HTTP 200、答案却是错的。这类故障的共同结构是：<strong>字节本身完整，长度和 key 都对，但描述这些字节该怎么解释的元数据错了。</strong>它既不属于"没写完"，也不属于通常说的"错误数据"，而是"可解释，但解释错了"。<a href="semantics-and-costs.html#5-缓存不是持久化数据库">容量推导页第 5 节</a>讲的底线是不能把没写完或错误的数据当成命中；这里是第三种情形。</p>
@@ -466,6 +517,26 @@ If this is unintended, verify that k/v_scale scaling factors are properly set in
 </tbody>
 </table></div>
 
+
+<h3 id="5-5-cosine-is-not-enough">5.5 为什么清单最后一行不能省：余弦相似度高也可能崩</h3>
+
+<p>5.2 节用余弦相似度做过一次有效诊断：把 FNUZ 的字节按 FN 解释，余弦从 0.9993 掉到 0.8748，差异大到一眼可辨。这很容易让人反过来用——"余弦 0.97 以上就说明量化安全"。SpectrumKV 那篇预印本（arXiv:2606.08635）给了一个直接的反例。</p>
+
+<p>它测的 INT4 量化前后 KV 张量余弦相似度是：Key 在 Qwen2.5-7B 上 0.9770、Mistral-7B-Instruct-v0.3 上 0.9792、Gemma-2-9B-it 上 0.9636；Value 分别为 0.9895、0.9906、0.9844。三者接近，Qwen 的 Key 相似度甚至高于 Gemma。但在固定分配 INT4 档位的三档均衡配置（SpectrumKVBalanced，<code>b = 0.5</code>、序列 2048、WikiText-2）下，Qwen 的困惑度从 7.0415 暴涨到 535.6371，即 <code>(535.6371 − 7.0415) ÷ 7.0415 = 75.07</code>，论文记为 <strong>+7506.84%</strong>；同一配置下 Mistral 只升 +2.71%、Gemma +2.30%。</p>
+
+<p>论文给的机制是 softmax 的指数放大。把注意力 logits 写成 <code>z</code>，量化扰动为 <code>η</code>（<code>‖η‖∞ ≤ η</code>），令 <code>S</code> 为 logits 落在最大值 <code>log(1/ε)</code> 以内的那批主导 token。它的 Lemma 2 给出相对概率扰动 <code>|p̃ⱼ − pⱼ| / pⱼ</code> 的上界，并指出当 <code>|S|</code> 很小（低熵、注意力高度集中）而 <code>η</code> 适中时，这个界大致按 <code>e^{2η} / |S|</code> 增长——<strong>同样大小的 Key 扰动，注意力越集中，相对概率偏移越大</strong>。单向量余弦相似度只看 <code>η</code>，看不到 <code>|S|</code>，所以两者可以脱节。这条界的推导里含一步"主导集合近似承载全部质量"的近似，论文把与之配套的阈值判据（平均注意力熵低于 <code>H* ≈ log n − 2</code> 时 INT4 不可预测地退化）明确标为<strong>猜想</strong>而非定理，理由是阈值依赖未完全刻画的层间相互作用。</p>
+
+<p>只看偏度统计量同样不够。论文测的基尼系数是 Qwen2.5-7B 0.911（局部主导）、Mistral-7B 0.917（sink 主导）、Gemma-2-9B 0.866（混合），加上只做了局部性刻画的 Qwen2.5-14B（0.952），全体落在 0.866–0.952。<strong>在三个完成评测的模型里，基尼最高的 Mistral 反而是安全的</strong>——决定成败的是偏度的<em>形状</em>（质量集中在最近窗口，还是集中在序列开头的 sink），不是偏度的大小。</p>
+
+<p>论文给的工程做法是用任务级探针做部署期准入：对每个模型跑一次探针，内容是在激进配置（<code>b = 0.3</code> 的三档策略）下做 3 次 NIAH 检索试验，至少 2 次成功才启用 INT4，否则退回 FP16+INT8 两档。它们的结果是 Qwen 0/3 失败、Mistral 与 Gemma 各 3/3 通过。这个探针不是走过场：Qwen 在 <code>b = 0.3</code> 下启用三档的 NIAH 只有 4.2%，退回两档是 52.6%。</p>
+
+<p>所以 5.4 清单最后一行（固定 seed 的端到端对照，短任务加长上下文检索）不能用任何张量级指标替代：余弦相似度、L2 误差、scale 范围能证明"字节被按正确方式解释了"，但证明不了"注意力分布扛得住这点扰动"。两类证据回答的是不同的问题。</p>
+
+<p>边界：以上数字来自该<strong>预印本</strong>在 Qwen2.5-7B-Instruct、Mistral-7B-Instruct-v0.3、Gemma-2-9B-it 三个 7B–9B 模型上的测量（基尼刻画另含 Qwen2.5-14B），困惑度在 WikiText-2、序列 2048，检索为自建 NIAH、序列 4096、19 个插入深度；三个模型不足以支持"哪一类架构一定安全"的判断，可推广的是方法——用与下游任务相关的探针做准入，而不是用向量级误差。</p>
+
+<!-- APPEND-ROW 03-kv-cache/compression-and-selection.html #sources -->
+<tr><td><a href="https://arxiv.org/abs/2606.08635">SpectrumKV（arXiv:2606.08635，预印本）</a></td><td>PD 传输中的按 token 精度分配（sink/热点 FP16、中等 INT8、冷区 INT4）与预算到档位的映射；冷层差量升级最多 1.75 字节/元素且首次注意力无信息空洞；INT4 余弦相似度（Key 0.9770 / 0.9792 / 0.9636）与 Qwen2.5-7B 在含 INT4 档位的 SpectrumKVBalanced（<code>b = 0.5</code>）下 PPL 7.0415 → 535.6371（+7506.84%）的反差；Lemma 2 的 softmax 放大结论；基尼 0.911 / 0.917 / 0.866 与"形状比大小重要"；3 次 NIAH 的部署期探针（Qwen 0/3、Mistral 与 Gemma 3/3）及其价值（<code>b=0.3</code> 下 4.2% 对 52.6%）</td><td><strong>未经同行评审的预印本</strong>。<code>b = 0.5</code> 时三档策略按其预算映射退化为均匀 INT8，论文 Table 14 亦明说此时与 Uniform INT8 结果相同，因此该预算下对 PDTrim 的困惑度优势证明的是"低精度保留优于二元剪枝"，不是三档本身的收益。硬件为作者自述的云上 RTX 4080 SUPER 32GB 与 RTX 4090 48GB；PPL 在 WikiText-2（序列 2048），检索为自建 NIAH（序列 4096、19 个深度）；<code>b=0.5</code> 下 50%–62% 的 TTFT 下降是<strong>传输路径 GPU 计时</strong>，作者声明不含 PD 调度器、连续批处理、网络争用与冷层回填策略。Lemma 2 的推导含一步近似，配套的熵阈值 <code>H* ≈ log n − 2</code> 被作者标为猜想。差量升级只有设计论证，没有实测</td></tr>
+<tr><td><a href="https://arxiv.org/abs/2609.30854">The KV Cache Is the New Memory Wall（arXiv:2609.30854，SoK 预印本）</a></td><td>流量交差点 <code>s*(b) = P·w_p / (2b·L·n_kv·d_h·w_kv) = s*(1)/b</code> 与 Llama-3 系列的取值表；加速比闭式解 <code>S(c;s,b) = c(s+s*)/(s+c·s*)</code>、其 1 与 <code>c</code> 两个极限、以及次乘法性 <code>S(c₁c₂) ≤ S(c₁)S(c₂)</code>；Llama-3-70B 单张 B200 条带化、批 1 下 128k 得 1.25×、512k 得 1.91×、叠加 50% 驱逐得 2.05×（朴素相乘会得 2.63×）；容量交差点 <code>s_cap</code> 与三区间的查表顺序</td><td><strong>未经同行评审的预印本</strong>。全部为对 FLOP 与字节的记账恒等式，Table 5 明示是推导量不是测量；成立前提是步时间等于字节除以带宽（访存受限）、权重每步读一次、attention kernel 每步只读一遍 cache。论文中 <code>k</code> 指 1000、<code>GB</code> 为十进制。公式里的 <code>c</code> 必须用<strong>实际</strong>字节减少倍数；本页 4.8 节末按第 3 节的元数据占比把 <code>c=8</code> 修正为 <code>16/3</code> 后得 1.80× 的那一步是<strong>本页推导</strong>，不是论文结论。与 4.2 节的拟合盈亏点不是同一个量，不可互相代入</td></tr>
 <h2 id="6-selection-vs-prefix-reuse">6. 选择性保留与前缀复用的冲突</h2>
 
 <p>前缀缓存的前提只有一句：<strong>同一段前缀在任何请求里产生的 KV 字节都相同</strong>。只有这样才能按 hash 命中、按块共享。下面三种方法各自以不同的方式破坏这个前提。</p>
@@ -697,7 +768,7 @@ If this is unintended, verify that k/v_scale scaling factors are properly set in
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-three-levers">1. 三类手段作用在哪里</a><a class="level-3" href="#1-1-runtime-vs-wire">1.1 先把"运行态尺寸"和"传输态尺寸"分开</a><a class="level-3" href="#1-2-where-each-acts">1.2 一张表：各自作用在哪一项</a><a class="level-2" href="#2-granularity-asymmetry">2. 量化粒度，以及 K 和 V 的不对称</a><a class="level-3" href="#2-1-four-granularities">2.1 四种粒度，以及 scale 个数怎么长</a><a class="level-3" href="#2-2-kivi-evidence">2.2 K 要沿 channel、V 要沿 token：重建误差小不等于输出误差小</a><a class="level-3" href="#2-3-online-vs-offline">2.3 同一个结论，两种相反的实现形态</a><a class="level-3" href="#2-4-rope-and-first-token">2.4 pre-RoPE 量化，以及第一个 token</a><a class="level-2" href="#3-byte-accounting">3. 字节账：标称位宽不等于实际字节</a><a class="level-3" href="#3-1-metadata-table">3.1 元数据占 payload 多少</a><a class="level-3" href="#3-2-two-bit-is-three-bit">3.2 "2 bit"实际约 3 bit，以及一个互证</a><a class="level-3" href="#3-3-capacity-planning">3.3 容量规划里的 3.2×，不是 4×</a><a class="level-3" href="#3-4-reverse-check">3.4 用结构参数反推论文表格，顺便分清 MB 与 MiB</a><a class="level-2" href="#4-fp8-in-serving">4. FP8 KV 在服务里的实际情况</a><a class="level-3" href="#4-1-vllm-knobs">4.1 两种 scale 粒度、默认值，以及按层跳过</a><a class="level-3" href="#4-2-break-even">4.2 盈亏点可以从斜率和截距算出来</a><a class="level-3" href="#4-3-version-table">4.3 同一个模型，盈亏点随版本改了三倍以上</a><a class="level-3" href="#4-4-long-context-accumulation">4.4 长上下文的累加精度，以及 head_dim 256 的代价</a><a class="level-3" href="#4-5-throughput-under-load">4.5 单请求斜率减半，不等于吞吐翻倍</a><a class="level-3" href="#4-6-accuracy-protocol">4.6 精度评测的口径，以及两个反例</a><a class="level-3" href="#4-7-when-to-avoid">4.7 博客给的四条"什么时候别用"</a><a class="level-2" href="#5-silent-numerical-failures">5. "能跑但数值错"的三类故障</a><a class="level-3" href="#5-1-scale-dropped">5.1 scale 被静默丢弃，而启动日志区分不出来</a><a class="level-3" href="#5-2-encoding-variant">5.2 同名不同编码：HTTP 200，答案全错</a><a class="level-3" href="#5-3-mixed-precision-blocks">5.3 混合精度块里的残留字节</a><a class="level-3" href="#5-4-checklist">5.4 怎样证明量化真的按预期生效</a><a class="level-2" href="#6-selection-vs-prefix-reuse">6. 选择性保留与前缀复用的冲突</a><a class="level-3" href="#6-1-h2o">6.1 H2O：累计注意力分数，预算一半给 heavy hitter、一半给最近 token</a><a class="level-3" href="#6-2-snapkv">6.2 SnapKV：观察窗投票，选择结果随指令变化</a><a class="level-3" href="#6-3-streamingllm">6.3 StreamingLLM：sink 是位置，不是语义</a><a class="level-3" href="#6-4-four-conclusions">6.4 四条兼容性结论（推导）</a><a class="level-2" href="#7-wire-format-coding">7. 传输态编码</a><a class="level-3" href="#7-1-cachegen-encoder">7.1 三步编码，以及它依赖的三条分布性质</a><a class="level-3" href="#7-2-streaming-and-fallback">7.2 分块流式与降级重算，以及降级路径的串行依赖</a><a class="level-3" href="#7-3-results-and-boundaries">7.3 结果，以及作者自己列的边界</a><a class="level-2" href="#exercises">练习</a><a class="level-3" href="#ans-1">题 1</a><a class="level-3" href="#ans-2">题 2</a><a class="level-3" href="#ans-3">题 3</a><a class="level-3" href="#ans-4">题 4</a><a class="level-2" href="#sources">来源与适用边界</a><a class="level-2" href="#open-questions">可测的未知参数</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-three-levers">1. 三类手段作用在哪里</a><a class="level-3" href="#1-1-runtime-vs-wire">1.1 先把"运行态尺寸"和"传输态尺寸"分开</a><a class="level-3" href="#1-2-where-each-acts">1.2 一张表：各自作用在哪一项</a><a class="level-3" href="#1-3-precision-spectrum">1.3 传输态还有第三种选择：按 token 分配精度，而不是留或丢</a><a class="level-2" href="#2-granularity-asymmetry">2. 量化粒度，以及 K 和 V 的不对称</a><a class="level-3" href="#2-1-four-granularities">2.1 四种粒度，以及 scale 个数怎么长</a><a class="level-3" href="#2-2-kivi-evidence">2.2 K 要沿 channel、V 要沿 token：重建误差小不等于输出误差小</a><a class="level-3" href="#2-3-online-vs-offline">2.3 同一个结论，两种相反的实现形态</a><a class="level-3" href="#2-4-rope-and-first-token">2.4 pre-RoPE 量化，以及第一个 token</a><a class="level-2" href="#3-byte-accounting">3. 字节账：标称位宽不等于实际字节</a><a class="level-3" href="#3-1-metadata-table">3.1 元数据占 payload 多少</a><a class="level-3" href="#3-2-two-bit-is-three-bit">3.2 "2 bit"实际约 3 bit，以及一个互证</a><a class="level-3" href="#3-3-capacity-planning">3.3 容量规划里的 3.2×，不是 4×</a><a class="level-3" href="#3-4-reverse-check">3.4 用结构参数反推论文表格，顺便分清 MB 与 MiB</a><a class="level-2" href="#4-fp8-in-serving">4. FP8 KV 在服务里的实际情况</a><a class="level-3" href="#4-1-vllm-knobs">4.1 两种 scale 粒度、默认值，以及按层跳过</a><a class="level-3" href="#4-2-break-even">4.2 盈亏点可以从斜率和截距算出来</a><a class="level-3" href="#4-3-version-table">4.3 同一个模型，盈亏点随版本改了三倍以上</a><a class="level-3" href="#4-4-long-context-accumulation">4.4 长上下文的累加精度，以及 head_dim 256 的代价</a><a class="level-3" href="#4-5-throughput-under-load">4.5 单请求斜率减半，不等于吞吐翻倍</a><a class="level-3" href="#4-6-accuracy-protocol">4.6 精度评测的口径，以及两个反例</a><a class="level-3" href="#4-7-when-to-avoid">4.7 博客给的四条"什么时候别用"</a><a class="level-3" href="#4-8-traffic-crossover">4.8 为什么"上下文短就别用"是必然的：流量交差点 s*</a><a class="level-2" href="#5-silent-numerical-failures">5. "能跑但数值错"的三类故障</a><a class="level-3" href="#5-1-scale-dropped">5.1 scale 被静默丢弃，而启动日志区分不出来</a><a class="level-3" href="#5-2-encoding-variant">5.2 同名不同编码：HTTP 200，答案全错</a><a class="level-3" href="#5-3-mixed-precision-blocks">5.3 混合精度块里的残留字节</a><a class="level-3" href="#5-4-checklist">5.4 怎样证明量化真的按预期生效</a><a class="level-3" href="#5-5-cosine-is-not-enough">5.5 为什么清单最后一行不能省：余弦相似度高也可能崩</a><a class="level-2" href="#6-selection-vs-prefix-reuse">6. 选择性保留与前缀复用的冲突</a><a class="level-3" href="#6-1-h2o">6.1 H2O：累计注意力分数，预算一半给 heavy hitter、一半给最近 token</a><a class="level-3" href="#6-2-snapkv">6.2 SnapKV：观察窗投票，选择结果随指令变化</a><a class="level-3" href="#6-3-streamingllm">6.3 StreamingLLM：sink 是位置，不是语义</a><a class="level-3" href="#6-4-four-conclusions">6.4 四条兼容性结论（推导）</a><a class="level-2" href="#7-wire-format-coding">7. 传输态编码</a><a class="level-3" href="#7-1-cachegen-encoder">7.1 三步编码，以及它依赖的三条分布性质</a><a class="level-3" href="#7-2-streaming-and-fallback">7.2 分块流式与降级重算，以及降级路径的串行依赖</a><a class="level-3" href="#7-3-results-and-boundaries">7.3 结果，以及作者自己列的边界</a><a class="level-2" href="#exercises">练习</a><a class="level-3" href="#ans-1">题 1</a><a class="level-3" href="#ans-2">题 2</a><a class="level-3" href="#ans-3">题 3</a><a class="level-3" href="#ans-4">题 4</a><a class="level-2" href="#sources">来源与适用边界</a><a class="level-2" href="#open-questions">可测的未知参数</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

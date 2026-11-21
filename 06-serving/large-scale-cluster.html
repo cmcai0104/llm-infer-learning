@@ -144,6 +144,10 @@
 <tr><td>流量混部</td><td>KV 缓存、PD 交接、专家通信、权重加载抢同一张网</td><td>分网络平面或分优先级；容量规划时画清流量矩阵</td></tr>
 </tbody></table></div>
 
+
+<p>表里“拥塞与尾延迟”这一行在实践中有一个容易误判的地方：<strong>拥塞计数器上升不等于 KV 传输变慢。</strong>Approaching.AI 在其 RoCE（启用基于 RTT 的拥塞控制）生产集群上观测到频繁的 all-to-all 微突发与多对一拥塞、可见的 ECN/CNP 尖峰、以及服务器内部拥塞导致的 PFC 计数上升；但经过长期监测与测试，他们的判断是这些现象<strong>没有显著影响 KV 传输速度、TTFT 或集群吞吐</strong>。他们认为对 KV 传输而言，网络的稳定性和抖动比网络性能本身更值得关注：实际遇到的多数故障来自 OVS 配置、路由配置、IOMMU 配置、网卡固件与驱动版本不一致、Kubernetes 网络故障，而不是传输引擎实现，所以排查 RDMA 错误要沿整条路径找可疑点，不能只跑 nccl-tests 这类连通性测试。</p>
+<p>这与“选路碰撞确实有害”并不矛盾，两者的证据等级和问题层次都不同：ARK 那条是<strong>包级仿真</strong>里的路径分配问题（ECMP 的五元组哈希对流大小无感知，两条 KV 巨流撞上同一条 spine 就在整个传输期间分享带宽，见<a href="../05-transfer/pd-handoff.html#7-1-handoff-bytes">PD 交接页 7.1</a>），这一条是<strong>单一生产环境的长期运营判断</strong>，没有公开数据支撑，也不能推广成通用结论。把它们并列的用处是给出一条可操作的判据：<strong>判断 KV 传输是否被网络拖慢，要用端到端 TTFT 和流完成时间，而不是 ECN/CNP/PFC 计数本身。</strong></p>
+<p>来源：Approaching.AI × Mooncake 生产实践博客（<a href="https://kvcache.ai/blog/mooncake-in-approaching-ai/">kvcache.ai，2026-09-15</a>，厂商/用户自述，单一部署）；ARK（<a href="https://arxiv.org/abs/2610.41160">arXiv:2610.41160</a>，NAIC ’26 workshop，<strong>仿真</strong>）。</p>
 <h2 id="4-调度与路由从选一台机器到全局优化">4. 调度与路由：从选一台机器到全局优化</h2>
 <ul>
 <li><strong>KV 感知的全局路由</strong>：请求发到已有前缀的实例能省大量计算，但需要全局前缀索引（例如 Mooncake Conductor 消费缓存事件维护索引）。索引规模大、更新频繁，而且一定会过时，路由只能当作“提示”，实际加载时必须再验证。</li>
@@ -152,6 +156,12 @@
 <li><strong>多模型、多租户</strong>：几十个模型共享集群，要做配额、隔离和优先级，避免大租户挤占小租户。</li>
 </ul>
 
+
+<h3 id="41-第三个调度信号网络代价">4.1 第三个调度信号：网络代价</h3>
+<p>上面四条都围绕“算力负载 + 缓存命中”这两个信号。PD 分离之后还缺第三个：<strong>被选中的 decode 实例与完成 prefill 的那台机器之间的网络代价</strong>。NetKV（预印本）梳理了现有生产调度器的打分口径——DistServe 在部署时偏好同节点但没有每请求的网络信号，Mooncake 的 Conductor 按缓存匹配长度与实例负载打分，llm-d 在 Kubernetes Gateway API 里做前缀缓存与负载的组合打分，Dynamo 的 KV 感知路由把请求送往持有匹配前缀块的实例——<strong>它们都不含 prefill 与 decode 之间的拓扑距离与实时拥塞</strong>。Mooncake 作者自己也写过这个缺口：传输时间难以预测，因为它不只取决于数据量，还取决于当时的网络状况，尤其是发送节点是否处于拥塞中。</p>
+<p>这个缺口为什么会翻转决策，可以直接算。以 128K 上下文的 Llama-3-70B 为例，原文写聚合 KV 约 40 GB、TP=4 下每对 prefill–decode GPU 约 10 GB、在 25 Gbps RDMA 链路上约需 3.2 s。按该模型常见形状（80 层、8 个 KV head、<code>head_dim</code> 128、FP16）复算（<strong>推导</strong>，原文未给形状参数）：每 token 为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>&#215;</mo><mn>80</mn><mo>&#215;</mo><mn>8</mn><mo>&#215;</mo><mn>128</mn><mo>&#215;</mo><mn>2</mn><mo>=</mo><mn>327680</mn></math> B = 320 KiB，乘 131,072 token 得 42.95 GB，即 <strong>40 GiB</strong>；TP=4 每对为 10 GiB = 10.74 GB，在 25 Gbit/s 上是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>10.74</mn><mo>&#215;</mo><msup><mn>10</mn><mn>9</mn></msup><mo>&#215;</mo><mn>8</mn><mo>&#247;</mo><mo>(</mo><mn>25</mn><mo>&#215;</mo><msup><mn>10</mn><mn>9</mn></msup><mo>)</mo><mo>&#8776;</mo><mn>3.44</mn></math> s——原文的 3.2 s 对应的是把 10 当成十进制 GB。单位口径差约 7%，而这个量级的传输本身就足以吃掉整个 TTFT 预算，所以结论方向不变：<strong>一个命中 90% 前缀但要走拥塞跨机架链路的 pod，TTFT 可能不如同机架上一个冷缓存 pod</strong>。</p>
+<p>NetKV 的做法是在运营方与调度器之间加一层很薄的接口（它称为 network cost oracle）：运营方不必理解推理语义，调度器也不必拿到原始拓扑，只需要周期性地给出实例对的局部性分级、每级的带宽估计和拥塞指示。<strong>其评测是 64 GPU 四层 fat-tree 的模拟器、由 Mooncake trace 驱动，没有真实部署验证</strong>，报告平均 TTFT 相对轮询最多降 21.2%、相对一个调好的“缓存 + 负载”感知调度器最多降 17.6%，SLO 达成率最多提升 20.1 个百分点，TBT 开销在所有测试条件下低于 0.5 ms。放进本页的用法是加一个<strong>信号</strong>而不是加一个数字：路由打分里除了命中长度与实例负载，还要有一项随拓扑与实时拥塞变化的传输代价估计，并明确它的更新频率与过时处理——和本节第一条对全局前缀索引的要求是同一类问题。</p>
+<p>来源：NetKV（<a href="https://arxiv.org/abs/2606.03910">arXiv:2606.03910</a>，<strong>预印本、单作者、仿真</strong>，本页只读其摘要、引言与相关工作，两个 Proposition 的证明未读；原文 40 “GB” / 10 “GB” / 3.2 s 存在 GB/GiB 口径滑移，本页按复算值改写）。</p>
 <h2 id="5-弹性与发布">5. 弹性与发布</h2>
 <div class="table-scroll"><table>
 <thead><tr><th>挑战</th><th>具体问题</th><th>常见做法</th></tr></thead>
@@ -183,7 +193,7 @@
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景万卡推理集群长什么样">1. 全景：万卡推理集群长什么样</a><a class="level-2" href="#2-故障从偶尔变成每天都有">2. 故障：从偶尔变成每天都有</a><a class="level-2" href="#3-网络最贵的瓶颈">3. 网络：最贵的瓶颈</a><a class="level-2" href="#4-调度与路由从选一台机器到全局优化">4. 调度与路由：从选一台机器到全局优化</a><a class="level-2" href="#5-弹性与发布">5. 弹性与发布</a><a class="level-2" href="#6-可观测性与成本">6. 可观测性与成本</a><a class="level-2" href="#7-面试怎么答">7. 面试怎么答</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景万卡推理集群长什么样">1. 全景：万卡推理集群长什么样</a><a class="level-2" href="#2-故障从偶尔变成每天都有">2. 故障：从偶尔变成每天都有</a><a class="level-2" href="#3-网络最贵的瓶颈">3. 网络：最贵的瓶颈</a><a class="level-2" href="#4-调度与路由从选一台机器到全局优化">4. 调度与路由：从选一台机器到全局优化</a><a class="level-3" href="#41-第三个调度信号网络代价">4.1 第三个调度信号：网络代价</a><a class="level-2" href="#5-弹性与发布">5. 弹性与发布</a><a class="level-2" href="#6-可观测性与成本">6. 可观测性与成本</a><a class="level-2" href="#7-面试怎么答">7. 面试怎么答</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

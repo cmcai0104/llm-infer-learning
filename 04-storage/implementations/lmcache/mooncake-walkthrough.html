@@ -118,15 +118,15 @@
 
 <section id="learner-content">
 <h1 id="lmcache--mooncake从一次-kv-保存到下一次请求恢复">LMCache + Mooncake：从一次保存到下一次恢复</h1>
-<p>完整源码基线：vLLM <code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code>；LMCache <code>ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be</code>；Mooncake <code>dd1217b6c461491e7c73ff29b4ffad215e0a9ac0</code>。下文用短 SHA 指代。</p>
+<p>本页的源码证据固定在三个提交上：vLLM <code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code>；LMCache <code>ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be</code>；Mooncake <code>dd1217b6c461491e7c73ff29b4ffad215e0a9ac0</code>。下文用短 SHA 指代这些提交；第 9 节之前的证据表，行号都相对这三个提交。LMCache 此后已推进到 <code>bcafb031401d404a5dabae4853f5e23bf9e5685c</code>（dev 分支）；<strong>第 9.1 节逐条给出在该新基线上的复核结果</strong>，包括哪些结论不变、哪些文件路径与行号已经移动、哪些本轮没有重新读取。标注 <code>bcafb031</code> 的行号来自新基线；未标注的仍指 <code>ff9185d</code>。</p>
 
-<p>本单元 U-KV-LOAD-01 跟踪一条具体加载路径：<strong>LMCache MP 模式 + native <code>mooncake_store</code> L2 adapter + Mooncake C++ Store，经主机内存中转（host-staged）恢复 KV</strong>。适用范围不包括 legacy YAML <code>remote_url</code>、TENT、GDS、逐层直连 GPU 和其他 connector。实现说明以 LMCache <code>ff9185d</code>、vLLM <code>f3871c3</code>、Mooncake <code>dd1217b</code> 的固定源码为依据，数值例子用于算术推导；设计建议与待核问题另作标识。<strong>尚无 GPU/RDMA 实测和真实读者试读数据。</strong></p>
+<p>本单元 U-KV-LOAD-01 跟踪一条具体加载路径：<strong>LMCache MP 模式 + native <code>mooncake_store</code> L2 adapter + Mooncake C++ Store，经主机内存中转（host-staged）恢复 KV</strong>。适用范围不包括 legacy YAML <code>remote_url</code>、TENT、GDS、逐层直连 GPU 和其他 connector。数值例子用于算术推导；设计建议与待核问题另作标识。<strong>目前还没有 GPU/RDMA 实测数据，也没有真实读者的试读数据。</strong></p>
 
-<p><strong>阅读前先回顾四个概念。</strong>本例的 KV Cache 包含每层、每个 token 对应的 K、V 张量，GPU 上的 block（页）由引擎的 block manager 管理。前缀复用要求模型状态、token 位置和张量表示相互兼容，并形成连续前缀；不同切分或布局之间能否转换，取决于接入实现。异步拷贝提交后还要等待完成，CUDA 用 event（事件）表达设备依赖。RDMA 单边写的数据操作不经过远端 CPU，因此判断写入是否停止，需要传输侧的完成或隔离证据，而不是本地等待超时这一信号。</p>
+<p><strong>阅读前先回顾四个概念。</strong>本例的 KV Cache 包含每层、每个 token 对应的 K、V 张量，GPU 上的 block（页）由引擎的 block manager 管理。前缀复用要求模型状态、token 位置和张量表示相互兼容，并且形成连续前缀；不同切分或布局之间能否转换，取决于接入实现。异步拷贝提交后还要等待完成，CUDA 用 event（事件）表达设备依赖。RDMA 单边写的数据操作不经过远端 CPU；因此要判断写入是否已经停止，需要传输侧的完成证据或隔离证据，不能只看本地等待是否超时。</p>
 
-<p>理解这条链路，关键是知道<strong>每一种“完成”究竟确认了什么</strong>。LOOKUP 的确认应答（ack）表示任务已登记；L1 对象可读、L2 保存结果、远端读取结果检查、设备完成事件与调度器上报，则分别回答后续阶段的问题。容量预算、首 token 时延（TTFT）和内存回收时机，都要依据对应阶段的信号判断。</p>
+<p>理解这条链路，关键是知道<strong>每一种“完成”究竟确认了什么</strong>。LOOKUP 的确认应答（ack）只表示任务已登记；L1 对象可读、L2 保存结果、远端读取结果检查、设备完成事件和调度器上报，分别回答后续阶段的问题。容量预算、首 token 时延（TTFT）和内存回收时机，都要依据对应阶段的信号判断。</p>
 
-<p><strong>贯穿本页的基准请求 R（S0-v1）</strong>：一次命中共享前缀的请求，前缀长度 32,768 token，使用同构全注意力模型：80 层、8 个 KV 头、<code>head_dim</code> = 128、BF16（每元素 2 B），部署为 TP8。后面每一节都回到 R：第 1–2 节说 R 的数据分别落在哪个资源上，第 3–4 节说 R 的保存与恢复各自在哪一步才算数，第 7 节给 R 的字节与时间下界。</p>
+<p><strong>贯穿本页的基准请求 R（S0-v1）</strong>：一次命中共享前缀的请求，前缀长度 32,768 token，使用同构全注意力模型：80 层、8 个 KV 头、<code>head_dim</code> = 128、BF16（每元素 2 B），部署为 TP8。后面每一节都回到 R：第 1–2 节说明 R 的数据分别落在哪个资源上，第 3–4 节说明 R 的保存和恢复分别在哪一步才算完成，第 7 节给出 R 的字节与时间下界。</p>
 
 <p>下文用三个符号区分资源，跟踪数据从哪里来、由谁持有、到哪里去：</p>
 <ul>
@@ -134,7 +134,7 @@
 <li><strong>H</strong>：LMCache 在 host（主机）内存中的 L1 对象，处于 staging（写入暂存）或 resident（已发布）状态，也是 Transfer Engine 注册并读写的内存。</li>
 <li><strong>B</strong>：vLLM 为请求分配的目的 GPU block 集合。</li>
 </ul>
-<p>本页按两个主要阶段记账：<strong>TE 段</strong>（Transfer Engine 从 S 读到 H）与 <strong>H2D 段</strong>（CUDA stream 把 H 拷进 B）；后端内部的暂存、分块和额外复制需另按实际路径核算。网卡在本路径里不直接写 B。两段各有完成条件，<strong>不能用一个阶段的清理状态证明另一个阶段已结束</strong>。</p>
+<p>本页按两个主要阶段记账：<strong>TE 段</strong>（Transfer Engine 把数据从 S 读到 H）与 <strong>H2D 段</strong>（CUDA stream 把 H 拷进 B）。后端内部的暂存、分块和额外复制，需要按实际路径另行核算。在这条路径里，网卡不直接写 B。两段各有自己的完成条件，<strong>不能用一个阶段的清理状态证明另一个阶段已经结束</strong>。</p>
 
 <h2 id="1-两者分别补哪块能力">1. 两者分别补哪块能力</h2>
 <p>把 R 的 10 GiB KV 想成一堆散落的 GPU 页。单独一个对象存储回答不了：从哪些页读、按什么格式组织、哪个 key 对应哪段前缀、恢复到哪些新页、允许少算多少 token。</p>
@@ -273,15 +273,16 @@
 <p><code>HotCachePutTask</code> 保存的是热点块、长度、key 与发布令牌，没有保存原始 <code>slice.ptr</code>；工作线程随后处理该热点块。因而在这条分支中，后台任务使用的是已复制的数据，并不继续读取调用方 H。这个例子说明：判断缓冲区寿命，要追踪<strong>何时复制、任务保存了哪个地址、后台实际访问谁</strong>，不能只凭函数名里的 Async 推断。这里核对的是地址交接，数据可消费性仍要按返回结果及租约检查判断。</p>
 
 <h2 id="6-原生扩展与-rdma-前提">6. 原生扩展与 RDMA 前提</h2>
-<p>本基线 <code>mooncake_store_l2_adapter.py</code> 是配置与工厂入口，最终创建通用 <code>NativeConnectorL2Adapter</code>，native client 由 Mooncake C++ connector 实现。</p>
+<p>在本基线中，<code>mooncake_store_l2_adapter.py</code> 是配置与工厂入口，最终创建通用的 <code>NativeConnectorL2Adapter</code>；native client 由 Mooncake C++ connector 实现。</p>
 <ul>
-<li>LMCache 的 Mooncake native 扩展有独立构建前提；装了 Mooncake Python 包不等于该扩展存在。</li>
-<li>工厂自己消费 <code>type</code>、<code>num_workers</code>（默认 4）、<code>per_op_workers</code>、<code>eviction</code>；<strong>其余非 None 的键被转成字符串原样交给 Mooncake</strong>。LMCache 不拒绝未知键，既不代表 Mooncake 一定接受，也不代表拼错一定会报错——这是最常见的"配置看着生效其实没生效"来源。</li>
-<li><code>protocol == "rdma"</code> 时必须提供 <code>ptr != 0</code>、<code>size &gt; 0</code> 的 L1 描述符，否则抛 <code>ValueError</code>。<code>--l1-use-lazy</code> 默认为 True，可用 <code>--no-l1-use-lazy</code> 关闭；Store 文档建议预先分配。但<strong>不能</strong>说"没加这个 flag RDMA 就必定失败"。</li>
-<li>Mooncake 侧要核对拼写的字段有 <code>local_hostname</code>、<code>metadata_server</code>、<code>master_server_addr</code>、<code>protocol</code>、<code>local_buffer_size</code>、<code>global_segment_size</code>。默认 global/local 各为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>16</mn><mo>&#215;</mo><mn>1024</mn><mo>&#215;</mo><mn>1024</mn><mtext>&#160;B</mtext><mo>=</mo><mn>16</mn><mtext>&#160;MiB</mtext></math>，<code>protocol</code> 默认 tcp。非 embedded master 模式下 <code>local_hostname</code>/<code>metadata_server</code> 不能为空。<strong>默认值不是推荐值</strong>——见 7.1 末尾对 R 的量级对比。</li>
-<li>线程池可按 lookup/retrieve/store/delete 分，但加线程不自动增加链路、内存或 H2D 带宽。</li>
+<li>LMCache 的 Mooncake native 扩展有独立的构建前提；装了 Mooncake Python 包，不等于这个扩展已经存在。</li>
+<li>配置类 <code>MooncakeStoreL2AdapterConfig.from_dict</code> 在本地拦截 <code>type</code>、<code>num_workers</code>（默认 4）、<code>per_op_workers</code>、<code>eviction</code>；<strong>其余非 None 的键会被转成字符串原样交给 Mooncake</strong>。LMCache 不拒绝未知键，但这既不代表 Mooncake 一定接受，也不代表拼错一定会报错。“配置看着生效，其实没有生效”通常就是这样来的。</li>
+<li><code>protocol == "rdma"</code> 时，必须提供 <code>ptr != 0</code>、<code>size &gt; 0</code> 的 L1 描述符，否则抛 <code>ValueError</code>。<code>--l1-use-lazy</code> 默认为 True，可用 <code>--no-l1-use-lazy</code> 关闭；Store 文档建议预先分配。但<strong>不能</strong>说“没加这个 flag，RDMA 就必定失败”。</li>
+<li>这个 L1 描述符来自 adapter 亲和到的那个 L1 管理器，不是“全局唯一的 L1”：<code>bcafb031</code> 允许配置多个 L1，adapter 按自己声明的内存标签匹配（<code>lmcache/v1/distributed/storage_manager.py:1578-1583</code>、<code>lmcache/v1/distributed/l2_adapters/config.py:376-386</code>）。但 <code>protocol == "rdma"</code> 的 <code>mooncake_store</code> 被归入“要求 L1 是单一可注册区域”的 adapter（<code>lmcache/v1/distributed/config.py:187-200</code>），而该判据要求恰好一个 L1，且它既不是 GDS，也不是 Device-DAX（<code>lmcache/v1/distributed/config.py:800-817</code>）。本页的算例都按“一个 L1”理解。</li>
+<li>Mooncake 侧需要核对拼写的字段有 <code>local_hostname</code>、<code>metadata_server</code>、<code>master_server_addr</code>、<code>protocol</code>、<code>local_buffer_size</code>、<code>global_segment_size</code>。global 和 local 的默认值各为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>16</mn><mo>&#215;</mo><mn>1024</mn><mo>&#215;</mo><mn>1024</mn><mtext>&#160;B</mtext><mo>=</mo><mn>16</mn><mtext>&#160;MiB</mtext></math>，<code>protocol</code> 默认 tcp。非 embedded master 模式下，<code>local_hostname</code>/<code>metadata_server</code> 不能为空。<strong>默认值不是推荐值</strong>，见 7.1 末尾对 R 的量级对比。</li>
+<li>线程池可以按 lookup/retrieve/store/delete 分开，但加线程不会自动增加链路、内存或 H2D 带宽。</li>
 </ul>
-<p>关于版本：LMCache 兼容性文档确实写了 vLLM <code>&gt;= 0.20.0</code>，并称默认仍走内置 connector；而当前固定的 vLLM 解析实现在未强制走上游 MP 时会<strong>优先尝试外部 LMCache 导入，ImportError 才回退</strong>。这是文档描述与当前实现范围的差异，既不能据此断言历史最低兼容版本，也不能宣称这两个提交已实测兼容。部署教程应同时给出固定基线和解析日志。</p>
+<p>关于版本：LMCache 兼容性文档确实写了 vLLM <code>&gt;= 0.20.0</code>，并称默认仍走内置 connector；而当前固定的 vLLM 解析实现，在没有强制使用上游 MP 时，会<strong>优先尝试导入外部 LMCache，遇到 ImportError 才回退</strong>。这是文档描述与当前实现范围之间的差异：既不能据此断言历史最低兼容版本，也不能宣称这两个提交已经实测兼容。部署教程应同时给出固定基线和解析日志。</p>
 
 <h2 id="7-专家应审查的资源预算">7. 资源预算与加载成本</h2>
 <pre><code class="language-text">引擎活跃 GPU KV（B）
@@ -472,6 +473,22 @@
 </tbody>
 </table></div>
 
+<h3 id="91-新基线对照复核">9.1 在新基线 <code>bcafb031</code> 上的对照复核</h3>
+<p>上面的证据表固定在 <code>ff9185d</code>。LMCache 的 dev 分支已推进到 <code>bcafb031</code>（2026-11-14）。本节说明这条链路有哪些变化、哪些没有变化，以免照着新代码阅读时找不到对应位置。结构性变化有三项：<strong>进程内路径整树删除</strong>（旧 <code>lmcache/v1/storage_backend/</code> 在新基线不存在，因此 legacy <code>remote_url</code> 这条对照路径也随之消失）；<strong>单文件 <code>l1_manager.py</code> 变成 <code>l1_manager/</code> 包</strong>（包含 DRAM / DevDax / GDS / Shadow 四类实现和工厂），并支持多 L1 与按内存标签的亲和；<strong>新增 <code>key_codec.py</code></strong>，统一 L2 线上 key 的编码。</p>
+<p>本页正文依赖的 MP 侧事实已在新基线逐条重新读取，结论仍然成立。行号如下（路径相对 LMCache 仓库根）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>本页主张</th><th><code>bcafb031</code> 定位</th><th>结论</th></tr></thead>
+<tbody>
+<tr><td>H 的读写保留使用 TTL 锁，读 300 s / 写 600 s，可配置（E13）</td><td><code>lmcache/v1/distributed/config.py:382-386</code>（字段）、<code>lmcache/v1/distributed/config.py:964-974</code>（CLI）；锁对象改在 <code>lmcache/v1/distributed/l1_manager/base.py:88-92</code>、<code>lmcache/v1/distributed/l1_manager/base.py:228-229</code>、<code>lmcache/v1/distributed/l1_manager/base.py:564-571</code></td><td>默认值不变；<strong>路径从 <code>l1_manager.py</code> 变为 <code>l1_manager/base.py</code></strong></td></tr>
+<tr><td>预取准入的两个条件 + “无在途请求直接放行”的例外（E14）</td><td><code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:1116-1157</code>，例外在 <code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:1134-1135</code>；水位默认 0.5，见 <code>lmcache/v1/distributed/config.py:695-697</code>，校验见 <code>lmcache/v1/distributed/config.py:724-728</code></td><td>成立；新增一条：容量为 0 的 shadow L1 在检查中被跳过（<code>lmcache/v1/distributed/storage_controllers/prefetch_controller.py:1150-1151</code>）</td></tr>
+<tr><td><code>MooncakeStoreL2AdapterConfig.from_dict</code> 只拦截 <code>type/num_workers/eviction/per_op_workers</code>，其余非 None 键转成字符串透传（C02）</td><td><code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:37-43</code>、<code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:100-116</code></td><td>成立</td></tr>
+<tr><td>RDMA 要求有效 L1 描述符，否则抛 <code>ValueError</code>；<code>--l1-use-lazy</code> 默认 True（C03）</td><td><code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:178-213</code>（校验在 <code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:181-196</code>）；<code>lmcache/v1/distributed/config.py:868-873</code>；文档 <code>docs/source/mp/l2_storage/mooncake_store.rst:102-111</code></td><td>成立；本基线<strong>没有</strong>独立的预注册开关，是否预注册由 <code>protocol</code> 与 L1 描述符共同推导</td></tr>
+<tr><td><code>lookup_and_lock</code> 实际提交 batch exists，<code>submit_unlock</code> 只减少本地计数</td><td><code>lmcache/v1/distributed/l2_adapters/native_connector_l2_adapter.py:285-316</code>，计数自增见 <code>lmcache/v1/distributed/l2_adapters/native_connector_l2_adapter.py:541-550</code></td><td>成立</td></tr>
+<tr><td>host-staged：GET 结果写入调用方的 host 缓冲区（E16 的 LMCache 侧）</td><td><code>csrc/storage_backends/mooncake/connector.cpp:131-164</code></td><td>成立；<strong>批量写的失败粒度不同</strong>：任一结果非 0 即抛错，整任务失败（<code>csrc/storage_backends/mooncake/connector.cpp:166-182</code>）</td></tr>
+<tr><td>（新增条件）RDMA 预注册与运行时校验</td><td><code>csrc/storage_backends/mooncake/connector.cpp:258-296</code>（按 <code>max_mr_size</code> 切段，失败回滚）、<code>csrc/storage_backends/mooncake/connector.cpp:220-256</code>（buffer 必须落在区间内且不跨段，惰性注册显式禁用）</td><td>旧版正文未提；接 RDMA 时必须满足</td></tr>
+</tbody></table></div>
+<p>本轮<strong>没有</strong>在新基线重新读取行号的部分包括：E01（vLLM 调度器与 connector 的块交接）、E02、E03、E04、E05、E06、E07、E15 所引用的 <code>vllm_multi_process_adapter.py</code>／<code>lmcache_driven_transfer.py</code>／<code>futures.py</code>／<code>custom_types.py</code>／<code>prefetch_controller.py</code> 结果折叠段，以及 C01 的 vLLM 侧解析代码；Mooncake 侧的 E08–E12、E17 也仍按 <code>dd1217b</code>。其中 C01 的 LMCache 文档一侧已经重新读取：新基线 <code>docs/source/getting_started/compatibility.rst:91-104</code>、<code>docs/source/getting_started/compatibility.rst:135-138</code> 仍写 vLLM <code>&gt;= 0.20.0</code>，并且默认仍使用 vLLM 内置 connector。未重新读取不等于已经失效，但引用这些项时请按 <code>ff9185d</code> 标注，不要混记成新基线行号。</p>
+
 <h3>本单元的验证边界（必须随结论一起引用）</h3>
 <ul>
 <li><strong>无 GPU/RDMA 实测，无真实读者试读数据。</strong>本页全部数字为算术推导，全部行为结论为固定提交的静态源码阅读。</li>
@@ -485,7 +502,7 @@
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-两者分别补哪块能力">1. 两者分别补哪块能力</a><a class="level-2" href="#2-部署与两条通路">2. 部署与两条通路</a><a class="level-2" href="#3-一次保存三次完成不能混为一谈">3. 一次保存：三次“完成”不能混为一谈</a><a class="level-3" href="#31-引擎到-l1">3.1 引擎到 L1</a><a class="level-3" href="#32-l1-到-mooncake">3.2 L1 到 Mooncake</a><a class="level-3" href="#33-store-内部的发布协议">3.3 Store 内部的发布协议</a><a class="level-2" href="#4-一次恢复lookup-ack-不等于命中">4. 一次恢复：lookup ack 不等于命中</a><a class="level-3" href="#41-查找与预取">4.1 查找与预取</a><a class="level-3" href="#42-l1-到-gpu">4.2 L1 到 GPU</a><a class="level-3" href="#43-一个具体反例">4.4 部分命中怎样影响可复用范围</a><a class="level-2" href="#5-三层保护三个不同保证">5. 三层保护，三个不同保证</a><a class="level-3" href="#safe-reuse-design">5.1 从取消到复用：怎样补齐回收契约</a><a class="level-3" href="#hot-cache-buffer-handoff">5.2 异步任务怎样脱离调用方缓冲区</a><a class="level-2" href="#6-原生扩展与-rdma-前提">6. 原生扩展与 RDMA 前提</a><a class="level-2" href="#7-专家应审查的资源预算">7. 资源预算与加载成本</a><a class="level-2" href="#8-从现象定位到协议层">8. 从现象定位到协议层</a><a class="level-2" href="#self-check">学完自检</a><a class="level-2" href="#exercises">练习题</a><a class="level-2" href="#9-源码阅读与验证顺序">9. 源码阅读与验证顺序</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-两者分别补哪块能力">1. 两者分别补哪块能力</a><a class="level-2" href="#2-部署与两条通路">2. 部署与两条通路</a><a class="level-2" href="#3-一次保存三次完成不能混为一谈">3. 一次保存：三次“完成”不能混为一谈</a><a class="level-3" href="#31-引擎到-l1">3.1 引擎到 L1</a><a class="level-3" href="#32-l1-到-mooncake">3.2 L1 到 Mooncake</a><a class="level-3" href="#33-store-内部的发布协议">3.3 Store 内部的发布协议</a><a class="level-2" href="#4-一次恢复lookup-ack-不等于命中">4. 一次恢复：lookup ack 不等于命中</a><a class="level-3" href="#41-查找与预取">4.1 查找与预取</a><a class="level-3" href="#42-l1-到-gpu">4.2 L1 到 GPU</a><a class="level-3" href="#43-一个具体反例">4.4 部分命中怎样影响可复用范围</a><a class="level-2" href="#5-三层保护三个不同保证">5. 三层保护，三个不同保证</a><a class="level-3" href="#safe-reuse-design">5.1 从取消到复用：怎样补齐回收契约</a><a class="level-3" href="#hot-cache-buffer-handoff">5.2 异步任务怎样脱离调用方缓冲区</a><a class="level-2" href="#6-原生扩展与-rdma-前提">6. 原生扩展与 RDMA 前提</a><a class="level-2" href="#7-专家应审查的资源预算">7. 资源预算与加载成本</a><a class="level-2" href="#8-从现象定位到协议层">8. 从现象定位到协议层</a><a class="level-2" href="#self-check">学完自检</a><a class="level-2" href="#exercises">练习题</a><a class="level-2" href="#9-源码阅读与验证顺序">9. 源码阅读与验证顺序</a><a class="level-3" href="#91-新基线对照复核">9.1 在新基线 bcafb031 上的对照复核</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

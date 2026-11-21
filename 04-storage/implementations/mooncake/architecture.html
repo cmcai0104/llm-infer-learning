@@ -241,6 +241,17 @@
     CA == &quot;数据直接传输，不经过 Master&quot; ==&gt; SB
 </code></pre></details></figure><p>Master 的对象元数据与 TE 的连接/内存元数据是两个逻辑概念。内置 HTTP metadata server 可以与 Master 同进程，但职责没有合并。HA 使用 etcd 也不代表每个 KV 对象的 payload 或每次数据读取都经过 etcd。</p>
 <p>Client 可以既是访问者又是资源贡献者；图中的 segment 属于相应进程/节点的资源。退出贡献者可能让该处缓存副本消失。</p>
+
+<p>上面这张图是职责划分。一份把 Mooncake 用在日产超一万亿 token 生产环境的实践报告（Approaching.AI，2026-09-15）补上了几条具体的部署与瓶颈事实，可以和图对着看。</p>
+<ul>
+<li><strong>Store Service 与引擎解耦。</strong>Store Service 作为独立进程跑在所有 prefill 与 decode 节点上；prefill 节点里嵌在 HiCache 中的 Mooncake client 被配置成<strong>不向全局缓存贡献存储</strong>，存储由单独的 Store Service 进程提供，这样引擎和缓存系统可以各自升级与扩缩容。decode 节点的主机内存主要给 Store，prefill 节点的内存由 HiCache 与 Store 共享。</li>
+<li><strong>按 NUMA 绑定。</strong>每台服务器两个 NUMA node，<strong>每个 NUMA 绑一个 Store Service</strong>，以尽量保住本地 KV 访问与网络传输的 NUMA 亲和性，配合 Transfer Engine 的拓扑感知选路。</li>
+<li><strong>控制面副本。</strong>Mooncake Master 配三副本（一主两备），分布在三台 GPU 节点上；它依赖的 etcd 同样三副本，跑在专用 CPU 节点上，与其他集群管理组件同处。</li>
+<li><strong>Master 的锁是真实瓶颈。</strong>Master 的元数据哈希成 <strong>1,024 个 shard</strong>，每个 shard 一把读写锁。容量和并发一上来，周期触发的 LRU 淘汰线程会<strong>逐个获取 shard 的写锁</strong>；元数据一多，持锁时间就长，淘汰期间的读写请求延迟显著上升。他们的两条修法分别对应“让淘汰更快”和“让淘汰与读写少抢锁”：把副本销毁、内存释放这些耗时操作移出写锁临界区；把锁粒度从 shard 细化到 <strong>object</strong>。同时还改了写入机制，允许推理引擎的多个 rank 写进<strong>同一个对象的不同偏移</strong>，直接减少了缓存对象的数量——这与“对象数这本账”是同一件事的两面。</li>
+<li><strong>上下线原本是耗时很长的重操作。</strong>一个 Store 节点上线要分配数 TB 内存并向多张 RDMA 网卡注册，下线要反注册再释放，都很慢；他们优化了内存初始化与 RDMA 注册并引入大页。Master 侧原本摘除一个节点要遍历全部 shard 清理其元数据，否则后续请求会去已下线节点读数据而失败；改成<strong>“同步失效 + 异步清理”</strong>——先把该 segment 移出分配池并标记下线，阻止后续读写，再由后台线程清理元数据——把摘除请求的耗时降到毫秒级。</li>
+<li><strong>读路径的实际量级。</strong>生产用 800 Gbps 网卡，配合 Transfer Engine 的多网卡池化与拓扑感知选路，他们称在当前网络配置与负载下<strong>未观察到 RDMA 传输成为主要瓶颈</strong>；优化 Master RPC 之后，批量 KV 读请求的平均时延低于 50 ms，绝大多数在 100 ms 内。自 2026 年 2 月起单节点 token 产能提升三倍以上、总产能三十倍以上，KV 命中率持续在 90% 以上。</li>
+</ul>
+<p>有一条数字必须带时点读：报告说“对某些 KV 结构，<strong>当时的</strong> HiCache 架构会在同一节点的多个 TP rank 上各存一份，造成单节点最高八倍数据冗余”。这是促使他们引入 Mooncake Store 的动机之一，描述的是那个时点的架构，<strong>不是 HiCache 当前版本的属性</strong>。整篇报告是厂商/用户自述的生产经验，没有可复现实验、没有测试床细节、没有基线对照，适合作为“生产环境会在哪里出问题”的清单，不适合作为性能结论。来源：<a href="https://kvcache.ai/blog/mooncake-in-approaching-ai/">Over One Trillion Tokens per Day: How Mooncake Powers Approaching.AI’s Token Factory</a>（kvcache.ai，2026-09-15）。</p>
 <h2 id="4-put-正常与失败路径">4. Put 正常与失败路径</h2>
 <p>以下是 C++ Store 普通内存副本路径的简化图；磁盘/DFS 等副本具有各自完成规则。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>sequenceDiagram

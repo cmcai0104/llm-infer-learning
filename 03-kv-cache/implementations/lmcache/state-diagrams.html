@@ -143,7 +143,7 @@
 <p>对应阅读：推理语义看<a href="../../semantics-and-costs.html">KV 原理</a>；运行时看<a href="internals.html">架构与源码主线</a>；存储看<a href="../../../04-storage/implementations/lmcache/backend-contracts.html">后端契约</a>；生产问题看<a href="../../../06-serving/implementations/lmcache/observability.html">优化与可观测</a>。</p>
 
 <h2 id="2-mp-架构谁决定谁执行谁存储">2. MP 架构：谁决定、谁执行、谁存储</h2>
-<p>一句话：<strong>引擎决定算什么，LMCache 服务负责查、搬、存，后端负责保存字节。</strong>引擎里的调度器通过 adapter 发 LOOKUP、查状态；worker 通过 adapter 发 STORE、RETRIEVE。LMCache 服务内部由 StorageManager 统一管理 L1 和各个 controller，再通过 L2 adapter 连接外部存储。</p>
+<p>一句话：<strong>引擎决定算什么，LMCache 服务负责查、搬、存，后端负责保存字节。</strong>引擎里的调度器通过 adapter 发 LOOKUP、查状态；worker 通过 adapter 发 STORE、RETRIEVE。控制面走 ZMQ 或 gRPC（服务端 <code>--transport</code> 默认 <code>zmq</code>，两端必须一致）。LMCache 服务内部由 StorageManager 统一管理 L1 和各个 controller，再通过 L2 adapter 连接外部存储。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
   U[&quot;请求 / tokenizer&quot;] --&gt; S[&quot;vLLM Scheduler&quot;]
   subgraph ENGINE[&quot;推理引擎进程&quot;]
@@ -152,44 +152,58 @@
     W &lt;--&gt; G[&quot;GPU paged KV&quot;]
   end
   subgraph MP[&quot;独立 LMCache 服务&quot;]
-    R[&quot;RPC / Session / Modules&quot;]
+    R[&quot;ZMQ / gRPC · Session · 模块装配&quot;]
     L[&quot;LookupModule&quot;]
-    T[&quot;Transfer modules&quot;]
+    T[&quot;LMCacheDriven / EngineDriven Transfer&quot;]
     SM[&quot;StorageManager&quot;]
-    L1[&quot;L1Manager / allocator&quot;]
+    L1[&quot;L1 Manager / allocator&quot;]
     P[&quot;PrefetchController&quot;]
     ST[&quot;StoreController&quot;]
+    EV[&quot;EvictionController&quot;]
     AD[&quot;L2 adapters&quot;]
     R --&gt; L --&gt; SM
     R --&gt; T --&gt; SM
     SM &lt;--&gt; L1
     SM --&gt; P
     L1 --&gt; ST
+    L1 &lt;--&gt; EV
     P &lt;--&gt; AD
     ST --&gt; AD
   end
-  SA --&gt;|&quot;LOOKUP / 状态&quot;| R
-  WA --&gt;|&quot;STORE / RETRIEVE / 上下文&quot;| R
-  G &lt;--&gt;|&quot;设备传输；不等于普通 RPC payload&quot;| T
+  SA --&gt;|&quot;LOOKUP / 状态（连全部 server）&quot;| R
+  WA --&gt;|&quot;注册 KV / STORE / RETRIEVE（只连本节点）&quot;| R
+  G &lt;--&gt;|&quot;默认设备 IPC；engine_driven 走共享内存或 RPC 内联&quot;| T
   AD &lt;--&gt; FS[&quot;文件 / 对象存储 / 远端 Store&quot;]
   CO[&quot;可选 Coordinator&quot;] -.-&gt; R
   OBS[&quot;HTTP / Metrics / Traces&quot;] -.-&gt; SM</code></pre></details></figure>
-<p>三点说明：</p>
+<p>四点说明：</p>
 <ul>
-<li>常见配置中 L1 是主机内存，L2 是外部后端。L1/L2 是 LMCache 自己的管理层级，不是 CPU 的硬件缓存层级；L1 也可以用其他内存来实现。</li>
-<li>GPU 与 LMCache 之间的数据走设备传输，不是塞进普通 RPC 消息里。</li>
-<li>MP 模式也支持由引擎发起传输，图中的跨进程传输不一定由 server 发起。</li>
+<li>常见配置中，L1 是主机内存，L2 是外部后端。L1/L2 是 LMCache 自己的管理层级，不是 CPU 的硬件缓存层级；L1 也可以放在 Device-DAX 或 NVMe slab 上。</li>
+<li>默认路径下，GPU 与 LMCache 之间的数据走设备传输，不放进普通 RPC 消息；只有在 engine_driven 下、而且没有启用共享内存池时，字节才随 RPC 内联传输。</li>
+<li>图里的 Transfer 节点实际是两个模块：默认由 LMCache 服务发起拷贝（<code>lmcache_driven</code>）；另一种由引擎发起，服务端只分配 L1 槽位（<code>engine_driven</code>），启用共享内存池时 worker 直接写，否则走内联传输。</li>
+<li>Coordinator 是机群级的可选进程，负责注册与心跳、配额、key directory 等。<strong>它不在单节点的 LOOKUP/STORE 主链路上</strong>，没有配置它时，MP server 照常工作。</li>
 </ul>
 
-<h2 id="3-进程内模式对照">3. 进程内模式对照</h2>
-<p>早期教程多用进程内模式：LMCache 作为库跑在引擎进程里。了解它是为了看懂旧资料。</p>
+<h2 id="3-进程内模式对照">3. 历史对照：进程内模式（新基线已删除）</h2>
+<p>早期教程多用进程内模式，即 LMCache 作为库运行在引擎进程里。了解它只是为了看懂旧资料。下图里的类<strong>只存在于 ff9185d 及更早的基线</strong>，在 bcafb031 上已经没有对应代码（<code>lmcache/inprocess/</code> 目录不存在）。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
-  V[&quot;vLLM / LMCacheConnectorV1&quot;] --&gt; E[&quot;inprocess LMCacheEngine&quot;]
+  V[&quot;vLLM / LMCacheConnectorV1（仅 ff9185d）&quot;] --&gt; E[&quot;inprocess LMCacheEngine&quot;]
   E --&gt; H[&quot;TokenDatabase&quot;]
   E --&gt; GC[&quot;GPU connector&quot;]
   E --&gt; BS[&quot;inprocess StorageManager&quot;]
   BS --&gt; B[&quot;CPU / Disk / Remote backend&quot;]</code></pre></details></figure>
-<p>它和 MP 模式共用一部分底层能力，但 <code>ObjectKey</code>、L2 adapter 和 MP server 的参数不能直接拿到进程内配置里用。</p>
+<p>读旧博客时，按下表换算：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>旧名字（ff9185d）</th><th>在 bcafb031 里的对应</th></tr></thead>
+<tbody>
+<tr><td><code>LMCacheConnectorV1</code></td><td><code>LMCacheMPConnector</code>（<code>lmcache/integration/vllm/lmcache_mp_connector.py</code>），该目录下没有第二个连接器</td></tr>
+<tr><td><code>lmcache/inprocess/**</code>、<code>LMCacheEngine</code></td><td>无对应，已删除；唯一的运行时是 MP server 加客户端</td></tr>
+<tr><td>进程内 <code>StorageManager</code></td><td><strong>同名不同义</strong>：<code>lmcache/v1/distributed/storage_manager.py</code>，运行在 MP server 进程内</td></tr>
+<tr><td><code>LocalCPUBackend</code> 等 backend</td><td>L1 层：<code>BaseL1Manager</code> 加 DRAM / DevDax / GDS 三种实现（包 <code>lmcache/v1/distributed/l1_manager/</code>）</td></tr>
+<tr><td><code>hot_cache</code></td><td>没有对应概念；“热”这一层现在就是 L1 的对象状态机加 <code>EvictionController</code> 的水位淘汰</td></tr>
+</tbody>
+</table></div>
+<p>除了名字，参数也不能混用：<code>ObjectKey</code> 的字段、L2 adapter 配置和 MP server 的命令行开关都只属于新架构。</p>
 
 <h2 id="4-冷请求先算再存">4. 冷请求：先算再存</h2>
 <p>缓存里没有可用数据时：先查一遍确认没命中，引擎照常做 Prefill，然后把新算出的 KV 存进 L1，再按配置异步写到 L2。</p>
@@ -250,7 +264,7 @@
 <p>要分清三个时刻：<strong>lookup 回执</strong>（只是登记）、<strong>预取完成</strong>（数据已在 L1 且被保护）、<strong>GPU 可读</strong>（拷贝事件完成）。有多个 server 时，学习版本取大家共同可用的前缀，而不是“最快那个 server 的最长结果”。</p>
 
 <h2 id="6-l1-对象的状态变化">6. L1 对象的状态变化</h2>
-<p>一个 L1 对象从无到有、被读、被回收的过程：</p>
+<p>下图展示一个 L1 对象从无到有、被读、被回收的过程。官方文档使用的名字是 <code>None → write_locked → ready → read_locked</code>，<code>ready</code> 的对象可被标为可淘汰；图里的 Staging 对应 <code>write_locked</code>，Resident 对应 <code>ready</code>：</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>stateDiagram-v2
   [*] --&gt; Absent
   Absent --&gt; Staging: reserve_write(key, tag)
@@ -263,12 +277,14 @@
   Reading --&gt; Absent: 最后读者结束且对象为 temporary
   Resident --&gt; Absent: 无锁时淘汰或删除
   Discarded --&gt; Absent: 释放此 staging，其他 resident 不受影响</code></pre></details></figure>
-<p>读图时注意三点：</p>
+<p>读图时注意四点：</p>
 <ul>
-<li>staging 是某个写者私有的，resident 是同一个 key 对所有人公开的那一份。同一个 key 可以同时有多个写者的 staging，这张简图不是“整个 key 只有一个状态”的互斥状态机。</li>
-<li>“Discarded → Absent”只是被丢弃的那份 staging 被释放，已经发布的 resident 不受影响。</li>
-<li>写锁过期不等于 GPU 或 DMA 操作自动停止；设备操作结束和内存回收要另外协调。</li>
+<li>占位属于某个写者私有，发布后的那一份才对所有人公开。同一个 key 可以同时有多个写者各自占位（按 writer tag 区分），所以这张简图不是“整个 key 只有一个状态”的互斥状态机。</li>
+<li>“Discarded → Absent”只释放被丢弃的那份占位，已经发布的那份不受影响。</li>
+<li>读锁与写锁各自带超时（<code>TTLLock</code>），目的是让崩溃的客户端不至于把对象永久锁死。</li>
+<li>写锁过期不等于 GPU 或 DMA 操作会自动停止，设备操作结束和内存回收要另外协调。新基线把发布与读锁释放都挂在 stream 回调上，正是为了处理这一点。</li>
 </ul>
+<p>状态机、读写两把 <code>TTLLock</code>，以及“<code>EvictionController</code> 按水位触发淘汰，策略可选 <code>LRU</code>、<code>ARC</code>、<code>IsolatedLRU</code>、<code>noop</code>”，都是官方文档 <code>docs/source/mp/index.rst</code>（L1Manager 与 Controllers 两节）的描述。设计文档 <code>docs/design/v1/distributed/l1_manager_interface.md</code> 描述的是 L1 接口成员和契约测试，其中包括 “tags are independent writers”。</p>
 
 <h2 id="7-lmcache-与-mooncake-组合">7. LMCache 与 Mooncake 组合</h2>
 <p>LMCache 通过 native L2 adapter 内嵌一个 Mooncake Client：控制信息找 Master（分配、副本位置、租约），数据通过 Transfer Engine 直接和远端 segment 传输。</p>
@@ -313,7 +329,7 @@
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景知识地图">1. 全景知识地图</a><a class="level-2" href="#2-mp-架构谁决定谁执行谁存储">2. MP 架构：谁决定、谁执行、谁存储</a><a class="level-2" href="#3-进程内模式对照">3. 进程内模式对照</a><a class="level-2" href="#4-冷请求先算再存">4. 冷请求：先算再存</a><a class="level-2" href="#5-热请求查找预取回填-gpu">5. 热请求：查找、预取、回填 GPU</a><a class="level-2" href="#6-l1-对象的状态变化">6. L1 对象的状态变化</a><a class="level-2" href="#7-lmcache-与-mooncake-组合">7. LMCache 与 Mooncake 组合</a><a class="level-2" href="#8-pd-分离与跨请求复用">8. PD 分离与跨请求复用</a><a class="level-2" href="#9-性能分析因果链">9. 性能分析因果链</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景知识地图">1. 全景知识地图</a><a class="level-2" href="#2-mp-架构谁决定谁执行谁存储">2. MP 架构：谁决定、谁执行、谁存储</a><a class="level-2" href="#3-进程内模式对照">3. 历史对照：进程内模式（新基线已删除）</a><a class="level-2" href="#4-冷请求先算再存">4. 冷请求：先算再存</a><a class="level-2" href="#5-热请求查找预取回填-gpu">5. 热请求：查找、预取、回填 GPU</a><a class="level-2" href="#6-l1-对象的状态变化">6. L1 对象的状态变化</a><a class="level-2" href="#7-lmcache-与-mooncake-组合">7. LMCache 与 Mooncake 组合</a><a class="level-2" href="#8-pd-分离与跨请求复用">8. PD 分离与跨请求复用</a><a class="level-2" href="#9-性能分析因果链">9. 性能分析因果链</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

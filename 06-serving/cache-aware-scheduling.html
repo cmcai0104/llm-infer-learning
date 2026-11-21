@@ -278,8 +278,13 @@
 
 <p>三种视图共有一个失败模式：<strong>路由以为命中，实例上其实已经被淘汰</strong>。请求被送到那台实例，匹配长度远低于预期，于是要做一次完整的长 prefill；而这台实例之所以发生淘汰，往往正是因为它显存压力大、队列长——请求同时吃到了"重算"和"排队"两份代价，比随机派发还糟。失真程度与视图类型直接相关：近似树在 worker 显存剧烈抖动或负载不对称时失真最严重；事件索引的滞后只有事件在途和消费的时间；meta-tree 把更新推迟到低峰期，恰好在最需要准确视图的高峰期最不准。</p>
 
-<p>这类偏差无法从命中率指标里看出来，因为命中率是实例自己统计的"实际命中"。要发现它，必须把<strong>路由预测的命中长度</strong>和<strong>实例实际的命中长度</strong>分别记下来再比对，见下文的指标清单。</p>
+<p>这类偏差无法从命中率指标里看出来，因为命中率是实例自己统计的"实际命中"。要发现它，必须把<strong>路由预测的命中长度</strong>和<strong>实例实际的命中长度</strong>分别记下来再比对，见下文的指标清单。llm-d v1.0 的文档正好把这条对比做成了现成的口径：在路由侧用 <code>llm_d_epp_prefix_predicted_cached_tokens_sum</code> 除以 <code>llm_d_epp_prefix_prompt_tokens_sum</code>（路由预测被选端点已缓存的 prompt token 占比），在模型服务器侧用 <code>vllm:prefix_cache_hits_total</code> 除以 <code>vllm:prefix_cache_queries_total</code>；索引完整时两者应当贴合，服务器侧明显更高说明索引缺块，两者都低则说明负载本身就没多少前缀可共享。</p>
 
+<p><strong>事件索引还有一种不会随时间自愈的失真。</strong>要理解它先看 llm-d 的事件通路：每个模型服务器 pod（vLLM 或 SGLang）用 <code>--kv-events-config</code> 把 publisher 设为 zmq、绑定在 <code>tcp://*:5556</code> 上，每次 KV 块分配或淘汰就发一条消息；每个 router 副本对每个 pod 各装一个订阅者。路由前还必须拿到精确 token ID，所以 router 会先把 prompt POST 到模型服务器的 render 端点做一次分词（SGLang 没有 render 端点，该指南为它单独部署一个 vLLM render 池），并且 <code>--block-size</code> / <code>--page-size</code> 必须与索引侧的 <code>blockSizeTokens</code> 一致，否则块哈希对不上。router 只索引哈希覆盖连续 token 区间的全注意力类事件组（<code>full_attention</code>、<code>mla_attention</code>、<code>sink_full_attention</code>），滑窗注意力这种块不构成前缀的组会被跳过并计入 <code>..._stores_skipped_total</code>，所以混合注意力模型不会报出假的前缀驻留。</p>
+
+<p>router 冷重启时，vLLM 侧每个 overlay 还另外绑一个 5559 端口的 ZMQ ROUTER socket，保留最近 <strong>10,000 批</strong>事件供重放；重放是受限的（每个 router 进程最多 8 个并发、每次尝试 2 秒 socket 超时、端到端 2 分钟上限，被打断可从下一个序号续传）。问题出在重放窗口之外：<strong>vLLM 只在计算并缓存一个<em>新</em>块时发 <code>BlockStored</code>，前缀缓存命中不发任何事件。</strong>于是一个在窗口之前就存入、此后一直被命中因而从未被淘汰的块，不会出现在任何事件里。更糟的是连带效应：父块不在索引里的存储事件会被直接丢弃（只在 debug 级日志里留一行，且不计入 <code>stores_skipped_total</code>），所以建立在这段前缀之上的每一个后续块也进不了索引——一段早于窗口缓存的共享系统提示，能把所有延续它的会话都挡在索引外面。</p>
+
+<p>这与前面三种失真的性质不同：它不是"滞后若干秒"，而是<strong>要等到该块被实例淘汰并重新存入才会恢复</strong>，光等流量到来没有用。模型服务器的缓存全程不受影响，恢复也不需要重启 vLLM。SGLang 没有重放缓冲，情况更极端：重启后的 router 只能从实时事件建索引，pod 在此之前缓存的一切及其延续同样缺失。文档提供的根治手段（<code>podDiscoveryConfig.snapshotSocketPort</code>，让订阅者直接加载 pod 的 KV 事件快照）标注为<strong>实验性</strong>，依赖尚未进入 vLLM 正式发布的快照支持，且导出期间会短暂卡住引擎、耗时随缓存大小增长。此外这段恢复行为绑定版本：它需要三个在 2026-10-13 合入 router 的改动，文档安装的 chart 默认镜像带这些改动，而 v0.11.0 的 router 重启后对已经热起来的 pod 完全失明。</p>
 <h3 id="reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</h3>
 
 <p>Preble 把这个冲突写成了一条明确的阈值规则。调度器先在全局前缀树上匹配请求，然后比较两个量：匹配前缀长度 <code>cached_len</code>（省下的重算量）与剩余 prompt 长度 <code>missed_len</code>（新增的计算量）。</p>
@@ -333,6 +338,40 @@
 
 <p>结论是派给 GPU 2：它要付 10.24 ms 的淘汰机会成本，但历史负载比 GPU 1 低 350 ms，总代价更小。这个算例说明的是<strong>记账结构</strong>——淘汰的机会成本和历史负载是同一个量纲、可以相加比较；它不说明任何真实系统上 GPU 2 更快。</p>
 
+
+<h3 id="dynamo-cost-model">4.5 工业路由器的代价函数：把命中折成"少付的块数"</h3>
+
+<p>4.3 和 4.4 的 Preble 把一切折算成 GPU 计算时间，再比大小。NVIDIA Dynamo 的 KV 感知路由（官方文档 v1.6.1）给出了另一种记账口径：<strong>一切折算成块数</strong>。它的代价函数是三项之和：</p>
+
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>cost</mi><mo>=</mo><mi>prefill_load_scale</mi><mo>&#215;</mo><mi>adjusted_prefill_blocks</mi><mo>+</mo><mi>potential_decode_blocks</mi><mo>+</mo><mi>active_request_blocks</mi></math></div>
+
+<p>三项分别是什么，按文档：</p>
+
+<ul>
+<li><strong>预填充项</strong>。<code>raw_prefill_blocks = active_prefill_blocks + incoming_prompt_blocks</code>，即这台 worker 上已经在排的 prompt 工作量加上这条新请求的 prompt 块数；再减去命中信用：<code>adjusted_prefill_blocks = max(0, raw_prefill_blocks − overlap_credit_blocks)</code>。<strong>命中信用按介质分档配置</strong>——设备显存、主机内存、磁盘、外部共享缓存各有自己的权重，合并成 <code>overlap_credit_blocks</code>；当一台"缓存很热"的 worker 已经背了过多在途预填充负载时，<code>overlap_score_credit_decay</code> 会削减其中设备本地的那部分。整项被钳在 0 以上，所以信用再多也不会把代价变成负数。</li>
+<li><strong>解码项</strong>。<code>potential_decode_blocks = active_decode_blocks + incoming_active_blocks</code>，即这台 worker 上活跃请求已占的 KV 块加上新请求预计要占的块。</li>
+<li><strong>活跃请求项</strong>。<code>active_request_blocks = decode_active_request_weight × active_requests</code>，为每条在跑的请求再记一笔块等价开销。它<strong>默认权重为 0</strong>，是可选项，针对"步时延更贴近批大小而不是驻留 KV 体积"的解码场景才打开。</li>
+</ul>
+
+<p>这里有一个值得单独指出的量纲安排：三项都以"块"为单位，所以能直接相加；但预填充块和解码块的物理含义不同（一个是待算的工作量，一个是占住的容量），把它们变得可比的就是唯一那个系数 <code>prefill_load_scale</code>。调参时真正在调的是这两种资源的兑换率。与 Preble 的 <code>Cost = L + M + P</code> 对照，差别有三处：Dynamo 把前缀命中做成<strong>从预填充项里减掉的信用</strong>，而不是 Preble 那种 <code>missed_len &lt; cached_len</code> 的利用/探索硬切分；Dynamo 这份文档的代价函数里<strong>没有淘汰机会成本项</strong>（Preble 的 <code>M</code>）；Dynamo 的多级信用能表达"命中在显存还是在磁盘"的差别，而 Preble 的匹配长度不区分介质。</p>
+
+<p>两个可选的动态模型值得看，因为它们处理的正是"在途负载怎么随时间消化"这个 4.3 节里用历史窗口近似掉的问题。<code>--router-prefill-load-model ais</code> 会向 AISimulate 询问一条请求的预期预填充时长（输入是有效输入长度和已缓存前缀长度），然后<strong>以最老的在途预填充请求作为时间锚点</strong>，按流逝时间从该 worker 的建模预填充积压里扣减；最老的请求完成后，下一条接任锚点，若有非锚点请求先完成则调整锚点以保持上报负载连续。文档明确说这只改变路由侧的记账，不改变后端的批处理或执行。默认行为则简单得多：有效预填充负载<strong>一直按全额计费，直到第一个输出 token 标志预填充结束</strong>。另一个是 <code>--router-track-output-blocks</code>：生成跨过块边界时补记占位的输出块；若请求通过 <code>nvext.agent_hints.osl</code> 给出预期输出长度，这些输出块和结构上专属的 prompt 后缀会按"离预期长度还有多远"打一个小于 1 的权重，让快结束的请求少占未来解码负载的账，共享的 prompt 块则保持全权重；没有预期长度时一律按全额计到请求结束。</p>
+
+<p>打分之前还有一层硬过滤（允许列表、精确绑定、DP rank 范围、必需 taint、忙阈值过载状态），选 worker 时取代价最低者；<code>router_temperature</code> 非零时改为对归一化代价做 softmax 采样，引入随机性以分散负载。文档还记了一条实验性的条件分离路径：当预填充跟踪关闭而命中信用为正时，代价退化为 <code>max(0, potential_decode_blocks − overlap_credit_blocks) + active_request_blocks</code>，让一台缓存很热的解码 worker 绕过常规预填充路径。</p>
+
+<p>引用边界：这是<strong>厂商官方工程文档</strong>（抓取时为 v1.6.1），描述的是设计与默认值，不含任何性能测量——文档自己给的评估方法是用 <code>--router-mode random|round-robin</code> 与 KV 感知路由在自己的负载上对比。默认值（例如 <code>decode_active_request_weight = 0</code>）随版本可能变化，该页同时列出了从 v0.7.0 到 v1.6.1 的多个版本索引。</p>
+
+<!-- APPEND-ROW 06-serving/cache-aware-scheduling.html #source-evidence-heading -->
+<tr>
+<td>NVIDIA Dynamo 路由文档，<a href="https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/routing-concepts">docs.nvidia.com</a></td>
+<td>以块为统一单位的三项代价函数及各项定义；多级命中信用（设备 / 主机 / 磁盘 / 共享缓存）与 <code>overlap_score_credit_decay</code>、整项钳零；<code>decode_active_request_weight</code> 默认 0 为可选项；默认预填充负载全额计费到首个输出 token，<code>--router-prefill-load-model ais</code> 的最老请求时间锚点与锚点接任规则；<code>--router-track-output-blocks</code> 与 <code>nvext.agent_hints.osl</code> 的分数权重；打分前的硬过滤与 <code>router_temperature</code> 的 softmax 采样；实验性条件分离下的解码 worker 例外</td>
+<td>抓取时为 v1.6.1 的<strong>厂商官方文档</strong>，描述设计与默认值，<strong>页面内没有任何性能测量</strong>，其建议的评估方式是自行与 <code>random</code> / <code>round-robin</code> 对比；默认值随版本可能变化。本页把它与 Preble 的 <code>Cost = L + M + P</code> 对照时指出的三点差别（信用减免 vs 利用/探索硬切分、无淘汰机会成本项、信用区分介质）是<strong>本页的对照判断</strong>，不是文档的表述</td>
+</tr>
+<tr>
+<td>llm-d v1.0 精确前缀路由文档，<a href="https://llm-d.ai/docs/well-lit-paths/foundations/precise-prefix-cache-routing">llm-d.ai</a></td>
+<td>事件通路的具体形态：pod 以 ZMQ 绑定 <code>tcp://*:5556</code> 发布块分配/淘汰事件，router 每副本对每 pod 各装订阅者；路由前必须经 render 端点取精确 token ID（SGLang 用专设的 vLLM render 池），<code>--block-size</code>/<code>--page-size</code> 须与 <code>blockSizeTokens</code> 一致；只索引哈希覆盖连续 token 区间的全注意力类事件组，跳过滑窗组并计数；5559 端口重放最近 10,000 批事件，并发 ≤ 8、每次 2 秒 socket 超时、端到端 2 分钟、可续传；<strong>前缀命中不发任何事件</strong>，父块缺失的存储被静默丢弃，导致早于重放窗口的共享前缀及其全部延续缺席索引、直到被淘汰重存才恢复；SGLang 无重放缓冲；路由侧与服务器侧两个 token 占比指标的对照方法</td>
+<td>这是<strong>项目官方文档</strong>，描述配置与行为，不是实测报告；该页明确说性能基准不在本指南内。恢复行为<strong>绑定版本</strong>：需要 2026-10-13 合入 router 的三个改动，v0.11.0 的 router 重启后对热 pod 失明。快照预热（<code>snapshotSocketPort</code>）被标为<strong>实验性</strong>，依赖尚未进入 vLLM 正式发布的快照支持，导出时会短暂卡住引擎。文档描述的是 vLLM 与 SGLang 在该指南配置下的行为，本页未核对对应版本源码</td>
+</tr>
 <h2 id="live-migration">5. 迁移：让已经放错地方的请求还能换地方</h2>
 
 <p>路由只在请求到达时做一次决定，而输出长度事先不知道。于是会出现这种局面：集群空闲显存总量充足，但每台实例的空闲块都装不下一条新来的长 prompt——这是<strong>外部碎片</strong>，表现为长请求在队头长期阻塞。Llumnix（<a href="https://arxiv.org/pdf/2406.03243">arXiv 2406.03243</a>）的答案是把在途请求搬到别的实例。</p>
@@ -591,7 +630,7 @@
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#request-path">1. 一条请求在调度上要过四道决定</a><a class="level-2" href="#single-instance">2. 单机：执行顺序就决定了命中</a><a class="level-3" href="#dfs-order">2.1 最长共享前缀优先等价于深度优先遍历</a><a class="level-3" href="#queue-fairness">2.2 按命中率分桶的优先级队列</a><a class="level-3" href="#eviction-vs-queue">2.3 淘汰顺序只看过去，队列里写着未来</a><a class="level-3" href="#preemption-recovery">2.4 抢占之后：换出还是重算</a><a class="level-2" href="#admission-and-chunking">3. 准入与分块：保护解码的代价</a><a class="level-3" href="#generation-stall">3.1 生成卡顿与"搭便车"</a><a class="level-3" href="#chunking-cost">3.2 分块的三项代价</a><a class="level-3" href="#admission-preemption-loop">3.3 准入检查的口径错了会变成活锁</a><a class="level-2" href="#cross-instance-routing">4. 跨实例路由：调度器看到的缓存是一份"视图"</a><a class="level-3" href="#cache-views">4.1 三种视图</a><a class="level-3" href="#stale-view">4.2 视图过期的后果</a><a class="level-3" href="#reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</a><a class="level-3" href="#routing-example">4.4 一个写明假设的路由算例</a><a class="level-2" href="#live-migration">5. 迁移：让已经放错地方的请求还能换地方</a><a class="level-3" href="#migration-mechanism">5.1 为什么搬运可以几乎不停机</a><a class="level-3" href="#virtual-usage">5.2 virtual usage 与 freeness：把四件事归约成一件</a><a class="level-3" href="#migration-convergence">5.3 迁移能收敛的条件</a><a class="level-2" href="#hit-rate-vs-ttft">6. 命中率很高而 TTFT 很差：一个未结案的观测</a><a class="level-3" href="#c15-observation">6.1 现象</a><a class="level-3" href="#candidate-causes">6.2 候选解释与各自的判别实验</a><a class="level-3" href="#scheduling-metrics">6.3 调度侧要记的指标</a><a class="level-2" href="#exercises">7. 练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#source-evidence-heading">来源与适用边界</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#request-path">1. 一条请求在调度上要过四道决定</a><a class="level-2" href="#single-instance">2. 单机：执行顺序就决定了命中</a><a class="level-3" href="#dfs-order">2.1 最长共享前缀优先等价于深度优先遍历</a><a class="level-3" href="#queue-fairness">2.2 按命中率分桶的优先级队列</a><a class="level-3" href="#eviction-vs-queue">2.3 淘汰顺序只看过去，队列里写着未来</a><a class="level-3" href="#preemption-recovery">2.4 抢占之后：换出还是重算</a><a class="level-2" href="#admission-and-chunking">3. 准入与分块：保护解码的代价</a><a class="level-3" href="#generation-stall">3.1 生成卡顿与"搭便车"</a><a class="level-3" href="#chunking-cost">3.2 分块的三项代价</a><a class="level-3" href="#admission-preemption-loop">3.3 准入检查的口径错了会变成活锁</a><a class="level-2" href="#cross-instance-routing">4. 跨实例路由：调度器看到的缓存是一份"视图"</a><a class="level-3" href="#cache-views">4.1 三种视图</a><a class="level-3" href="#stale-view">4.2 视图过期的后果</a><a class="level-3" href="#reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</a><a class="level-3" href="#routing-example">4.4 一个写明假设的路由算例</a><a class="level-3" href="#dynamo-cost-model">4.5 工业路由器的代价函数：把命中折成"少付的块数"</a><a class="level-2" href="#live-migration">5. 迁移：让已经放错地方的请求还能换地方</a><a class="level-3" href="#migration-mechanism">5.1 为什么搬运可以几乎不停机</a><a class="level-3" href="#virtual-usage">5.2 virtual usage 与 freeness：把四件事归约成一件</a><a class="level-3" href="#migration-convergence">5.3 迁移能收敛的条件</a><a class="level-2" href="#hit-rate-vs-ttft">6. 命中率很高而 TTFT 很差：一个未结案的观测</a><a class="level-3" href="#c15-observation">6.1 现象</a><a class="level-3" href="#candidate-causes">6.2 候选解释与各自的判别实验</a><a class="level-3" href="#scheduling-metrics">6.3 调度侧要记的指标</a><a class="level-2" href="#exercises">7. 练习</a><a class="level-2" href="#answers-heading">参考解答</a><a class="level-2" href="#source-evidence-heading">来源与适用边界</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

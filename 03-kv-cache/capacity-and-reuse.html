@@ -171,6 +171,25 @@ Attention(Q, K, V) = softmax(Q Kᵀ / sqrt(d) + causal_mask) V
 </tbody>
 </table></div>
 <p>只报告平均 TTFT 容易隐藏热点和长尾。只报告完成请求的延迟也容易隐藏拒绝、超时和排队丢失。</p>
+
+<h3 id="decode-算术强度的两个极限">Decode 算术强度的两个极限：为什么加大 batch 救不了长上下文</h3>
+<p>上面说“小批量 decode 更容易受内存带宽限制”，常见的下一步反应是“那就把 batch 加大”。一份 2026 年的 SoK 预印本（arXiv:2609.30854，Dell Technologies，<strong>未经同行评审</strong>）把这件事算成了闭式解，结论是：批大小只在短上下文下有用，长上下文下它在算术强度里被严格约掉。</p>
+<p>它的成本模型只有两条式子。一步 decode、批大小 <code>b</code>、每条序列上下文长度 <code>s</code> 时，把所有权重矩阵折进参数量 <code>P</code>、对 <code>L</code> 层求和后的浮点运算数与读取字节数分别是 <code>F(s,b) = b(2P + 4·L·n_q·d_h·s)</code> 与 <code>B(s,b) = P·w_p + 2·b·L·n_kv·d_h·s·w_kv</code>。其中 <code>n_q</code> 是 query head 数、<code>n_kv</code> 是 KV head 数、<code>d_h</code> 是 head 维度、<code>w_p</code> 与 <code>w_kv</code> 分别是权重和 KV 每个元素的字节数。两条式子各有一个前提：权重每步只读一遍，与批大小无关；KV 字节随批大小线性增长，因为每条序列有自己的 cache，而且假设 attention kernel 属于 FlashAttention 一类、<strong>整个 cache 每步只被读一次</strong>（softmax 的 <code>3·L·n_q·s·b</code> 项相对 <code>d_h</code> 是低阶项，被略去）。</p>
+<p>算术强度（arithmetic intensity，每读一字节能做多少次浮点运算，单位 FLOP/B）就是两者之比：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>AI</mi><mo stretchy="false">(</mo><mi>s</mi><mo>,</mo><mi>b</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mi>b</mi><mo stretchy="false">(</mo><mn>2</mn><mi>P</mi><mo>+</mo><mn>4</mn><mi>L</mi><msub><mi>n</mi><mi>q</mi></msub><msub><mi>d</mi><mi>h</mi></msub><mi>s</mi><mo stretchy="false">)</mo></mrow><mrow><mi>P</mi><msub><mi>w</mi><mi>p</mi></msub><mo>+</mo><mn>2</mn><mi>b</mi><mi>L</mi><msub><mi>n</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub><msub><mi>d</mi><mi>h</mi></msub><mi>s</mi><msub><mi>w</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mrow></mfrac></math>
+</div>
+<p>把 <code>s</code> 推向两端就得到两个极限。<code>s → 0</code> 时分母只剩权重项，<code>AI → 2b/w_p</code>，随批大小线性增长——这就是“加大 batch 能提高利用率”的那一段。<code>s → ∞</code> 时分子分母的 <code>b</code> 同时出现在与 <code>s</code> 成正比的项上，约掉之后剩下</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><munder><mo movablelimits="false">lim</mo><mrow><mi>s</mi><mo>&#8594;</mo><mi>&#8734;</mi></mrow></munder><mi>AI</mi><mo stretchy="false">(</mo><mi>s</mi><mo>,</mo><mi>b</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mn>2</mn><msub><mi>n</mi><mi>q</mi></msub></mrow><mrow><msub><mi>n</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub><msub><mi>w</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mrow></mfrac><mo>=</mo><mfrac><mrow><mn>2</mn><mi>g</mi></mrow><msub><mi>w</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mfrac><mo>,</mo><mstyle scriptlevel="0"><mspace width="1em"></mspace></mstyle><mi>g</mi><mo>=</mo><mfrac><msub><mi>n</mi><mi>q</mi></msub><msub><mi>n</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mfrac></math>
+</div>
+<p>这个下限只由 GQA 的分组因子 <code>g</code> 和 KV 的存储位宽决定，<strong>批大小完全不出现</strong>。两个极限相交于一个不动点：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>b</mi><mo>&#8224;</mo></msup><mo>=</mo><mi>g</mi><mfrac><msub><mi>w</mi><mi>p</mi></msub><msub><mi>w</mi><mrow><mi>k</mi><mi>v</mi></mrow></msub></mfrac></math>
+</div>
+<p>权重和 KV 都是 BF16、<code>g = 8</code> 时 <code>b† = 8 × 2/2 = 8</code>。论文对 <code>∂AI/∂s</code> 求导后给出的判别是：<code>b &lt; b†</code> 时 <code>AI</code> 随上下文上升，<code>b = b†</code> 时不变，<code>b &gt; b†</code> 时<strong>严格下降</strong>。生产服务通常远在 <code>b†</code> 之上，所以实际看到的是上下文越长、算术强度越低，从短上下文的 <code>2b/w_p</code> 一路掉向 <code>2g/w_kv</code> 的地板。</p>
+<p>地板有多低可以直接代数字。<code>g = 8</code>、BF16 KV 时是 <code>2 × 8 / 2 = 8</code> FLOP/B；即使把 KV 压到 2 bit（<code>w_kv = 0.25</code> 字节），也只有 <code>2 × 8 / 0.25 = 64</code> FLOP/B，仍在 H100 脊点 295 FLOP/B 的 1/4.6 以下。换句话说，<strong>没有哪个现实的 KV 存储精度能把 decode 变成算力受限</strong>。论文还给了一个限定更紧的算例：Llama-3-70B（<code>L = 80</code>、<code>n_q = 64</code>、<code>n_kv = 8</code>、<code>d_h = 128</code>）在 BF16、128k 上下文且处于生产批大小区间（<code>b ≥ b† = 8</code>）时，无论批大小再怎么加大，算术强度都被夹在 8.0（<code>b = 8</code>）到 11.3 FLOP/B（<code>b → ∞</code> 的上确界）之间（<code>b = 1</code> 时只有约 2.6 FLOP/B）——在这个区间里批大小这根杠杆最多只能动 42%，而两端都比 B200 的脊点 281 FLOP/B 低 25 到 35 倍。</p>
+<p>这段推导的适用边界要和结论一起带走：它是对 FLOP 与字节的<strong>记账恒等式</strong>，不是拟合实测；它假设 cache 每步只读一遍、权重每步只读一遍，投机解码、MoE 的专家读取、PagedAttention 的块表开销都不在模型内；论文中 <code>k</code> 一律指 1000 而不是 1024。来源：<a href="https://arxiv.org/abs/2609.30854">The KV Cache Is the New Memory Wall（arXiv:2609.30854，SoK 预印本）</a>第 3.1–3.2 节与 Proposition 3.1。</p>
 <h2 id="3-kv-容量公式">3. KV 容量公式</h2>
 <p>对于每层 KV 维度相同、标准 MHA/GQA/MQA、K/V 使用相同精度且不含额外压缩的情况：</p>
 <pre><code class="language-text">bytes_per_token = 2 × L × Hkv × d × element_bytes
@@ -252,6 +271,42 @@ tail_waste_tokens = allocated_tokens − S
 <p>两个请求共享已完成前缀时，多个 block table 可以指向同一物理块，引用计数用于避免过早释放。要改写共享块时，需要 copy-on-write 或等价保护。未完成尾块的复用与发布规则依赖引擎实现。</p>
 <p><strong>分页和前缀缓存的关系</strong>：分页提供分配/寻址机制，prefix cache 决定已计算内容能否跨请求复用，远端 Store 扩展保存位置。三者分别解决不同问题。</p>
 <p><strong>FlashAttention 的关系</strong>：优化 attention 运算中的内存访问和中间张量，尤其避免物化大的 attention 矩阵；并没有自动消除跨生成步骤需要保存的 K/V。它与分页、KV 复用可以协同。</p>
+
+<h3 id="页框的-die-亲和性">多 Die 封装下，页框放在哪个 Die 上也是性能决定</h3>
+<p>上面讲分页时默认了一件事：物理块放在哪里不影响读取速度，只影响碎片。在单片（monolithic）GPU 上这个假设成立，在把计算和 HBM 切成多块裸片（die）或小芯片（chiplet）的封装上就不成立了。同一份 SoK 预印本（arXiv:2609.30854）按三款加速器的官方规格做了代数推导：</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>设备</th>
+<th>封装</th>
+<th>聚合 HBM 带宽</th>
+<th>单分区带宽</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H100 SXM</td>
+<td>单片</td>
+<td>3.35 TB/s</td>
+<td>3.35 TB/s（无分区）</td>
+</tr>
+<tr>
+<td>B200</td>
+<td>2 个 die，NV-HBI 互联 10 TB/s</td>
+<td>8.0 TB/s</td>
+<td>4.0 TB/s</td>
+</tr>
+<tr>
+<td>MI300X</td>
+<td>8 个 XCD chiplet，Infinity Fabric</td>
+<td>5.3 TB/s</td>
+<td>0.66 TB/s（每 stack 662.5 GB/s）</td>
+</tr>
+</tbody>
+</table></div>
+<p>这里的带宽单位是十进制 TB/s（厂商规格口径），不是 TiB/s。论文把封装建模成 <code>D</code> 个分区，每个分区本地带宽 <code>β_p = β_agg/D</code>，分区之间由带宽 <code>β_f</code> 的片上互联连接；一步 decode 要读 <code>x</code> 字节、其中比例 <code>γ</code> 在本地分区时，有效带宽是 <code>β_eff = min(β_p/γ, β_f/(1−γ))</code>。两个极端很好算：<strong>条带化放置</strong>（striped，<code>γ = 1/D</code>）在 B200 上得 <code>min(8.0, 2×10) = 8.0</code> TB/s，因为 10 TB/s 的 NV-HBI 跑得过 4 TB/s 的单 die 速率，于是拿回全部聚合带宽；<strong>钉在单 die</strong>（pinned，<code>γ = 1</code>）只有 <code>β_p = 4.0</code> TB/s，正好腰斩。MI300X 的单 stack 切片只有 0.66 TB/s，钉住的惩罚达到 <code>5.3 / 0.66 ≈ 8×</code>。</p>
+<p>换算成和 KV 容量公式对得上的量，论文给的是 <code>R∞ = β_eff / (2·L·n_kv·d_h·w_kv)</code>。Llama-3-70B BF16 的分母就是本页第 3 节的 <code>bytes_per_token</code>：<code>2 × 80 × 8 × 128 × 2 = 327,680</code> 字节/token。于是 H100 为 <code>3.35×10¹² / 327,680 ≈ 10.2</code>M、B200 条带化 24.4M、B200 钉单 die 12.2M、MI300X 条带化 16.2M、MI300X 钉单 stack 2.0M，单位都是 token/s。这个数的读法是“每秒能扫过多少个 token 的 KV”；对一条长度 <code>s</code> 的序列，每秒解码步数是 <code>R∞/s</code>（例如 24.4M ÷ 128,000 ≈ 190 步/s，约 5.3 ms 一步）——这一步换算是本页为了对齐单位做的，论文只写了 token/s 的上限值。</p>
+<p>要注意这条结论的性质和边界。第一，它是<strong>按 datasheet 做的代数推导，不是实测</strong>；论文自己说明放置模型只把远端读取记在互联带宽上，没有建模远端分区 HBM 的争用，因此对钉住放置是精确的，对条带化放置是一个偏向远端读取的<strong>上界</strong>。第二，MI300X 的片上 Infinity Fabric 带宽未公开（论文只给了 GPU 间的 896 GB/s），所以它的条带化上限附带“片上互联不成为瓶颈”这个未验证假设；8× 的钉住惩罚则只依赖公开的每 stack 带宽，更稳。第三，论文指出当前服务栈分配页框时普遍不带 die 或 stack 亲和性，这是它点名的一个空白，不是对某个版本的 vLLM / SGLang 的源码核对结论。真正可带走的工程判断是：在多 die 硬件上，页框分配要考虑跨 die 轮转，而“同一条序列的块尽量放在一起”这种单片时代的局部性直觉可能反而有害。来源：<a href="https://arxiv.org/abs/2609.30854">arXiv:2609.30854</a> 第 3.3 节、Table 3、Proposition 3.6 与 Remark 3.7。</p>
 <h2 id="5-缓存键必须表达计算语义">5. 缓存键必须表达计算语义</h2>
 <p>概念上的链式前缀标识：</p>
 <pre><code class="language-text">prefix_hash_i = H(prefix_hash_(i−1), token_ids_in_chunk_i, semantic_extras)
@@ -353,6 +408,12 @@ T_reuse = Q_reuse + T_lookup + T_load_critical
 <li>最终 TTFT、ITL 与 goodput。</li>
 </ul>
 <p>不要把某个框架的默认 chunk 大小当成所有模型的最优值。</p>
+
+<h3 id="块大小与语义角色">块越大，越容易把不同语义角色混进同一个块</h3>
+<p>上面列的扫描项都是系统侧的量。一份 2026 年的预印本（arXiv:2611.10178，IBM Research 与 UT Austin，<strong>未经同行评审</strong>）用 11 条生产与公开 trace（共 15 个工作负载）在块粒度上重做了一遍 16、32、64、128、256 token 的对照，补上了两个负载侧的量。</p>
+<p>第一个量是命中率对块大小其实不敏感，但不是完全不变。八个被重测的负载里，工作负载之间的排序在每个块大小上都保持不变；命中率只有小幅下滑：Qwen To-C 从 59% 降到 55%（256 token 块），Qwen To-B 从 61% 到 58%，RAGBench 从 71% 到 70%，Open Deep Research 从 19.7% 到 18.5%；跨会话复用的占比变化不超过 1.1 个百分点。下滑的机制很具体：<strong>两条序列在一个块内部分叉时，那个只部分匹配的块里的共享 token 就全部不能复用了</strong>，所以块越大，前缀边界附近损失越多。这对短共享前缀影响大，对复用跨越几千 token 的 Agent 负载几乎没有影响。一个极端例子是 RAGBench：它每条请求都以同一段 32–47 token 的指令前缀开头，这段前缀能填满两个 16 token 块或一个 32 token 块，但填不满任何更大的块；于是从 64 token 起这个人人共享的块直接消失，“间隔超过一个会话”的复用占比从 97% 升到接近 100%。</p>
+<p>第二个量是块大小会改变块的<strong>语义角色</strong>纯度。角色（系统提示、用户输入、检索到的文档、工具定义等）在轮次和消息边界处切换，块越大越容易横跨多个角色。16 token 块时，跨角色的块只占唯一块数的 4–11%，并且最多贡献 6% 的命中；到 256 token 时，这类块在 WildChat 占 40%、RAGBench 占 52%、τ²-Telecom 占 75%。它们在命中中的占比要低一些（RAGBench 25%、τ²-Telecom 20%，但 WildChat 达到 46%），因为大量复用来自检索文档、工具定义这种长的单一角色片段。工程含义是：如果准入或优先级策略想用“这个块是什么角色”当提示（例如系统提示常驻、检索文档可淘汰），那么这个标签只在小块上可靠，大块上会退化成噪声。</p>
+<p>这组数字的前提要一起记：块标识是前缀链式的，所以更大的块是<strong>从 16 token 的 trace 推导出来的</strong>（一个 <code>b</code> token 的块用它最后一个 16 token 子块标识），不是重新分词后重测；所有 trace 用同一个 tokenizer 归一化，并按 Qwen3-8B 的 KV 几何换算容量；这是对“存储侧看到的需求”的刻画，不含传输成本、调度和任何具体的有限容量策略，论文明确说它不预测端到端吞吐或 TTFT。来源：<a href="https://arxiv.org/abs/2611.10178">The Storage View of KV Cache（arXiv:2611.10178，预印本）</a>附录 A.2。</p>
 <h2 id="9-分层准入淘汰与预取">9. 分层、准入、淘汰与预取</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -395,6 +456,13 @@ T_reuse = Q_reuse + T_lookup + T_load_critical
     (预计复用次数 × 每次节省的计算时间 − 写入/读取/复制成本) / 占用字节
 </code></pre>
 <p>它是设计启发式，不是 Mooncake 默认淘汰公式。保留热门系统提示、避免随机一次性长 prompt 冲走热点，往往比盲目增大缓存更有效。</p>
+
+<h3 id="单会话与跨会话">单会话与跨会话：空闲不等于死亡，频次不等于共享</h3>
+<p>上表把准入和淘汰当成一类决策，实际上要先分清被管理的状态属于哪一种生命周期。同一份 trace 刻画预印本（arXiv:2611.10178）把 KV 状态分成两类：<strong>单会话状态</strong>（single-session，一次活跃执行私有，例如一轮轮累积的对话或 Agent 上下文）和<strong>跨会话状态</strong>（multi-session，多个独立执行共享的前缀）。两类状态的留存依据完全不同：前者的价值绑定在“这次执行还没结束”，后者的价值来自“它在多少次不同执行里重复出现”。用同一套留存策略管两类，结果要么驱逐掉活会话还要用的状态，要么把很少复用的共享状态长期留着。</p>
+<p>直接受影响的是<strong>按空闲时间回收</strong>这个直觉。单会话状态在人类思考时间、工具执行、外部 API 等待期间可以长时间没有任何模型计算，但它一点也不死；它真正变死的时刻是会话结束。论文量化了这个两难：在 Qwen To-C（移动端聊天）上，1 分钟的空闲超时只保留 22% 的会话内命中；放宽到 5 分钟仍丢 27% 命中，而此时已结束会话留下的死状态已占驻留 token·秒的 51%（Qwen To-C）、61%（RAGPulse）、40%（BrowseComp+）；再放宽到 30 分钟，命中几乎全保住，但死状态占比升到 78%–82%（Qwen To-C、RAGPulse、τ²-Airline），BrowseComp+ 为 52%。<strong>没有一个固定超时能同时避免过早驱逐和无谓留存。</strong></p>
+<p>“暂停但还活着”的状态有多大，论文也给了量：在保持 100 个活跃会话的回放测试里，暂停会话占单会话驻留状态的 27%（Exgentic，Agent 工具调用）、73%（TraceLab，编码 Agent）、96%（BurstGPT，聊天）。这个比例直接决定了容量紧张时的正确动作——对这部分状态应当向慢速层<strong>降级</strong>（demote，付一次回搬），而不是当作死对象回收（付一次重算或完整重载）。要区分“暂停”和“已死”，存储侧必须拿到业务层给的会话结束信号；仅靠自己观察到的块访问、占用和容量压力是推不出来的。</p>
+<p>跨会话那一侧的陷阱在准入口径上。如果只按<strong>请求</strong>计数来判断“这个块被复用了、值得进共享池”，一个会话内部对自己前缀的反复读取就会被当成跨会话热点。论文在块第二次被访问时打标，对比两种计数口径：按请求计数在四个负载上标出 2.6k–12.6k GiB 的状态，其中只有 0.1%–16% 后来真的被另一个会话读过；改成按<strong>不同会话</strong>计数后，标出的状态少 4–700 倍（18 GiB–1.1k GiB），其中 41%–99% 真的被后续会话读到。与此同时，共享池本身有很陡的长尾：在 13 个带块标识的负载中有 7 个，被至多 5 个会话访问过的块占了跨会话内存的 71%–91%。</p>
+<p>两个信号都不能单独用。论文给了一个反例：在 Qwen Code 上有 53% 的重读是跨会话的，此时若“把所有不再被活会话持有的块一律回收”，保留的命中比 5 分钟超时还少 37%——会话结束信号必须配上会话身份，才能只回收私有状态而不误删共享块。最后一条边界是论文自己写的：这些测量说明的是“有了这些执行上下文，策略会改变保留/回收哪些状态”，它们<strong>不预测端到端吞吐或 TTFT 的改善</strong>；图 6c 的计数是因果计数且不设容量上限，换成有限容量的真实策略数值会变。来源：<a href="https://arxiv.org/abs/2611.10178">arXiv:2611.10178</a> 第 1、4.2、4.3、4.4 节。</p>
 <h2 id="10-调度与排队">10. 调度与排队</h2>
 <p>PD 分离让 Prefill 与 Decode 可分别分配硬件和 batch 策略，缓解相互干扰，但增加交接 KV、路由和状态管理。短 prompt、低并发、网络受限或负载失衡时，分离可能没有收益。</p>
 <p>缓存感知调度的候选代价可估计为：</p>
@@ -411,7 +479,7 @@ T_reuse = Q_reuse + T_lookup + T_load_critical
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-从-attention-解释-kv-cache">1. 从 Attention 解释 KV Cache</a><a class="level-2" href="#2-prefilldecode-与指标">2. Prefill、Decode 与指标</a><a class="level-2" href="#3-kv-容量公式">3. KV 容量公式</a><a class="level-3" href="#数量级算例">数量级算例</a><a class="level-3" href="#mhagqamqamla">MHA、GQA、MQA、MLA</a><a class="level-3" href="#tpppdp-与副本">TP/PP/DP 与副本</a><a class="level-2" href="#4-pagedattention-与前缀共享">4. PagedAttention 与前缀共享</a><a class="level-2" href="#5-缓存键必须表达计算语义">5. 缓存键必须表达计算语义</a><a class="level-2" href="#6-前缀命中到底省了什么">6. 前缀命中到底省了什么</a><a class="level-2" href="#7-拉取与重算的-break-even">7. 拉取与重算的 break-even</a><a class="level-2" href="#8-chunk-大小的取舍">8. Chunk 大小的取舍</a><a class="level-2" href="#9-分层准入淘汰与预取">9. 分层、准入、淘汰与预取</a><a class="level-2" href="#10-调度与排队">10. 调度与排队</a><a class="level-2" href="#本章自检">本章自检</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-从-attention-解释-kv-cache">1. 从 Attention 解释 KV Cache</a><a class="level-2" href="#2-prefilldecode-与指标">2. Prefill、Decode 与指标</a><a class="level-3" href="#decode-算术强度的两个极限">Decode 算术强度的两个极限：为什么加大 batch 救不了长上下文</a><a class="level-2" href="#3-kv-容量公式">3. KV 容量公式</a><a class="level-3" href="#数量级算例">数量级算例</a><a class="level-3" href="#mhagqamqamla">MHA、GQA、MQA、MLA</a><a class="level-3" href="#tpppdp-与副本">TP/PP/DP 与副本</a><a class="level-2" href="#4-pagedattention-与前缀共享">4. PagedAttention 与前缀共享</a><a class="level-3" href="#页框的-die-亲和性">多 Die 封装下，页框放在哪个 Die 上也是性能决定</a><a class="level-2" href="#5-缓存键必须表达计算语义">5. 缓存键必须表达计算语义</a><a class="level-2" href="#6-前缀命中到底省了什么">6. 前缀命中到底省了什么</a><a class="level-2" href="#7-拉取与重算的-break-even">7. 拉取与重算的 break-even</a><a class="level-2" href="#8-chunk-大小的取舍">8. Chunk 大小的取舍</a><a class="level-3" href="#块大小与语义角色">块越大，越容易把不同语义角色混进同一个块</a><a class="level-2" href="#9-分层准入淘汰与预取">9. 分层、准入、淘汰与预取</a><a class="level-3" href="#单会话与跨会话">单会话与跨会话：空闲不等于死亡，频次不等于共享</a><a class="level-2" href="#10-调度与排队">10. 调度与排队</a><a class="level-2" href="#本章自检">本章自检</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

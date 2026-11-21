@@ -121,16 +121,15 @@
 <p><strong>目标</strong>：用 <strong>28 天、约 68 小时</strong>，从容量计算和缓存正确性入手，读懂 LMCache 的主路径，讲清它怎样和 Mooncake 配合，最后交出一份有实验依据的系统设计。</p>
 
 <h2 id="1-对应的源码版本">1. 对应的源码版本</h2>
-<p>资料在 2026-10-26 核对，对应的源码版本是：</p>
+<p>本资料对应的源码版本是：</p>
 <ul>
-<li><a href="https://github.com/LMCache/LMCache/tree/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be">LMCache ff9185d419e1</a>
-（2026-10-23）：以推荐的多进程（MP）独立服务模式为主。</li>
+<li><a href="https://github.com/LMCache/LMCache/tree/bcafb031401d404a5dabae4853f5e23bf9e5685c">LMCache bcafb031401d</a>
+（dev 分支，2026-11-14）：只有多进程（MP）独立服务一条运行时路径。</li>
 <li><a href="https://github.com/kvcache-ai/Mooncake/tree/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0">Mooncake dd1217b6c461</a>
-（2026-10-23）：重点是 Store 与 Transfer Engine。</li>
+（2026-10-23）：重点是 Store 与 Transfer Engine。本页涉及 Mooncake 的链接仍钉在这个提交。</li>
 </ul>
-<p>这些资料只对上面的提交负责，不代表任意 PyPI 版本都有同样的功能。两个常见的版本差异：旧文章里的 <code>lmcache/v1/cache_engine.py</code>，在现在的代码里搬到了 <code>lmcache/inprocess/v1/cache_engine.py</code>；MP 主线用的是另一套 server、module 和 StorageManager 接口。做实验前记下自己的提交、包版本和运行时，并看一遍<a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/getting_started/compatibility.rst">兼容性说明</a>。</p>
+<p>这些资料只对上面的提交负责，不代表任意 PyPI 版本都有同样的功能。跨版本阅读时最常遇到几处变化：旧文章里的 <code>lmcache/v1/cache_engine.py</code> 曾搬到 <code>lmcache/inprocess/v1/cache_engine.py</code>，而在 bcafb031 上<strong>整个进程内实现已被删除</strong>，要看只能回旧基线 <a href="https://github.com/LMCache/LMCache/tree/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be">ff9185d</a>；<code>lmcache/v1/multiprocess/token_hasher.py</code> 现在是 <code>lmcache/v1/common/token_hasher.py</code>；<code>lmcache/v1/distributed/l1_manager.py</code> 现在是同名的包。做实验前，记下自己的提交、包版本和运行时，并看一遍<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/getting_started/compatibility.rst">兼容性说明</a>。</p>
 <p>阅读时注意区分三类内容：写了源码路径的，描述的是这个版本的实现；公式和取舍讨论是通用原理；明确标成“教学模型”“设计建议”的，不是 LMCache 已有的算法。没有注明实测的性能数字，都是带假设的估算。</p>
-
 
 <h2 id="2-学什么先学什么">2. 学什么，先学什么</h2>
 <div class="table-scroll"><table>

@@ -221,6 +221,9 @@ rank0       1       1       1
 rank1       1       0       1
 </code></pre>
 <p>共同连续前缀只有 chunk0。批量 API 提高提交效率，不自动提供跨所有对象的事务或完整前缀保证。混合模型要按各 group 的窗口和状态快照语义计算，不能简单套用逐列 AND。</p>
+
+<p>上面这套“内容 key 指向固定字节”的前提，在一种具体情况下会被悄悄打破，值得单独记一笔。vLLM 的一份 RFC（#52837，<strong>open，未实现</strong>）指出：卸载保存通常按<strong>位置</strong>解析源块，形状是 <code>block_idx = start // block_size</code>、<code>block_id = block_ids_per_group[group_idx][block_idx]</code>。这只在“逻辑位置 → 物理块”是稳定的全映射时成立。常规全注意力的块表满足它；混合缓存管理器不满足——Mamba 类管理器会清空并释放被取代的中间状态块、搬移投机 scratch 块、把持久的部分尾部 hash 做写时复制（CoW）迁移，滑窗注意力会随窗口前移释放头部前缀块，而连接器侧的镜像或追加日志不一定观察得到这些原地置空、释放、复用与 CoW 搬移。</p>
+<p>后果正好是本节这套协议最怕的形态：<strong>陈旧的物理 ID 可能指向另一个请求的活数据，而保存用的前缀 hash 仍然合法</strong>——key 是对的，字节是别人的。更麻烦的是去重后端会把这个坏值长期保留下来，因为后来一次正确的保存会看到 key 已存在而跳过写入。这说明“内容寻址 + 幂等写”并不自动给出正确性：它额外要求<strong>源块与内容 key 来自同一次缓存状态转移</strong>。RFC 的提案方向是在前缀缓存插入点（所有让块在某个 hash 下可达的路径都经过 <code>BlockPool._insert_block_hash</code>）记录自描述的保存候选 <code>(request_id, group_id, block_id, num_tokens, block_hash)</code>，而不是事后按位置去查。这条提案尚未实现，引用时只能当作“位置式保存的失效条件”，不能当作当前行为。来源：<a href="https://github.com/vllm-project/vllm/issues/52837">vLLM RFC #52837</a>（open，社区提案）。</p>
 <h2 id="4-读保护租约和-buffer-所有权">4. 读保护、租约和 buffer 所有权</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -294,6 +297,24 @@ rank1       1       0       1
 仅聚合读取就至少约需 5 条等效链路
 </code></pre>
 <p>这不是 5 张卡就能满足 SLO 的结论。还要看热点分布、机架上联、TP fan-out、源/目的内存、H2D 和故障降额。若另外每秒保存 50 份新 KV、每份两副本，写 payload 又有约 100 GiB/s；应建立有方向的流量矩阵，结合全双工链路和实际复制路径计算。</p>
+
+<h3 id="64-写寿命">6.4 写寿命</h3>
+<p>前面三本账算的都是“同一时刻占用多少”。SSD 进入层次之后多出第四本账，它算的是“累计写了多少”：闪存单元的擦写次数有限，厂商把这个上限标成 TBW（Terabytes Written，累计主机写入量），或等价地标成保修期内的 DWPD（Drive Writes Per Day，每天可整盘写几次）。容量为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>C</mi></math>、标称 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>D</mi></math> DWPD、保修 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>Y</mi></math> 年的盘，其主机写入预算与预期寿命是：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>E</mi><mtext>TBW</mtext></msub><mo>=</mo><mi>C</mi><mo>&#215;</mo><mi>D</mi><mo>&#215;</mo><mn>365</mn><mo>&#215;</mo><mi>Y</mi><mo>,</mo><mspace width="1.5em"/><msub><mi>T</mi><mtext>SSD</mtext></msub><mo>=</mo><mfrac><msub><mi>E</mi><mtext>TBW</mtext></msub><mrow><mtext>WAF</mtext><mo>&#215;</mo><msub><mi>E</mi><mtext>workload</mtext></msub></mrow></mfrac></math>
+</div>
+<p>其中 WAF（write amplification factor，写放大系数）是实际写进 NAND 的字节与主机写入字节之比，垃圾回收搬运有效数据会把它抬到 1 以上。这两个式子出自 Gandalf（预印本）第 2.3 节。同一节还点出一个对分层设计很要紧的非对称性：<strong>SSD 的读不消耗 TBW，而 HDD 的读和写都计入其机械寿命上限</strong>——所以“多读几遍摊薄写入成本”这个思路在 SSD 上成立，在 HDD 上不成立。</p>
+<p>这本账的量级可以完全手算。SARIA（预印本）引用 vLLM 公布的吞吐：GLM-5.2 在 B300 上、8K token 输入时每 GPU 达 12,963 prefill token/s，由此每 GPU 约产生 1,145 MiB/s 的 KV 写入：</p>
+<pre><code class="language-text">1,145 MiB/s × 1,048,576 B/MiB = 1.2006 × 10⁹ B/s
+× 86,400 s/day              = 1.0373 × 10¹⁴ B/day = 103.7 TB/day（十进制 TB）
+4 TB、1 DWPD、5 年的写入预算 = 4 × 1 × 365 × 5 = 7,300 TB
+7,300 TB ÷ 103.7 TB/day     ≈ 70.4 天
+</code></pre>
+<p>也就是说，单 GPU 全量 write-through 会在约 70 天连续运行后耗尽一块 4 TB、1 DWPD 企业盘的五年写入预算；原文给的正是“约 70 天”。顺带可以反推每 token 的 KV 写入量作交叉校验（<strong>推导，原文未给</strong>）：1,145 MiB/s ÷ 12,963 token/s ≈ 90.4 KiB/token。这个值要和 2.3 节那套按层数、KV head 数、dtype 的算法对得上才算自洽，但 SARIA 没有写明 GLM-5.2 的层数与 KV head 配置，所以这里只能作为“引用吞吐数字时该补算的一步”，不能当成对该模型形状的结论。</p>
+<p>容易想到的第一反应是“换更大的盘”。SARIA 的回放给出了反例：把缓存从 3M token slot 扩到 32M token slot（即五年寿命所需的容量），命中率只从 82.0% 升到 84.8%。为寿命买来的容量在命中率上几乎不产生回报，所以寿命问题要靠少写来解决，不是靠多买。Gandalf 在两天的 SemiAnalysis Claude Code trace 上估算，代表性混合注意力模型每天产生 81–240 TB 的 KV 状态；而在它评测的三组负载（Claude Code、TraceA、AIPerf）上，所需 DWPD 在 1 TB 盘上为 34.4–579、4 TB 盘上为 8.60–145（其中 Claude Code 一组为 34.4–48.2 与 8.60–12.0），都远超企业盘常见的 1 DWPD。</p>
+<p>于是准入判据变成这一本账的核心。Gandalf 把它写成一句可操作的话：<strong>一次 SSD 准入只有在“预期复用价值 &gt; 写入成本 + 被它挤掉的那些条目的价值”时才划算</strong>。按这个判据看现有做法：write-through 把每个被准入的状态立刻复制到盘，可用性最高但写得最多；write-back 把每次 DRAM 淘汰都落盘，包含那些对命中几乎无贡献的状态；selective write-through 用固定复用阈值过滤（Gandalf 举的例子是 NVIDIA Dynamo 在访问频次达到 2 之后才下沉），但只看频次会忽略状态大小、层类型的复用差异、层占用和剩余写入预算。Gandalf 自己的信号是注意力类型：全注意力层的 KV 每一轮都要重读，线性/滑窗层的状态每轮只被用一次就被取代，把后者写盘是纯粹的寿命浪费。它的归因数据很直接——LRU-K（K=1）写了 120.6k 个线性状态到 SSD，其中只有 21% 在盘上被命中过，43% 再也没被请求，45% 在搬下去之前就已经在 DRAM 里服务完了它唯一的那次复用。</p>
+<p>引用这组效果数字要带上它的性质：Gandalf 报告平均延长 SSD 寿命 7.3×，在 100 GB DRAM + 1 TB SSD 配置下相对最低 miss 基线为 TraceA 2×、ClaudeCode 3.3×、AIPerf 6.5×，一个具体例子是写入 92 TB 而不是 153 TB、寿命 98 天对 59 天（miss ratio 0.099 对 0.098）。<strong>这些是 trace 驱动的模拟器结果，不是实测</strong>；模拟器假设 WAF = 1，不建模垃圾回收与磨损均衡，作者自述这会高估所有被评测技术（含其基线）的寿命，统一假设 1 DWPD / 5 年，层间传输按 SSD→CPU→GPU 两跳建模。做自己的预算时，WAF 应按实际盘型取大于 1 的值，上面那个 70 天还要再除以 WAF。</p>
+<p>来源：Gandalf（<a href="https://arxiv.org/abs/2610.30791">arXiv:2610.30791</a>，预印本，模拟器结果，WAF=1）、SARIA（<a href="https://arxiv.org/abs/2610.31169">arXiv:2610.31169</a>，预印本，本页只引用其摘要与引言中的数字，未核其评测设置）。</p>
 <h2 id="7-判断复用是否值得">7. 判断复用是否值得</h2>
 <p>已确认候选命中时，比较：</p>
 <pre><code class="language-text">省掉的关键路径计算时间
@@ -356,14 +377,26 @@ rank1       1       0       1
 <td>不破坏活跃读者</td>
 <td>准入、背压、公平性、SLO 曲线</td>
 </tr>
+<tr>
+<td>缓存集群整体异常</td>
+<td>推理不被缓存故障拖住</td>
+<td>读超时后只用已取回的部分、其余重算；集群级熔断可自动退回本地缓存</td>
+</tr>
 </tbody>
 </table></div>
 <p>验收至少包含正常读写、并发重复写、读取期间淘汰、取消/超时、部分 rank 缺失和节点故障。协议推演不能替代真实 GPU 正确性与硬件性能验证。</p>
+<p>表里“部分对象丢失”这一行有一个容易低估的地方：<strong>前缀复用的损失不正比于丢失的字节数</strong>。前缀复用要求“从头到某一点连续可用”，所以一个请求的 KV 散落得越开，单节点故障作废的范围就越大。做一个可手算的例子（<strong>本页算例，不是任何实现的测量</strong>）：设某个长请求的 KV 被切成 64 个 chunk，默认随机放置恰好让它们分别落在 64 个节点上各一块，现在有一个节点退出。丢失的字节是 1/64 ≈ 1.6%；但若丢的是第 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>i</mi></math> 块（各位置等概率），可用前缀只有 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>i</mi><mo>&#8722;</mo><mn>1</mn></math> 块，期望值是</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>0</mn><mo>+</mo><mn>1</mn><mo>+</mo><mo>&#8943;</mo><mo>+</mo><mn>63</mn></mrow><mn>64</mn></mfrac><mo>=</mo><mfrac><mn>2016</mn><mn>64</mn></mfrac><mo>=</mo><mn>31.5</mn></math>
+</div>
+<p>即平均只剩 49.2% 的前缀仍可复用，其余 49.2% 的字节虽然完好却用不上。放置策略因此不只是负载均衡问题，它直接决定故障的放大倍数。Approaching.AI 在其生产部署中给出的修法与这个算式方向一致：不再随机放置，而是<strong>优先写本地 Store，本地不足时按确定性顺序尝试其他节点，不同写入节点使用不同的顺序</strong>——前者把一个请求的 KV 收拢到前几个候选节点上，后者保住跨节点的负载均衡。</p>
+<p>同一份生产经验还给出三条把缓存故障挡在推理之外的手段，可以逐条对到上表：按 group 部署互相独立的 Store 集群，牺牲跨组共享换清晰故障域；给 Store 分配专用网卡并使用独立的 Transfer Engine 实例，与 PD 分离流量在数据面和软件实例两层都分开；HiCache 的读超时在超过阈值后不再等待未完成的传输，<strong>只用已成功取回的部分、其余重算</strong>，之上再加一层 Store 集群级熔断，持续报错时自动断开缓存、退回本地缓存继续服务。它们的共同形状是：缓存可以暂时不可用，但不能让推理停下来。<strong>这是厂商/用户自述的生产经验（2026-09-15），没有可复现实验、没有测试床细节、没有基线对照</strong>；作者也明说其中一些措施在初期是刻意保守的，随环境稳定可以简化。</p>
+<p>来源：Approaching.AI × Mooncake 生产实践博客（<a href="https://kvcache.ai/blog/mooncake-in-approaching-ai/">kvcache.ai，2026-09-15</a>，厂商/用户自述）。</p>
 <p>接着读<a href="implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>，把这些问题逐项映射到实际接口、线程、资源和返回值。</p>
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先写清系统契约">1. 先写清系统契约</a><a class="level-2" href="#2-逻辑身份和物理布局分开设计">2. 逻辑身份和物理布局分开设计</a><a class="level-3" href="#21-key-标识什么">2.1 key 标识什么</a><a class="level-3" href="#22-四种大小不能混用">2.2 四种大小不能混用</a><a class="level-3" href="#23-一个可以手算的映射例子">2.3 一个可以手算的映射例子</a><a class="level-2" href="#3-不可变对象与完整发布">3. 不可变对象与完整发布</a><a class="level-2" href="#4-读保护租约和-buffer-所有权">4. 读保护、租约和 buffer 所有权</a><a class="level-2" href="#5-存储控制面与数据面">5. 存储控制面与数据面</a><a class="level-2" href="#6-做容量对象数和网络三本账">6. 做容量、对象数和网络三本账</a><a class="level-3" href="#61-容量">6.1 容量</a><a class="level-3" href="#62-对象和元数据">6.2 对象和元数据</a><a class="level-3" href="#63-网络">6.3 网络</a><a class="level-2" href="#7-判断复用是否值得">7. 判断复用是否值得</a><a class="level-2" href="#8-策略与多租户">8. 策略与多租户</a><a class="level-2" href="#9-故障矩阵与验收">9. 故障矩阵与验收</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先写清系统契约">1. 先写清系统契约</a><a class="level-2" href="#2-逻辑身份和物理布局分开设计">2. 逻辑身份和物理布局分开设计</a><a class="level-3" href="#21-key-标识什么">2.1 key 标识什么</a><a class="level-3" href="#22-四种大小不能混用">2.2 四种大小不能混用</a><a class="level-3" href="#23-一个可以手算的映射例子">2.3 一个可以手算的映射例子</a><a class="level-2" href="#3-不可变对象与完整发布">3. 不可变对象与完整发布</a><a class="level-2" href="#4-读保护租约和-buffer-所有权">4. 读保护、租约和 buffer 所有权</a><a class="level-2" href="#5-存储控制面与数据面">5. 存储控制面与数据面</a><a class="level-2" href="#6-做容量对象数和网络三本账">6. 做容量、对象数和网络三本账</a><a class="level-3" href="#61-容量">6.1 容量</a><a class="level-3" href="#62-对象和元数据">6.2 对象和元数据</a><a class="level-3" href="#63-网络">6.3 网络</a><a class="level-3" href="#64-写寿命">6.4 写寿命</a><a class="level-2" href="#7-判断复用是否值得">7. 判断复用是否值得</a><a class="level-2" href="#8-策略与多租户">8. 策略与多租户</a><a class="level-2" href="#9-故障矩阵与验收">9. 故障矩阵与验收</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

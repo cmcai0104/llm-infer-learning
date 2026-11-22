@@ -154,9 +154,9 @@
 <div class="table-scroll"><table>
 <thead><tr><th>层</th><th>单位</th><th>谁决定</th><th>它单独决定什么</th></tr></thead>
 <tbody>
-<tr><td>1 引擎页</td><td>vLLM 默认 16 token × 单层（按后端还可能再分 K、V 两个子块）</td><td>引擎配置与注意力后端</td><td>前缀匹配的对齐边界</td></tr>
+<tr><td>1 引擎页</td><td>vLLM 未显式指定 <code>--block-size</code> 时默认 64 token，注意力后端可再确认或改写；× 单层（按后端还可能再分成 K、V 两个子块）</td><td>引擎配置与注意力后端</td><td>前缀匹配的对齐边界</td></tr>
 <tr><td>2 物理块</td><td>把一个逻辑块的全部层连续存放后为 0.5–2 MB</td><td>引擎的 KV 内存布局</td><td>一次 DMA 能拿到多少带宽</td></tr>
-<tr><td>3 chunk / 存储对象</td><td>LMCache 默认 256 token；vLLM 默认 1 个加速器 block，可用 <code>blocks_per_chunk</code> 放大；HiCache 用 <code>--page-size</code></td><td>缓存层</td><td>元数据开销与部分命中时的损失</td></tr>
+<tr><td>3 chunk / 存储对象</td><td>LMCache 默认 256 token；vLLM 默认 1 个加速器 block（按默认块大小即 64 token），可用 <code>blocks_per_chunk</code> 放大，也可用 <code>block_size</code> 直接指定 token 数（须是 GPU 块大小的整数倍，两者只能设其一）；HiCache 用 <code>--page-size</code></td><td>缓存层</td><td>元数据开销与部分命中时的损失</td></tr>
 <tr><td>4 网络 / 存储消息</td><td>一次传输提交的字节数</td><td>传输层与后端</td><td>链路上的有效带宽</td></tr>
 <tr><td>5 拷贝描述符</td><td>一次批量拷贝调用里的单个拷贝项</td><td>卸载后端的实现</td><td>CPU 在提交调用里被卡住多久</td></tr>
 </tbody>
@@ -184,7 +184,14 @@
 
 <h3 id="consolidated-io">2.3 consolidated I/O 与规范 host 布局</h3>
 
-<p>张量并行把 KV head 切到多个 rank 上，于是同一个逻辑块在 8 张卡上变成 8 份分片。vLLM 的框架把这些分片<strong>汇聚到同一块共享的 host 内存区域</strong>，二级层因此看到更少、更大的 I/O。这块 host 区域使用规范布局（canonical layout）：每一页存“一个 block 的一层”，来自各 TP rank 的 KV head 被收拢进一段连续内存，定位任何 chunk 只是一次偏移计算。文档据此承诺，不同加速器类型、不同注意力后端（FlashAttention、FlashInfer、Triton）、不同并行配置都映射到同一个表示，TP=2 的节点和 TP=4 的节点对同一份 KV 产出<strong>相同的 host chunk</strong>，可以直接共享而无需重映射。二级层在构造时拿到这块共享区域的 <code>memoryview</code>，<code>submit_store()</code> 时直接从里面读、<code>submit_load()</code> 时直接往里面写，没有中间拷贝。</p>
+<p>张量并行把 KV head 切到多个 rank 上，于是同一个逻辑块在 8 张卡上变成 8 份分片。vLLM 的框架把这些分片<strong>汇聚到同一块共享的 host 内存区域</strong>，二级层因此看到更少、更大的 I/O。这块 host 区域使用规范布局（canonical layout）：每一页存“一个 block 的一层”，各 TP rank 的 KV head 收拢在一段连续内存里，定位任何 chunk 只需一次偏移计算。文档据此承诺：不同加速器类型、不同注意力后端（FlashAttention、FlashInfer、Triton）和不同并行配置都映射到同一种表示，TP=2 节点和 TP=4 节点对同一份 KV 产出<strong>相同的 host chunk</strong>，可以直接共享，无需重映射。</p>
+<p><strong>在当前源码里，这是一个需要显式打开、并且有前提的能力</strong>，不是默认行为（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py:190-237</code>）：</p>
+<ul>
+<li>开关：在 <code>kv_connector_extra_config</code> 里设 <code>canonical_layout=true</code>，默认值为 <code>false</code>。</li>
+<li>配置阶段逐层认证。每层须是全注意力或滑窗注意力；KV 量化不能是 per-token-head；KV head 总数与 TP 之间须有一方能整除另一方，且每个 rank 的 head 数等于 max(1, 总 KV head 数 ÷ TP)。MLA 层只有在全注意力、<code>tokens_per_state == 1</code> 且页字节数能被块大小整除时才通过。</li>
+<li>并行配置须满足 DCP = PCP = 1，且 <code>world_size == tp_size</code>。</li>
+</ul>
+<p>没有打开这个开关，或者打开了但配置阶段的跨并行认证没有通过（<code>is_parallelism_agnostic</code> 为假，例如上面任一前提不满足），配置了二级层的实例都会打印警告：二级层中的 KV 只对并行配置相同的引擎有效。MLA 各 rank 复制的布局（<code>replicated_layout</code>）例外，不打这条警告（<code>vllm/v1/kv_offload/tiering/spec.py:492-504</code>）。打开开关后，worker 侧还会按实际的层引用再校验两级：有层生成不出规范映射时，创建 worker 直接抛 <code>RuntimeError</code>；配置阶段已判定可跨拓扑共享、但 worker 侧有层通不过可移植认证时，同样抛 <code>RuntimeError</code>。这样不会把未规范化或绑定拓扑的字节写进共享命名空间。配置阶段本就不可跨拓扑共享时，worker 侧允许部分层不可移植，只记日志（<code>vllm/v1/kv_offload/tiering/spec.py:592-627</code>）。二级层在构造时拿到这块共享区域的 <code>memoryview</code>，<code>submit_store()</code> 直接从里面读，<code>submit_load()</code> 直接往里面写，没有中间拷贝。</p>
 
 <p>用上一节的数字推导一下它改变了什么：Llama-3.1-8B 在 TP=8 下，每 rank 的一个块是 2 MiB ÷ 8 = 256 KiB，汇聚之后二级层看到的单位是 2 MiB。按前面那条曲线，这大致是 13 GB/s 与 30 GB/s 的差别（同样只是量级类比）。前提是 KV head 在 TP 间均匀切分且无复制，MLA、KV head 复制、滑窗与混合状态模型都要另算。</p>
 
@@ -303,7 +310,7 @@
 
 <h3 id="too-conservative">5.2 发得太保守：请求护航</h3>
 
-<p>vLLM 的 <code>OffloadingConnector</code> 为了防止同一批块被重复加载，引入了 <code>_blocks_being_loaded</code> 集合（PR #29087）。<code>get_num_new_matched_tokens()</code> 里只要请求引用的任何一个 key 在这个集合里，就 <code>return None</code>——而 <code>None</code> 的语义是<strong>把整个请求推回等待队列</strong>，不是“这次没命中”。报告者的场景是 50 个并发请求共享一段 10,000 token 的前缀：请求 A 发起加载，B 到 AZ 全部命中这个集合、全部被延后；A 的加载完成后下一个调度步只放行一个请求，然后重复。并发加载退化成 O(n) 串行。这条路径只在 <code>enable_prefix_caching=True</code> 时存在，关闭前缀缓存时该集合为 <code>None</code>，整段逻辑被跳过。</p>
+<p>vLLM 的 <code>OffloadingConnector</code> 为了防止同一批块被重复加载，引入了一个“正在加载”的集合（PR #29087）。issue 当时它叫 <code>_blocks_being_loaded</code>；本项目的旧、新两个基线中都已改名为 <code>_chunks_being_loaded</code>，按 chunk 的 <code>OffloadKey</code> 记录（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:275-279</code>）。在 <code>get_num_new_matched_tokens()</code> 的查找路径里，只要请求本次要加载的 chunk 中有任何一个 key 在这个集合里，返回的命中数就是 <code>None</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:686-710</code>；<code>get_num_new_matched_tokens()</code> 把它原样返回，见 <code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:967-987</code>，调度器据此调用 <code>skip_request</code>，见 <code>vllm/v1/core/sched/scheduler.py:1157-1162</code>）。<code>None</code> 的语义是<strong>把整个请求推回等待队列</strong>，不是“这次没命中”。报告者的场景是 50 个并发请求共享一段 10,000 token 的前缀：请求 A 发起加载，B 到 AZ 全部命中这个集合，全部被延后；A 的加载完成后，下一个调度步只放行一个请求，然后循环往复。并发加载因此退化成 O(n) 串行。这条路径只在 <code>enable_prefix_caching=True</code> 时存在；关闭前缀缓存时这个集合为 <code>None</code>，整段逻辑被跳过。</p>
 
 <p><strong>这里的倍数一定要连基线一起说</strong>。报告环境是 2 张 L40S（各 24 GB）、Qwen3-8B BF16、TP=2、<code>cpu_bytes_to_use≈57.6 GB</code>、<code>gpu_memory_utilization=0.9</code>、128 输出 token。TTFT 从 v0.17.1 的 0.90 s 变成 v0.19.1 的 11.46 s，这是标题里的约 12 倍；而同一配置下<strong>不开卸载</strong>的 TTFT 是 5.95 s，所以相对“不开卸载”只有 <strong>1.92 倍</strong>。吞吐开销则是 −6.5% 变成 −39.9%。</p>
 
@@ -351,7 +358,7 @@
 </tbody>
 </table></div>
 
-<p>把这四个状态和两个成熟系统对照，会发现它们各自已经用不同手段表达了同样的区分。Mooncake Store 的 Put 是两阶段协议，目的正是“半成品永远不对读者可见”：<code>PutStart</code> 取 key 的写锁并查重（已完成对象或新鲜的在途写都返回 <code>OBJECT_ALREADY_EXISTS</code>，过期的在途写则把其 PROCESSING 副本移进延迟释放队列），向命名空间策略（开启多租户时即租户配额）申请本次写入所需内存并在各 segment 上分配 buffer，然后以 <strong>PROCESSING</strong> 状态插入元数据并把副本描述符返回给客户端；客户端经 Transfer Engine 直接把字节写进这些 buffer；<code>PutEnd</code> 校验调用者就是原写者，把副本置为 COMPLETE、授予租约、应用 soft-pin；失败则走 <code>PutRevoke</code>。副本状态机是 INITIALIZED → PROCESSING → COMPLETE | FAILED | REMOVED，<strong>只有 COMPLETE 且句柄有效的副本才会返回给读者</strong>。此外每次发布带一个 <code>generation</code>，那些“放开 key 之后再回来”的代码（例如先扫描后淘汰、或持久化 OpLog 回调）用 <code>ObjectRef</code> 指名对象，只在同一次发布仍在时才动它——这正是防止把新发布当成旧发布误删的装置。</p>
+<p>把这四个状态和两个成熟系统对照，会发现它们各自已经用不同手段表达了同样的区分。Mooncake Store 的 Put 是两阶段协议，目的正是“半成品永远不对读者可见”。以下按 Mooncake <code>7a34af83</code> 的仓库文档与源码描述。<code>PutStart</code> 先取这个 key 自己的锁（每个 key 一把槽锁）并查重：已完成对象或新鲜的在途写都返回 <code>OBJECT_ALREADY_EXISTS</code>，其中若对象已有可读副本，返回前还会给它续一次默认读租约（10 秒），等于把这次重复写当成一次读；过期的在途写则把其 PROCESSING 副本移进延迟释放队列。接着，<code>PutStart</code> 向命名空间策略（开启多租户时即租户配额）申请本次写入所需内存，在各 segment 上分配 buffer，再以 <strong>PROCESSING</strong> 状态插入元数据，并把副本描述符返回给客户端。客户端经 Transfer Engine 直接把字节写进这些 buffer。<code>PutEnd</code> 校验调用者就是原写者，把副本置为 COMPLETE、应用 soft pin，并以 0 时长调用 <code>GrantReadLease</code>：租约截止时间最多推到“当下”，不额外提供保护，读者的保护要等 <code>GetReplicaList</code> 或 <code>ExistKey</code> 授予。失败则走 <code>PutRevoke</code>。副本状态机是 INITIALIZED → PROCESSING → COMPLETE | FAILED | REMOVED，<strong>只有 COMPLETE 且句柄有效的副本才会返回给读者</strong>。此外每次发布带一个 <code>generation</code>，那些“放开 key 之后再回来”的代码（例如先扫描后淘汰、或持久化 OpLog 回调）用 <code>ObjectRef</code> 指名对象，只在同一次发布仍在时才动它——这正是防止把新发布当成旧发布误删的装置。</p>
 
 <p>KVBM 在进程内块池里做同样的区分：块状态机是 Reset → Partial → <strong>Complete</strong> → <strong>Registered</strong>，其中 <code>Complete</code> 的描述是“数据已填满但尚未对他人可见，仍由创建者线程持有”，<code>Registered</code> 才“可被查找、共享所有权”并进入去重缓存；注册句柄被 drop 时自动回到 Reset 并发出 Remove 事件，同时从 NIXL 反注册、从远端块注册表移除。可以看到，“写满了”与“可以被别人发现了”在两个系统里都是两个事件，而不是一个。</p>
 
@@ -576,7 +583,7 @@ vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <stro
 <tr>
 <td>Mooncake Store 元数据管理文档（live，<a href="https://kvcache-ai.github.io/Mooncake/design/store/metadata-management.html">链接</a>）</td>
 <td>元数据面与数据面分离；两阶段 Put 与 PROCESSING 不可读；generation 与 ObjectRef；副本状态机；读租约与四种副本描述符；租户配额在 PutStart 生效</td>
-<td>live 文档，无版本号或 commit，与本项目固定基线（Mooncake <code>dd1217b</code>）的关系未确认，不得用它改写基于固定 commit 的既有结论。文档自述主要源文件为 <code>master_service.h</code>、<code>replica.h</code>、<code>storage_backend.h</code>，本页未核源码。</td>
+<td>live 文档无版本号或 commit。本页用到的条目已与 Mooncake <code>7a34af83</code>（2026-11-16）仓库内同名文档 <code>docs/source/design/store/metadata-management.md:26-101</code> 及源码对照，逐项一致；另据源码补了两点：已可读对象被重复 <code>PutStart</code> 时续读租约（<code>mooncake-store/src/master_service.cpp:5419-5431</code>），<code>PutEnd</code> 授予的是 0 时长租约（<code>mooncake-store/src/master_service.cpp:5630-5630</code>）。live 页面以后仍可能变化。</td>
 </tr>
 <tr>
 <td>SGLang HiCache 系统设计文档（live，<a href="https://docs.sglang.io/docs/advanced_features/hicache_design">链接</a>）</td>
@@ -611,7 +618,7 @@ vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <stro
 </tbody>
 </table></div>
 
-<p>本页没有源码核验、GPU 或 RDMA 实测，也没有真实读者反馈；所有标为“推导”的数值都是按上表来源给定参数做的算术，换环境即失效。</p>
+<p>本页来源表中注明源码位置的 vLLM 与 Mooncake 条目，已按 vLLM <code>dadf740edf</code> 与 Mooncake <code>7a34af83</code> 的源码和仓库文档对照；其余条目没有源码核验。本页没有 GPU 或 RDMA 实测，也没有真实读者反馈；所有标为“推导”的数值都是按上表来源给定参数做的算术，换环境即失效。</p>
 </section>
 </article>
 <footer><a href="../index.html">返回总目录</a>

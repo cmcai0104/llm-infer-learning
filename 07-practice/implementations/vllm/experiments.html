@@ -174,6 +174,28 @@ vllm serve --help
 vllm bench serve --help
 </code></pre>
 <p>部署和 connector 配置使用<a href="../../../08-career/implementations/vllm/references.html">对应官方资料</a>，不要跨 vLLM/LMCache 版本抄参数。保存完整启动命令、配置文件与服务日志。</p>
+<h3 id="21-起算用的公共假设">2.1 起算用的公共假设</h3>
+<p>下面每个实验都有一段“起算模板”。模板先代入同一组教学假设，让你在测量之前就对结果有个预期：实测值落在区间内，说明系统大体按模型运行；落在区间外，就先找出原因，再下结论。这些数字<strong>都不是实测值</strong>。换成你自己的模型和硬件时，只替换参数，公式不变。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>参数</th><th>取值</th><th>来源与性质</th></tr></thead>
+<tbody>
+<tr><td>示例模型 M8</td><td>32 层、8 个 KV head、head_dim 128、hidden 4096、BF16、约 8×10<sup>9</sup> 参数</td><td>教学假设（Llama-3-8B 形状），与本库通用算例相同</td></tr>
+<tr><td>每 token KV，记作 b</td><td>2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB；8192 token = 1 GiB</td><td><a href="../../../03-kv-cache/capacity-and-reuse.html#数量级算例">容量公式算例</a></td></tr>
+<tr><td>权重字节 W</td><td>8×10<sup>9</sup> × 2 B = 16 GB</td><td>同上口径</td></tr>
+<tr><td>GPU</td><td>H100 SXM：HBM 约 3.35 TB/s，BF16 稠密约 989 TFLOPS</td><td><a href="../../measurement-and-drills.html#21-gpu-显存带宽与算力厂商规格">厂商规格</a></td></tr>
+<tr><td>Prefill 利用率（MFU）</td><td>50%，区间 30–60%</td><td>教学假设，与<a href="../../measurement-and-drills.html#24-用公开数据做一次完整估算">实测页 2.4</a>同口径</td></tr>
+<tr><td>每 token 重算代价 c</td><td>2 × 8×10<sup>9</sup> ÷ (0.5 × 989×10<sup>12</sup>) ≈ 32.4 µs；MFU 60% / 30% 时约 27 / 54 µs</td><td>推导，只计线性层</td></tr>
+<tr><td>注意力附加比例</td><td>≈ S × hidden × L ÷ N；S = 8192 时 8192 × 4096 × 32 ÷ (8×10<sup>9</sup>) ≈ 13%，S = 4096 时约 6.7%</td><td>推导：因果注意力两次矩阵乘约 2·S²·hidden·L FLOP，线性层约 2·N·S FLOP，两者相比</td></tr>
+<tr><td>H2D</td><td>锁页内存实测常见范围：Gen4 x16 约 24–26 GB/s，Gen5 约 50–55 GB/s；1 GiB 分别约 41–45 ms、20–22 ms</td><td><a href="../../measurement-and-drills.html#22-pcie-与-rdma-网卡">实测页 2.2</a></td></tr>
+<tr><td>网络</td><td>400 Gbit/s ≈ 46.566 GiB/s，1 GiB ≈ 21.5 ms；200 Gbit/s = 25 GB/s，1 GiB ≈ 42.95 ms</td><td>线速下界，见<a href="../../../05-transfer/transport-and-lifetime.html#4-1-line-rate-bounds">传输页 4.1</a></td></tr>
+</tbody></table></div>
+<p>由这些参数可以得到三个后面反复用到的起点：</p>
+<pre><code class="language-text">8K 前缀全量重算 ≈ 8192 × 32.4 µs ≈ 265 ms；计入注意力约 300 ms
+               （MFU 30–60% 时，仅线性部分就在 221–442 ms）
+Decode 每步下界 ≈ (W + 本步 ΣKV) ÷ 3.35 TB/s；只读权重时 16 GB ÷ 3.35 TB/s ≈ 4.8 ms
+单 GPU Prefill 吞吐上限 ≈ 1 ÷ 32.4 µs ≈ 30,900 token/s
+</code></pre>
+<p>线性模型对短输入并不准确。每次前向都要读一遍权重，每个权重字节对应的 FLOP 数大致等于本批 token 数，而 H100 的平衡点约为 295 FLOP/byte。因此一批不到约 300 个 token 时，Prefill 受权重读取限制，多算几十个 token 的边际代价接近 0。下文凡涉及短前缀的临界值，都按“线性模型给出的是下界”来理解。</p>
 <h2 id="3-e1单卡服务基线">3. E1：单卡服务基线</h2>
 <p><strong>问题</strong>：该模型在目标硬件上，吞吐与延迟随负载怎样变化？</p>
 <div class="table-scroll"><table>
@@ -216,6 +238,19 @@ vllm bench serve --help
 <li>观察 CPU、GPU、KV block 使用、队列和抢占。</li>
 </ol>
 <p><strong>产出</strong>：负载—延迟—吞吐曲线，明确 SLO 下的稳定运行区间。不要仅报告最大 tokens/s。</p>
+<p><strong>起算模板</strong>（参数见 <a href="#21-起算用的公共假设">2.1</a>）：</p>
+<pre><code class="language-text">TTFT（并发 1、无排队）≈ 调度与 HTTP 开销 + max(4.8 ms, 输入 token × c × (1 + 注意力比例))
+ITL 下界            ≈ (W + 当前批 ΣKV) ÷ HBM 带宽
+闭环输出吞吐上界     ≈ 并发数 ÷ ITL 下界
+</code></pre>
+<div class="table-scroll"><table>
+<thead><tr><th>负载</th><th>代入 M8 / H100</th><th>预期量级</th></tr></thead>
+<tbody>
+<tr><td>128 / 128，并发 1</td><td>Prefill 128 × 32.4 µs ≈ 4.1 ms，低于读一遍权重所需的 4.8 ms</td><td>TTFT ≳ 5 ms + 开销；ITL ≥ 4.8 ms，单请求输出 ≤ 约 209 token/s</td></tr>
+<tr><td>4096 / 128，并发 1</td><td>4096 × 32.4 µs ≈ 133 ms，注意力约 +6.7%</td><td>TTFT ≈ 141 ms；MFU 30–60% 时，仅线性部分就在 110–221 ms</td></tr>
+<tr><td>128 / 1024，并发 32</td><td>最长上下文 1152 token，KV 为 32 × 1152 × 128 KiB = 4.5 GiB ≈ 4.83 GB；(16 + 4.83) GB ÷ 3.35 TB/s ≈ 6.2 ms</td><td>满长步（上下文 1152）ITL ≥ 6.2 ms，对应输出吞吐 ≤ 32 ÷ 6.2 ms ≈ 5,100 token/s；按平均上下文 640 token 计，全过程约 5,700 token/s</td></tr>
+</tbody></table></div>
+<p><strong>判据</strong>：实测值若低于下界，说明计时方式、模型配置或 dtype 记录有误。若高出下界 3 倍以上（这是本页设定的排查阈值，不是规范），先查 CUDA graph 是否生效、CPU 调度是否成了瓶颈、是否发生了抢占。扫描并发时，吞吐上升、ITL 贴着“权重 + KV”下界缓慢增长，是 Decode 受带宽限制的正常形态；吞吐不再增长而 TTFT 陡增，说明已经进入排队区，SLO 下的稳定区间到此为止。</p>
 <h2 id="4-e2kv-容量与分页验证">4. E2：KV 容量与分页验证</h2>
 <p><strong>问题</strong>：模型配置能否解释真实 KV 容量和并发限制？</p>
 <p>操作：</p>
@@ -228,6 +263,19 @@ vllm bench serve --help
 </ol>
 <p><strong>产出</strong>：预测/观测容量对照表，解释 block 取整、workspace、并行复制或特殊模型导致的差异。</p>
 <p>不能只通过设备显存不下降判断释放失败；预分配 pool 和有效缓存可能仍保留内存。</p>
+<p><strong>起算模板与示例行</strong>：启动日志里有两行可以直接对照。worker 先打印 <code>Available KV cache memory: … GiB</code>（<code>vllm/v1/worker/gpu_worker.py:831-834</code>），随后打印 <code>GPU KV cache size: … tokens, Maximum concurrency for … tokens per request: …x</code>。第二行的 token 数等于“最大并发 × <code>max_model_len</code>”，最大并发等于“池中块数 ÷ 一个 <code>max_model_len</code> 长度的请求按整块占用的块数”（<code>vllm/v1/core/kv_cache_utils.py:1062-1087</code>、<code>1107-1141</code>）。所以预测按四步走：</p>
+<pre><code class="language-text">预测 token 槽位 = 可用 KV 字节 ÷ b
+预测块数       = ⌊token 槽位 ÷ block_size⌋
+预测最大并发   = 块数 ÷ ⌈max_model_len ÷ block_size⌉
+预测日志 token = 最大并发 × max_model_len
+</code></pre>
+<div class="table-scroll"><table>
+<thead><tr><th>情形（假设日志可用 KV = 40.00 GiB，block_size = 64）</th><th>预测</th><th>差异来源</th></tr></thead>
+<tbody>
+<tr><td><code>max_model_len = 8192</code></td><td>40 GiB ÷ 128 KiB = 327,680 槽位；÷ 64 = 5,120 块；每请求 128 块 → 40.00x；日志 327,680 tokens</td><td>无</td></tr>
+<tr><td><code>max_model_len = 10000</code></td><td>每请求 ⌈10000 ÷ 64⌉ = 157 块；5,120 ÷ 157 ≈ 32.61x；日志 ≈ 326,114 tokens</td><td>比 327,680 少 1,566，原因是每个请求按整块计（157 块 = 10,048 槽位），并非内存丢失</td></tr>
+</tbody></table></div>
+<p>40.00 GiB 是假设的日志值。本基线在 CUDA 上默认启用可扩展 KV cache：不显式设置 <code>gpu_memory_utilization</code> 时取 1.0，并按测得的内存定容；未启用可扩展 KV cache 时默认取 0.92（<code>vllm/config/cache.py:186-187</code>、<code>217-235</code>、<code>500-506</code>）。所以“可用 KV 字节”要从日志读取，不要拿显存乘一个比例去猜。<strong>判据</strong>：预测 token 数与日志相差在一个请求的整块取整以内。差得更多时，依次检查 KV dtype（FP8 会让 b 减半）、TP 切分（每 rank 的 KV head 数）、模型是否带滑窗或混合层（会出现多个 KV cache 组）、是否设置了 <code>kv_cache_memory_bytes</code>。</p>
 <h2 id="5-e3调度与-chunked-prefill">5. E3：调度与 Chunked Prefill</h2>
 <p><strong>问题</strong>：长 prompt 怎样影响 Decode？token budget 的收益边界在哪里？</p>
 <p>操作：</p>
@@ -239,6 +287,20 @@ vllm bench serve --help
 <li>用 profiler 对齐长 Prefill、kernel 执行与 ITL 尖峰。</li>
 </ol>
 <p><strong>产出</strong>：TTFT—ITL—Goodput 的取舍图。结论应说明适用的长度和到达率，不写“越大越好”或“越小越好”。</p>
+<p><strong>起算模板</strong>：混合步同时做 Decode 和一段 Prefill。Decode 主要受 HBM 读取限制，Prefill chunk 主要受算力限制，所以一步的时长介于两者的较大值与两者之和之间：</p>
+<pre><code class="language-text">T_mem  = (W + 活跃 Decode 的 ΣKV) ÷ HBM 带宽
+T_comp = 本步 Prefill chunk 的 token 数 C × c
+混合步时长 ∈ [max(T_mem, T_comp), T_mem + T_comp]
+长 prompt 的 TTFT ≈ ⌈S ÷ C⌉ × 混合步时长 + 排队
+</code></pre>
+<p>代入：32 个上下文 8K 的 Decode 请求，ΣKV = 32 GiB ≈ 34.4 GB，T_mem ≈ (16 + 34.4) GB ÷ 3.35 TB/s ≈ 15.0 ms；再注入一个 S = 8192 的 prompt。token budget 中有 32 个 token 留给 Decode，所以 budget 约 2,080 时 C ≈ 2,048。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>C</th><th>T_comp</th><th>混合步（Decode 请求看到的 ITL 尖峰）</th><th>长 prompt TTFT</th></tr></thead>
+<tbody>
+<tr><td>2048</td><td>66.3 ms</td><td>66–81 ms</td><td>4 步，约 265–325 ms</td></tr>
+<tr><td>512</td><td>16.6 ms</td><td>17–32 ms</td><td>16 步，约 265–506 ms</td></tr>
+</tbody></table></div>
+<p><strong>判据</strong>：ITL p99 的尖峰应接近所选 C 对应的混合步时长；C 变小，尖峰下降，长 prompt 的 TTFT 上升，两者朝相反方向变化。实测尖峰远高于上界时，查 CPU 调度和是否有额外同步。后面的 chunk 要关注更长的历史，T_comp 会逐段增长；上表忽略了这一项，所以真实 TTFT 偏向区间上端。</p>
 <h2 id="6-e4vllm-本地-prefix-cache">6. E4：vLLM 本地 Prefix Cache</h2>
 <p><strong>问题</strong>：相同前缀节省多少 Prefill？哪些变动会使复用失效？</p>
 <p>设计四组输入：</p>
@@ -264,7 +326,7 @@ vllm bench serve --help
 <tr>
 <td>C</td>
 <td>只在接近末尾的位置改变</td>
-<td>复用深度与 block 粒度</td>
+<td>复用深度与 block 粒度：改动位置之前的部分，只能复用到最后一个完整块的边界</td>
 </tr>
 <tr>
 <td>D</td>
@@ -274,8 +336,26 @@ vllm bench serve --help
 </tbody>
 </table></div>
 <p>先检查 tokenize 后的实际共同 token 长度；字符串拼接和模板边界可能影响它。隔离其他外部缓存，并分别控制本地 APC 开关或冷暖状态。</p>
-<p>记录本地命中 token、实际计算 token、TTFT、KV 占用和输出对照。全命中后可能仍需计算尾部 token，不将这个现象直接判为 bug。</p>
+<p>记录本地命中 token、实际计算 token、TTFT、KV 占用和输出对照。全命中后可能仍要计算尾部 token，不要把这个现象直接判为 bug。</p>
+<p>C 组的结果取决于实际 block 大小。当前基线未显式指定 <code>--block-size</code> 时默认 64 token，注意力后端还可以再确认或改写；选定值不等于 64 时，启动日志会打印 “Setting kv cache block size to …”。混合模型和使用 <code>--kv-cache-dtype-skip-layers</code> 时，这个值还可能再次对齐。所以先从配置或日志确认实际值。</p>
+<p>例：1,000 token 的 prompt 在位置 950（从 0 起算）发生改动，它前面有 950 个 token 不变。block=64 时，只能复用前 896 个 token（14 个完整块），重算 104 个；block=16 时，可以复用 944 个（59 个完整块），重算 56 个。同样的末尾改动，块越大，复用损失的粒度越粗。</p>
 <p><strong>产出</strong>：命中深度与 TTFT 的对应关系，以及早期 token 改变造成的后续缓存失配示例。</p>
+<p><strong>起算模板</strong>：</p>
+<pre><code class="language-text">命中 token H = ⌊共同前缀长度 ÷ u⌋ × u，且 H ≤ 输入长度 − 1
+需计算 token = 输入长度 − H
+TTFT ≈ 开销 + max(4.8 ms, 需计算 token × c × (1 + 注意力比例))
+</code></pre>
+<p>u 是命中能落到的最细边界。未设置 <code>prefix_match_unit</code> 时，u 取各个可做前缀缓存的 KV cache 组 block_size 的最大公约数，单组模型就是 block_size；设置了 <code>prefix_match_unit</code>，u 可以比物理块更细（<code>vllm/config/cache.py:205-216</code>、<code>vllm/v1/core/kv_cache_utils.py:873-877</code>）。“最多命中输入长度 − 1”见 <code>vllm/v1/core/single_type_kv_cache_manager.py:974-975</code> 的注释。代入 M8，每组输入为 8192 token 前缀加 64 token 后缀，共 8256 token：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>组</th><th>H</th><th>预期 TTFT</th><th>判据</th></tr></thead>
+<tbody>
+<tr><td>冷启动</td><td>0</td><td>8256 × 32.4 µs ≈ 267 ms，计入注意力约 300 ms</td><td>作为分母</td></tr>
+<tr><td>A</td><td>8192</td><td>只算 64 token（约 2 ms），受 4.8 ms 下界限制：开销 + ≈5 ms</td><td>本地命中计数恰为 8192；TTFT 下降 90% 以上</td></tr>
+<tr><td>B（位置 10 改动）</td><td>⌊10 ÷ 64⌋ × 64 = 0</td><td>≈ 冷启动</td><td>命中计数为 0</td></tr>
+<tr><td>C</td><td>见上文 1,000 token 示例</td><td>按需计算 token 线性插值</td><td>命中计数等于预测的块边界</td></tr>
+<tr><td>D</td><td>只有文档前那段相同前文按 u 对齐的部分</td><td>接近冷启动</td><td>文档部分命中为 0</td></tr>
+</tbody></table></div>
+<p>命中计数是确定的，应与预测的 H <strong>完全相等</strong>；不相等时，先查 tokenize 结果和模板边界，不要用 TTFT 去倒推命中。</p>
 <h2 id="7-e5lmcache-的分层取回">7. E5：LMCache 的分层取回</h2>
 <p><strong>问题</strong>：本地 HBM 之外的缓存是否比重新 Prefill 更划算？</p>
 <p>至少比较：</p>
@@ -311,14 +391,34 @@ vllm bench serve --help
 </table></div>
 <p>操作：</p>
 <ol>
-<li>使用所选版本支持的 LMCache 模式，记录 in-process 或 MP。</li>
+<li>记录 LMCache 的接入模式。在 LMCache 基线 <code>bcafb031</code> 中，<code>lmcache/integration/vllm/</code> 下只有多进程（MP）接入（<code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code>）：引擎通过 <code>LMCacheMPConnector</code> 连接到独立的 LMCache 服务进程。进程内接入只存在于旧版本，使用旧版本时要单独记下版本号。</li>
 <li>用独立测试命名空间准备冷数据，再用固定请求填充。</li>
 <li>在不清除待测外部层的前提下，控制引擎本地命中；例如使用兼容的新实例，但先确认对象身份可共享。</li>
-<li>扫描 prompt 长度、chunk 粒度和并发，读取实际协商后的 chunk size。</li>
+<li>扫描 prompt 长度、chunk 粒度和并发，并读取实际协商后的 chunk size。MP 服务默认 256 token，vLLM 连接器启动时可能按模型的 KV 几何向上协商（<code>lmcache/v1/multiprocess/config.py:52-54</code>）。</li>
 <li>记录 lookup、retrieve、H2D、重排、等待和剩余 Prefill 的时间，以及保存成本。</li>
 <li>对照输出和任务质量，检查失败回退是否重新计算了正确范围。</li>
 </ol>
 <p><strong>产出</strong>：对该模型和硬件的“取回/重算临界区间”。区分同进程内复用、跨进程共享和真正远端读取。</p>
+<p><strong>起算模板</strong>：比较的是同一段前缀的两种代价，终点都是“这段 KV 可以被注意力计算使用”。</p>
+<pre><code class="language-text">T_recompute ≈ P × c                         （被省掉的那段重算）
+T_load      ≈ α + P × b ÷ v_eff             （α：查询、提交、同步等不随字节增长的开销）
+              串行时各段的 b ÷ v 相加；理想流水时只取最慢一段
+复用划算     ⇔ α + P × b ÷ v_eff &lt; P × c
+临界前缀长度 P* = α ÷ (c − b ÷ v_eff)         （只在 v_eff &gt; b ÷ c 时存在）
+临界带宽     v* = b ÷ c
+</code></pre>
+<p>代入 M8 / H100：v* = 131,072 B ÷ 32.4 µs ≈ <strong>4.05 GB/s</strong>（约 3.77 GiB/s）。有效带宽低于这个值时，无论前缀多长，取回都不会比重算快；高于它时，前缀越长越划算。下表以 P = 8192（1 GiB）为例，α 取 3 ms（教学假设）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>组</th><th>起算</th><th>预期 TTFT 量级</th><th>判据</th></tr></thead>
+<tbody>
+<tr><td>基线</td><td>8192 × 32.4 µs ≈ 265 ms，计入注意力约 300 ms</td><td>0.27–0.3 s（MFU 30–60% 时，仅线性部分就在 0.22–0.44 s）</td><td>作为分母</td></tr>
+<tr><td>HBM</td><td>只算后缀</td><td>开销 + ≈5 ms</td><td>外部取回字节为 0</td></tr>
+<tr><td>CPU</td><td>α + 1 GiB H2D：Gen5 ≈ 21.5 ms，Gen4 ≈ 43 ms</td><td>约 25–50 ms + 后缀</td><td>应低于基线的 1/3；否则查是否用了锁页内存、是否等整段读完才开始、chunk 是否过小</td></tr>
+<tr><td>L2</td><td>网络 1 GiB：400G ≈ 21.5 ms，200G ≈ 43 ms；再加 H2D 21.5–43 ms</td><td>串行 46–89 ms；理想流水约 25–46 ms</td><td>落在两者之间，说明部分重叠；超过串行值，说明还有未计入的段（排队、重排、反序列化）</td></tr>
+<tr><td>全 miss</td><td>基线 + lookup + 保存</td><td>约基线 + 几 ms；保存时 1 GiB D2H 若未与计算重叠，再加 21.5–43 ms</td><td>与基线之差就是“开了缓存却没命中”的代价</td></tr>
+</tbody></table></div>
+<p>再算临界长度。CPU 层走 Gen4（25 GB/s）时，b ÷ v = 5.24 µs，P* ≈ 3 ms ÷ (32.4 − 5.24) µs ≈ 111 token；L2 走 200G 网络再走 Gen4 H2D 串行时，b ÷ v ≈ 10.5 µs，P* ≈ 137 token；如果远端有效带宽只有 2 GB/s，b ÷ v ≈ 65.5 µs，已经大于 c，任何长度都不划算。约 300 token 以下 Prefill 受权重读取限制，重算的边际代价被高估了，所以<strong>实测临界值应在几百 token 量级</strong>，上面的 111–137 token 只是下界。另外，在有负载的服务里，重算还会占用其他请求的 GPU 时间：即便两条路径的 TTFT 相近，也要分别记录各自节省的 GPU 时间。TP 组和流水块数的进一步推导见<a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">传输页 5.1–5.3</a>（单 rank 1.25 GiB：62.5 / 50 / 3 ms，对比 70 ms 重算）。</p>
+<p><strong>判据</strong>：若 8K 前缀的外部取回仍然不划算，说明 v_eff 低于约 4 GB/s，或者 α 远大于假设值。这时用<a href="../../measurement-and-drills.html#34-store-读写与加载链路">实测页 3.4</a>分段测出 α 和 v，代回上式检查能否解释。</p>
 <h2 id="8-e6mooncake-store-与两条集成路线">8. E6：Mooncake Store 与两条集成路线</h2>
 <p><strong>问题</strong>：直接 Store connector 与 LMCache 的 Mooncake 后端分别增加了什么能力和成本？</p>
 <p>路线：</p>
@@ -335,6 +435,22 @@ B：vLLM → LMCache → Mooncake Store
 <li>区分 Store Master 的元数据工作与 Transfer Engine 的数据传输。</li>
 </ol>
 <p>不同路线不一定有相同默认 chunk、保存策略和本地缓存层。先报告配置差异，再解释结果，不能把所有性能差距归因于“多一层”。</p>
+<p><strong>最小配置差异清单</strong>：对照之前，逐行填写下表，并让最后一行完全相同。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>项</th><th>路线 A：<code>MooncakeStoreConnector</code>（vLLM <code>dadf740edf</code>）</th><th>路线 B：LMCache MP + Mooncake 后端</th><th>为什么影响结果</th></tr></thead>
+<tbody>
+<tr><td>键的 token 粒度</td><td>未配置 Store TP 布局时，每个 KV cache 组按该组的 block_size 建 token 数据库，默认 64 token 一段（<code>…/mooncake_store/worker.py:1903-1917</code>）。配置 <code>store_tp_size</code> 或 <code>enable_store_tp_lcm</code> 后，可以用 <code>store_chunk_size</code> 另行设定（<code>worker.py:160-167</code>、<code>1778-1833</code>）</td><td>MP 服务 <code>chunk_size</code> 默认 256，可被连接器向上协商（<code>lmcache/v1/multiprocess/config.py:52-54</code>）</td><td>8K 前缀：A 切 128 段，B 切 32 段，按段计的固定开销总量差 4 倍</td></tr>
+<tr><td>中间缓存层</td><td>按配置和日志确认是否有本地暂存</td><td>LMCache 服务有自己的 L1 内存层，读请求可能在 L1 返回、不经过 Mooncake</td><td>测“远端 warm hit”前，要确认 L1 里没有目标，或者单独记录 L1 命中</td></tr>
+<tr><td>保存范围</td><td><code>save_decode_cache</code> 默认 False：只有 <code>kv_producer</code>/<code>kv_both</code> 角色保存，Decode 阶段产生的 KV 默认不保存（<code>worker.py:1598-1602</code>）</td><td>按 LMCache 配置记录</td><td>写入字节不同，容量压力下开始驱逐的时机也不同</td></tr>
+<tr><td>加载与查询方式</td><td><code>load_async</code> 默认 True，<code>lookup_async</code> 默认 False（<code>…/mooncake_store/scheduler.py:135-140</code>）</td><td>记录 LMCache 实际采用的传输模式</td><td>异步加载会把一部分等待从 TTFT 挪到调度环节</td></tr>
+<tr><td>查询超时</td><td><code>lookup_timeout_s</code> 默认 1.0 s，并带熔断器（<code>worker.py:2873-2883</code>）</td><td>按 LMCache 配置记录</td><td>Store 变慢时，最坏的额外等待不同</td></tr>
+<tr><td>命名空间</td><td><code>cache_prefix</code>（<code>worker.py:227-228</code>）</td><td>LMCache 对象键的各字段</td><td>两条路线写入的对象互不可见，不能用 A 写入的数据测 B 的命中</td></tr>
+<tr><td>Store 拓扑、协议与设备、副本数</td><td colspan="2">两条路线必须相同</td><td>否则比较的就不只是集成路线</td></tr>
+</tbody></table></div>
+<p><strong>起算模板</strong>：</p>
+<pre><code class="language-text">T_hit ≈ 段数 × α ÷ 并行度 + 字节 ÷ v + H2D
+</code></pre>
+<p>α 和 v 用<a href="../../measurement-and-drills.html#34-store-读写与加载链路">实测页 3.4</a>的方法测出。教学代入：α = 0.3 ms、v = 10 GiB/s、1 GiB 前缀、串行。字节项为 1 GiB ÷ 10 GiB/s = 0.1 s = 100 ms；A 的固定开销为 128 × 0.3 = 38.4 ms，B 为 32 × 0.3 = 9.6 ms，两者相差 28.8 ms。并行度为 8 时，这个差距缩小到 4.8 ms 对 1.2 ms。容量压力组按“segment 字节 ÷ 每条前缀字节”估算能放下几条：4 GiB 的 segment 放 4 条 M8 的 8K 前缀就满了，超过配置的高水位后开始驱逐。<strong>判据</strong>：A、B 的 TTFT 差，应能由“段数差 × α ÷ 并行度”、L1 命中和上表中的配置差解释；解释不了的部分，说明还有一项差异没记下来。</p>
 <p><strong>产出</strong>：职责、能力、开销与排障入口的对照表。没有 RDMA 时，明确只验证了 TCP/可用路径。</p>
 <h2 id="9-e7pd-分离">9. E7：PD 分离</h2>
 <p><strong>问题</strong>：PD 在什么负载与 SLO 下值得使用？</p>
@@ -349,6 +465,21 @@ B：vLLM → LMCache → Mooncake Store
 <li>有资源时测试不同网络条件；非对称 TP 仅在 connector 明确支持时进行。</li>
 </ol>
 <p><strong>产出</strong>：PD 的收益区间与退化区间。若只发现尾延迟改善而原始吞吐下降，应如实记录。</p>
+<p><strong>起算模板</strong>：</p>
+<pre><code class="language-text">每请求传输字节 = 输入 token × b（KV head 数不小于 TP 时，每 rank 为其 1/TP）
+暴露的传输时间 ∈ [0, α + 字节 ÷ 有效带宽]（能逐层与 Prefill 重叠时接近下端）
+P 侧容量 ≈ (1 ÷ c) ÷ 平均输入长度                     [请求/s/GPU]
+D 侧容量 ≈ (并发 B ÷ 每步时长) ÷ 平均输出长度，B 受 KV 预算限制
+P : D ≈ (λ ÷ P 侧容量) : (λ ÷ D 侧容量)
+</code></pre>
+<p>代入 M8 / H100，输入 8192、输出 256，D 侧 KV 预算 40 GiB：</p>
+<ul>
+<li>传输 1 GiB：400G 理想值约 21.5 ms，200G 约 43 ms，相当于 8K Prefill（265–300 ms）的 7–16%；不重叠时会直接加到 TTFT 上。</li>
+<li>P 侧：30,900 ÷ 8192 ≈ 3.77 请求/s/GPU。</li>
+<li>D 侧：40 GiB 可以放下 40 个 8K 请求（不计输出增长）。每步约 (16 + 42.9) GB ÷ 3.35 TB/s ≈ 17.6 ms，输出 40 ÷ 17.6 ms ≈ 2,270 token/s，除以 256 约 8.9 请求/s/GPU。</li>
+<li>P : D ≈ 8.9 : 3.77 ≈ 2.4 : 1。输入长、输出短的负载要多给 P 侧资源；输出变长时，这个比例会反过来。</li>
+</ul>
+<p>与共置方案对照时，可以用 E3 的结果：一段 2048 token 的 chunk 会把 Decode 步从约 15 ms 推到 66–81 ms，PD 消除的正是这个尖峰。<strong>判据</strong>：低负载下，PD 的 TTFT 减去共置 TTFT，应约等于暴露的传输时间（0 到 21.5–43 ms），差得更多说明握手或排队还有开销；PD 值得使用的条件是 ITL SLO 小于共置时的混合步时长，同时暴露的传输时间小于 TTFT 余量。实测的 P、D 两侧利用率，变化方向应与上面的比例一致。</p>
 <h2 id="10-e8缓存与传输故障">10. E8：缓存与传输故障</h2>
 <p>仅在独立实验环境进行，不在共享生产服务上注入故障。</p>
 <div class="table-scroll"><table>
@@ -399,6 +530,15 @@ B：vLLM → LMCache → Mooncake Store
 </table></div>
 <p>在可用测试接口中模拟失败比随意破坏底层内存更容易获得可解释结果。记录恢复时间、残留 blocks、失败请求、重算量和新的负载峰值。</p>
 <p><strong>产出</strong>：至少一个“故障 → 状态变化 → 资源清理 → 回退”的时序图和对应日志证据。</p>
+<p><strong>起算模板一：回退重算的负载峰值</strong>。外部层不可用时，原本命中的前缀全部回到 GPU 重算：</p>
+<pre><code class="language-text">正常时 Prefill 需求 = λ × 平均前缀 × (1 − 命中率) + λ × 后缀
+外部层不可用时      = λ × (平均前缀 + 后缀)
+积压增长速率        = 不可用时需求 − GPU Prefill 吞吐
+恢复时间            ≈ 积压 ÷ (GPU Prefill 吞吐 − 正常时需求)
+</code></pre>
+<p>代入：λ = 10 请求/s，前缀 8192，命中率 80%，后缀忽略。正常需求 16,384 token/s，约占单 GPU 吞吐 30,900 token/s 的 53%；不可用时需求 81,920 token/s，约 265%，积压以约 51,000 token/s 的速度增长，即每断开 1 秒，排队增加约 1.65 秒。若中断 10 秒，积压约 510,000 token，恢复约需 510,000 ÷ (30,900 − 16,384) ≈ 35 秒。<strong>判据</strong>：演练中应能观察到准入控制或限流生效（拒绝数或排队上限），而不是队列无界增长；恢复时间与上式的量级一致。</p>
+<p><strong>起算模板二：查询超时</strong>。路线 A 的 <code>lookup_timeout_s</code> 默认 1.0 s，<code>lookup_async</code> 默认 False（见 E6 清单）。Store 变慢时，单次查询最多可能等到这个超时，比 8K 重算的 0.27–0.3 s 还长。<strong>判据</strong>：Store 变慢期间 TTFT P99 不超过“超时 + 重算”；熔断打开后，TTFT 回落到接近无缓存基线。</p>
+<p><strong>怎样观测违反</strong>：针对“不提前复用仍被访问的内存”，按 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#safe-reuse-design">LMCache + Mooncake 5.1</a> 的方法，在被测接口宣称可复用之后，往测试缓冲区写入一个已知模式，延迟一段时间后检查是否被迟到的写覆盖。只要发现一次就足以推翻回收保证；有限次没发现，只能支持已测条件。“残留 blocks”指负载停止、所有在途操作完成后仍未归还的块，应为 0。</p>
 <h2 id="11-e9cacheblend-的性能与质量">11. E9：CacheBlend 的性能与质量</h2>
 <p><strong>问题</strong>：非前缀片段复用能否在目标 RAG 任务上保持可接受质量并降低 TTFT？</p>
 <p>对照三类方案：</p>
@@ -409,6 +549,17 @@ B：vLLM → LMCache → Mooncake Store
 </ol>
 <p>数据覆盖文档重排、插入新前文、跨文档推理、位置变化和 tokenization 边界。选择任务级指标，例如答案准确率、引用正确性或检索增强任务评分，不能仅检查“输出看起来像一句话”。</p>
 <p>同时报告 TTFT、质量、重算 token、取回字节和失败案例。该实验与精确前缀缓存的等价性验证分开；未测质量时，不应下结论称其“无损加速”。</p>
+<p><strong>起算模板</strong>：r 是选择性重算的 token 比例，从所用版本的配置中读取；下面取 r = 15% 作为教学假设。</p>
+<pre><code class="language-text">T_full  ≈ (文档 token + 问题 token) × c
+T_blend ≈ lookup + 文档 KV 加载 + r × 文档 token × c + 问题 token × c
+</code></pre>
+<p>代入：4 篇文档各 2048 token，问题 256 token，共 8448 token；文档 KV 为 8192 × 128 KiB = 1 GiB，从 CPU 层按 25 GB/s 加载约 43 ms。</p>
+<ul>
+<li>完整 Prefill：8448 × 32.4 µs ≈ 273 ms。</li>
+<li>CacheBlend：43 + 1,229 × 32.4 µs（约 39.8 ms）+ 256 × 32.4 µs（约 8.3 ms）≈ 91 ms，另加 lookup。</li>
+<li>精确前缀缓存：文档顺序一变，只有不变的开头（例如系统提示）能命中，结果接近 273 ms。</li>
+</ul>
+<p><strong>判据</strong>：约 3 倍的 TTFT 改善只是线性层的上限估计，因为被选中重算的 token 仍要关注全部上下文，注意力开销不会按 r 等比缩小。质量方面，运行前先声明可接受阈值（例如任务准确率的绝对下降不超过 1 个百分点，这是教学约定），然后报告扫描 r 得到的“质量—TTFT”曲线：r 趋近 0 时质量下降，r 趋近 1 时收益消失。</p>
 <h2 id="12-统一结果表">12. 统一结果表</h2>
 <pre><code class="language-text">实验 ID / 假设：
 环境与配置文件：
@@ -451,7 +602,7 @@ KV 使用 / 抢占 / lease超时 / 回退重算：
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-按资源选择实验">1. 按资源选择实验</a><a class="level-2" href="#2-公共实验规则">2. 公共实验规则</a><a class="level-2" href="#3-e1单卡服务基线">3. E1：单卡服务基线</a><a class="level-2" href="#4-e2kv-容量与分页验证">4. E2：KV 容量与分页验证</a><a class="level-2" href="#5-e3调度与-chunked-prefill">5. E3：调度与 Chunked Prefill</a><a class="level-2" href="#6-e4vllm-本地-prefix-cache">6. E4：vLLM 本地 Prefix Cache</a><a class="level-2" href="#7-e5lmcache-的分层取回">7. E5：LMCache 的分层取回</a><a class="level-2" href="#8-e6mooncake-store-与两条集成路线">8. E6：Mooncake Store 与两条集成路线</a><a class="level-2" href="#9-e7pd-分离">9. E7：PD 分离</a><a class="level-2" href="#10-e8缓存与传输故障">10. E8：缓存与传输故障</a><a class="level-2" href="#11-e9cacheblend-的性能与质量">11. E9：CacheBlend 的性能与质量</a><a class="level-2" href="#12-统一结果表">12. 统一结果表</a><a class="level-2" href="#13-推荐最终项目">13. 推荐最终项目</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-按资源选择实验">1. 按资源选择实验</a><a class="level-2" href="#2-公共实验规则">2. 公共实验规则</a><a class="level-3" href="#21-起算用的公共假设">2.1 起算用的公共假设</a><a class="level-2" href="#3-e1单卡服务基线">3. E1：单卡服务基线</a><a class="level-2" href="#4-e2kv-容量与分页验证">4. E2：KV 容量与分页验证</a><a class="level-2" href="#5-e3调度与-chunked-prefill">5. E3：调度与 Chunked Prefill</a><a class="level-2" href="#6-e4vllm-本地-prefix-cache">6. E4：vLLM 本地 Prefix Cache</a><a class="level-2" href="#7-e5lmcache-的分层取回">7. E5：LMCache 的分层取回</a><a class="level-2" href="#8-e6mooncake-store-与两条集成路线">8. E6：Mooncake Store 与两条集成路线</a><a class="level-2" href="#9-e7pd-分离">9. E7：PD 分离</a><a class="level-2" href="#10-e8缓存与传输故障">10. E8：缓存与传输故障</a><a class="level-2" href="#11-e9cacheblend-的性能与质量">11. E9：CacheBlend 的性能与质量</a><a class="level-2" href="#12-统一结果表">12. 统一结果表</a><a class="level-2" href="#13-推荐最终项目">13. 推荐最终项目</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

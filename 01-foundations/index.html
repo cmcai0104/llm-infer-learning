@@ -168,12 +168,14 @@
 </table></div>
 <p><strong>重复内容怎么处理</strong>：前两篇必读，概念以<a href="concepts.html">公共概念</a>为准；后两篇只在需要推导或复习时选读，遇到重复部分可以跳过。每篇开头都标了“本篇定位”。</p>
 <h2 id="3-四种容易混淆的资源">3. 四种容易混淆的资源</h2>
+<p>下表最后一列给出量级参照，用来判断某个数字算大还是算小。数字分三类，引用时要说明属于哪一类：<strong>厂商规格</strong>是理论峰值；<strong>常见实测</strong>是公开测试里经常出现的范围；<strong>教学假设</strong>是本库为了能手算而取的值。教学模型统一取 32 层、8 个 KV head、head dim 128、BF16，每 token 的 KV 为 128 KiB，8,192 token 正好 1 GiB。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>资源</th>
 <th>保存或承载什么</th>
 <th>容量不足时的表现</th>
+<th>量级参照</th>
 </tr>
 </thead>
 <tbody>
@@ -181,28 +183,44 @@
 <td>GPU 显存</td>
 <td>权重、活跃 KV、临时张量与执行工作空间</td>
 <td>OOM、准入受限、抢占和重算</td>
+<td>H100 SXM：80 GB HBM3，带宽约 3.35 TB/s（厂商规格）。8B 模型的 BF16 权重约 16 GB；扣掉权重和工作空间，若剩 40 GiB 给 KV，可放 327,680 token，约 40 个 8K 请求</td>
 </tr>
 <tr>
 <td>主机内存</td>
 <td>host cache、staging、元数据、运行时对象</td>
 <td>内存压力、锁页失败、频繁淘汰</td>
+<td>本库容量算例取 512 GiB/台（教学假设）。按 80% 可用，单副本约可放 409 个 8K 前缀（每个 1 GiB）。锁页内存不会被换出，需要预先划定</td>
 </tr>
 <tr>
 <td>网络与设备互联</td>
 <td>跨节点 KV、并行通信、CPU/GPU 拷贝</td>
 <td>加载排队、通信等待、尾延迟</td>
+<td>PCIe Gen5 x16：理论 64 GB/s，常见实测 50–55 GB/s。400 Gbit/s 网卡：线速 50 GB/s ≈ 46.57 GiB/s。传 1 GiB，按 50 GB/s 约 21.5 ms，按有效 25 GB/s 约 42.95 ms。H100 的 NVLink 为 900 GB/s（双向合计）</td>
 </tr>
 <tr>
 <td>CPU 与控制路径</td>
 <td>分词、调度、查目录、对象管理、完成处理</td>
 <td>GPU 等待输入或任务，网络未满却吞吐受限</td>
+<td>kernel 启动开销为微秒级；同一交换机下 RDMA 小消息延迟约几微秒，TCP 约几十微秒（常见实测）。若每个对象的控制面开销为 20 μs（教学假设），单个串行 worker 每秒最多处理 50,000 个对象。8B 模型在 H100 上做一步 Decode，仅读权重的下界约 4.8 ms，几百个微秒级开销就能占到明显比例</td>
 </tr>
 </tbody>
 </table></div>
-<p>任何“缓存容量”“带宽”或“吞吐”都要注明这一项属于哪层、统计边界在哪里。物理峰值、对象传输速度、模型前向速度和最终服务能力不能直接互换。</p>
+<p>任何“缓存容量”“带宽”或“吞吐”都要注明属于哪一层、统计边界在哪里。物理峰值、对象传输速度、模型前向速度和最终服务能力不能直接互换。表中硬件数字的出处见<a href="../07-practice/measurement-and-drills.html#2-常见场景的公开参考数据">公开参考数据</a>。</p>
+
 <h2 id="4-验收与下一步">4. 验收与下一步</h2>
-<p>能够独立算每 token KV 字节数；区分 TTFT、ITL 与 goodput；解释为什么保存 KV 之后仍需读取历史状态；举出“缓存命中但请求更慢”的例子。</p>
-<p>接着进入<a href="../02-runtime/index.html">推理运行时</a>，学习系统怎样把这些资源约束变成每一轮执行决策。具体框架放在主题内部比较，不需要先按四个项目分别重学基础。</p>
+<p>下面四项在本库都有完整算例。先自己写出答案，再展开核对。</p>
+<ol>
+<li><strong>独立算出每 token 的 KV 字节数。</strong>代入一次教学模型：<code>2 × 32 × 8 × 128 × 2 = 131,072 B = 128 KiB</code>。其中 2 表示 K 和 V；8 是 KV head 数，不是 Query head 数。8,192 token 正好 1 GiB。自测：head 配置不变，层数改为 80（LLaMA3-70B 级），每 token 多少字节？128K token 合计多少？
+<details><summary>核对</summary><p><code>2 × 80 × 8 × 128 × 2 = 327,680 B = 320 KiB</code>；乘以 131,072 token，得 40 GiB，约 42.9 GB。公式与各种变体见<a href="concepts.html#3-容量公式面试中要真的会算">容量公式</a>。</p></details></li>
+<li><strong>区分 TTFT、ITL 与 goodput。</strong>自测：10 秒内成功完成 100 个请求，其中只有 75 个同时满足 TTFT 和 TPOT 约束。吞吐和 goodput 各是多少？
+<details><summary>核对</summary><p>成功请求吞吐为 10 req/s，goodput 为 7.5 req/s。报告时还要给出总提交量、失败数和拒绝数；只统计成功请求会把 goodput 算高。各指标口径见<a href="concepts.html#8-指标怎么说才不含糊">指标怎么说</a>，原题见<a href="../07-practice/implementations/vllm/walkthrough.html#题-5延迟与-goodput">题 5</a>。</p></details></li>
+<li><strong>解释为什么保存 KV 之后仍要读取历史状态。</strong>KV Cache 省掉的是重新计算历史 token 的 K 和 V，读取并没有省掉：Decode 每一步，attention 都要把这个请求已有的 KV 全部读一遍。自测：一个 8K 上下文的请求在 H100（约 3.35 TB/s）上每步读 KV 需要多久？32 个这样的请求合计多久？与读一遍 8B 权重的 4.8 ms 相比如何？
+<details><summary>核对</summary><p>1 GiB ≈ 1.07 GB，除以 3.35 TB/s 约 0.32 ms；32 个请求约 10 ms，已经超过读一遍权重的时间。所以长上下文的 Decode 常常受 KV 读取限制。推导见<a href="../06-serving/gpu-kernel-basics.html#22-kv-也在抢带宽">KV 也在抢带宽</a>。</p></details></li>
+<li><strong>举出“缓存命中但请求更慢”的例子。</strong>自测：读取 1 GiB，网络有效带宽 20 GiB/s；另有查询 2 ms、H2D 40 ms、布局与同步 8 ms，各段串行执行。可省掉的 Prefill 至少要多长才不亏？
+<details><summary>核对</summary><p>网络段 50 ms，串行加载合计约 100 ms。可省的 Prefill 超过 100 ms 才有收益；若只能省 60 ms，命中反而比重算慢约 40 ms。流水重叠能缩短加载时间，但需要分块、独立的 stream 和锁页 buffer，还有启动和收尾的代价，要用 trace 验证。算例见<a href="concepts.html#6-多级缓存为什么可能更慢">多级缓存为什么可能更慢</a>。</p></details></li>
+</ol>
+<p>接下来进入<a href="../02-runtime/index.html">推理运行时</a>，看系统怎样把这些资源约束变成每一轮的执行决策。具体框架放在各主题内部比较，不需要先按四个项目分别重学一遍基础。</p>
+
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

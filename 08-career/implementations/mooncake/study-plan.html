@@ -209,8 +209,8 @@
 <tr>
 <td>D9</td>
 <td style="text-align:right">2h</td>
-<td>追踪 <code>Client::Put → PutStart → TransferWrite → PutEnd/PutRevoke</code></td>
-<td>带源文件和关键函数的写时序图</td>
+<td>追踪 <code>Client::Put → PutStart → WriteMemoryAndNofReplicas → PutEnd/PutRevoke</code></td>
+<td>带源文件和关键函数的写时序图；标出各内存/NoF 副本先全部提交、再逐个确认，以及 DFS 副本只在其余副本成功后才写</td>
 </tr>
 <tr>
 <td>D10</td>

@@ -117,7 +117,7 @@
 <main id="content"><div class="breadcrumbs">06 Serving 与性能 · 专注 KV Cache 存储</div>
 <article><h1 id="page-title">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</h1>
 <p><a href="index.html">Serving 与性能</a> · <a href="component-selection.html">组件选型</a> · <a href="../02-runtime/inference-animations.html">推理过程动态图解</a> · <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a></p>
-<p>这一页做两组对比：<strong>vLLM 和 SGLang</strong> 是同一层的推理引擎，比较它们怎样调度、怎样管理 GPU 上的 KV、怎样执行；<strong>LMCache 和 Mooncake</strong> 不在同一层，比较它们在 KV 的管理、存储和传输上各负责什么、怎样组合。对比基于资料使用的源码版本（vLLM <code>f3871c3</code>、SGLang <code>30dc2f9</code>、LMCache <code>ff9185d</code>、Mooncake <code>dd1217b</code>），两边都在快速演进，新版本要重新核对。</p>
+<p>这一页做两组对比：<strong>vLLM 和 SGLang</strong> 是同一层的推理引擎，比较它们怎样调度、怎样管理 GPU 上的 KV、怎样执行；<strong>LMCache 和 Mooncake</strong> 不在同一层，比较它们在 KV 的管理、存储和传输上各负责什么、怎样组合。对比基于资料使用的源码版本（vLLM <code>f3871c3</code>、SGLang <code>30dc2f9</code>、LMCache <code>ff9185d</code>、Mooncake <code>7a34af83</code>），两边都在快速演进，新版本要重新核对。</p>
 <p><strong>先说结论</strong>：vLLM 和 SGLang 的核心思路越来越接近（连续批处理、分页 KV、前缀缓存、重叠调度都有），差别主要在前缀索引的数据结构、调度时是否考虑缓存、以及生态和扩展方式。LMCache 和 Mooncake 不是二选一：LMCache 懂“KV 是什么”，Mooncake 擅长“把字节可靠高速地存到集群里”，常见做法是把 Mooncake Store 作为 LMCache 的后端。</p>
 
 <h2 id="1-vllm-与-sglang调度与执行">1. vLLM 与 SGLang：调度与执行</h2>
@@ -180,7 +180,7 @@
 <tr><td>存储介质</td><td>L1 主机内存（自己管）；L2 交给适配器：本地磁盘、Redis、Mooncake、NIXL、对象存储等</td><td>各节点贡献的内存段为主，也可下沉到本地盘、DFS 等</td></tr>
 <tr><td>写入可见性</td><td>L1 先 staging，填完再发布</td><td>PutStart 分配 → 写数据 → PutEnd 发布</td></tr>
 <tr><td>读保护</td><td>L1 读写保留；L2 适配器层的锁约定</td><td>读租约（默认 10 秒）、soft/hard pin</td></tr>
-<tr><td>淘汰</td><td>L1 按策略（如 LRU）淘汰；不淘汰正在读写的对象</td><td>用量超过高水位（默认 90%）后淘汰约 5%，跳过有租约、有 pin 的对象</td></tr>
+<tr><td>淘汰</td><td>L1 按策略（如 LRU）淘汰；不淘汰正在读写的对象</td><td>用量超过高水位（默认 90%）后淘汰约 5%：按租约截止时间先后挑，跳过有租约、hard pin 的对象，soft pin（默认允许淘汰时）只在凑不够时补位</td></tr>
 <tr><td>传输</td><td>GPU ↔ L1 的设备拷贝；L2 传输交给后端</td><td>Transfer Engine：RDMA 多网卡、按拓扑选路、slice 切分、失败重试</td></tr>
 <tr><td>容错</td><td>主要依赖后端；失败时回退重算</td><td>多副本、Master 高可用；副本全丢时上层回退重算</td></tr>
 <tr><td>额外能力</td><td>CacheBlend（非前缀复用）、CacheGen（压缩）、逐层加载、可观测性</td><td>PD 交接、Conductor（全局前缀索引）、EP 通信、权重传输等</td></tr>

@@ -117,8 +117,8 @@
 <main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
 <article><h1 id="page-title">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</h1>
 <p><a href="index.html">KV 管理主题</a> · <a href="implementations/vllm/integration.html">vLLM 外部 KV 接入</a> · <a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM 请求源码</a></p>
-<p>前缀缓存“为什么能命中”“什么时候失效”“空闲的块为什么还能被命中”，答案都在 vLLM 的块管理器里。这一页把它拆开讲：数据结构、前缀 hash 怎么算、分配和释放的顺序、为什么这样设计，最后用一个可以一步步播放的例子把全过程串起来。源码对应 vLLM 学习版本（<code>vllm/v1/core/block_pool.py</code>、<code>kv_cache_utils.py</code>、<code>kv_cache_manager.py</code>）。</p>
-<p><strong>一句话结论</strong>：块的“空闲”和“缓存失效”是两回事。请求结束后，装满的块被放到空闲队列的末尾但仍留在 hash 表里，下一个相同前缀的请求可以直接捡回来；只有当这个块被重新分配给别人时，它的缓存才真正失效。</p>
+<p>前缀缓存“为什么能命中”“什么时候失效”“空闲的块为什么还能被命中”，答案都在 vLLM 的块管理器里。本页依次讲数据结构、前缀 hash 怎么算、分配和释放的顺序、为什么这样设计，最后用一个可以逐步播放的例子串起全过程。源码对应 vLLM 提交 <code>dadf740edf</code>（2026-11-15；<code>vllm/v1/core/block_pool.py</code>、<code>vllm/v1/core/kv_cache_utils.py</code>、<code>vllm/v1/core/kv_cache_manager.py</code>）。</p>
+<p><strong>一句话结论</strong>：块“空闲”和“缓存失效”是两回事。请求结束后，装满的块默认被放到空闲队列末尾，但仍留在 hash 表里，下一个相同前缀的请求可以直接把它捡回来。只有这个块被重新分配给别的请求时，它的缓存才真正失效。</p>
 
 <h2 id="1-三个核心数据结构">1. 三个核心数据结构</h2>
 <p><img src="../01-foundations/diagrams/d14-block-pool.svg" alt="vLLM BlockPool 数据结构" /></p>
@@ -138,11 +138,11 @@ h2 = hash(h1,     块 2 的 token, 额外 key)
 h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
 <ul>
 <li><strong>初始值</strong>（<code>NONE_HASH</code>）由一个种子派生。默认用 sha256 时种子是固定常量，不同进程天然一致；改用非加密 hash 函数时，要设置相同的 <code>PYTHONHASHSEED</code> 才能跨进程一致。</li>
-<li><strong>额外 key</strong> 把会改变 KV 的因素也算进去：LoRA 名称、多模态内容的 hash、<code>cache_salt</code>（只加在第一个块上，用来隔离租户）等。</li>
+<li><strong>额外 key</strong> 把会改变 KV 的因素也算进 hash：LoRA 的名称与路径（同一个 LoRA 名称改指向另一份 adapter 时不会误复用）、多模态内容的 hash、以 prompt embeddings 输入时各块 embedding 的 hash、<code>cache_salt</code>（只加在第一个块上，用来隔离租户）等。</li>
 <li>因为有链，两个请求只要前面任何一个 token 不同，后面所有块的 hash 都不同——这正是“只能复用连续前缀”的来源。</li>
 <li>标准全注意力路径下，只有<strong>装满</strong>的块才有 hash；最后那个没装满的块不登记，也就不能被别人命中。学习版本在部分混合模型、块大小对齐的场景下还支持登记块内边界（partial hash hits），这里不展开。</li>
 </ul>
-<p>还有一个细节：即使整个 prompt 都命中，vLLM 也最多复用到“长度减 1”。因为生成第一个输出 token 需要最后一个位置的 logits，至少要算最后一个 token。</p>
+<p>还有一个细节：即使整个 prompt 都命中，vLLM 也最多复用到“长度减 1”。生成第一个输出 token 需要最后一个位置的 logits，所以至少要计算最后一个 token。这个上界由 <code>Request.get_max_cache_hit_length()</code> 统一给出。需要给 prompt 打分的请求（例如要求 prompt logprobs）还受 <code>prefix_cache_hit_limit</code> 限制，最多复用第一个要打分的位置之前的 token；参数要求跳过缓存读取时，干脆不查本地缓存。</p>
 
 <h2 id="3-分配释放与命中">3. 分配、释放与命中</h2>
 <div class="table-scroll"><table>
@@ -151,14 +151,21 @@ h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
 <tr><td>分配新块</td><td><code>get_new_blocks</code></td><td>从空闲队列<strong>左端</strong>取块；如果这个块还带着旧 hash，先调用 <code>_maybe_evict_cached_block</code> 把它从 hash 表删掉（这才是真正的淘汰）；然后 <code>ref_cnt = 1</code></td></tr>
 <tr><td>命中复用</td><td><code>touch</code></td><td>如果块的 <code>ref_cnt</code> 是 0（在空闲队列里），先把它从队列中取出；然后 <code>ref_cnt + 1</code>。多个请求共享同一个物理块，不拷贝</td></tr>
 <tr><td>登记缓存</td><td><code>cache_full_blocks</code></td><td>块装满后，给它设置 hash，加入 hash 表</td></tr>
-<tr><td>释放</td><td><code>free_blocks</code></td><td>请求的块<strong>倒序</strong>传入，<code>ref_cnt - 1</code>；归零的块中，<strong>没有 hash 的放到左端</strong>（最先被复用），<strong>有 hash 的放到右端</strong>（最后被复用）</td></tr>
+<tr><td>释放</td><td><code>free_blocks</code></td><td>请求的块按<strong>倒序</strong>传入，<code>ref_cnt - 1</code>。归零的块中，<strong>没有 hash 的放到左端</strong>（最先被复用）；<strong>有 hash 的默认放到右端</strong>（最后被复用），但调用方传 <code>evict_first=True</code> 时也放到左端（见 3.1）</td></tr>
 </tbody></table></div>
 <h3 id="31-为什么这样排顺序">3.1 为什么这样排顺序</h3>
 <ul>
-<li><strong>没有 hash 的块放左端</strong>：它们不可能被命中，留着没用，优先拿去复用；源码注释也提到这样对 GPU 局部性更好。</li>
-<li><strong>有 hash 的块放右端</strong>：越晚被拿走，越有机会被后来的请求命中，相当于 LRU。</li>
-<li><strong>倒序释放</strong>：一个请求的后面几个块，比前面的块更难被别人共享（前缀越长越特殊）。倒序放入右端，后面的块排在更靠左的位置，会先被淘汰，开头那几个通用的块保留得更久。</li>
+<li><strong>没有 hash 的块放左端</strong>：它们不可能被命中，留着没用，所以优先拿去复用；源码注释也提到这样对 GPU 局部性更好。关闭前缀缓存时，所有块都按这一条处理。</li>
+<li><strong>有 hash 的块默认放右端</strong>：越晚被拿走，越有机会被后来的请求命中，相当于 LRU。</li>
+<li><strong>倒序释放</strong>：一个请求靠后的块比靠前的块更难被别人共享，因为前缀越长越特殊。倒序放入右端后，靠后的块排得更靠左、先被淘汰，开头那几个通用块保留得更久。</li>
 </ul>
+<p>第二条有一个新前提：调用方没有要求“优先淘汰”。当前基线的签名是 <code>free_blocks(ordered_blocks, evict_first=False)</code>（<code>vllm/v1/core/block_pool.py:798-839</code>）。<code>evict_first=True</code> 的含义是“这些块的内容已经由别的层持有”。这时，引用归零的有 hash 块会和无 hash 块一起插到队首。它们仍留在 hash 表里、仍可被命中，只是成了最先被拿走的一批。</p>
+<p>当前基线有两个调用方：</p>
+<ul>
+<li>simple KV offload 的 lazy 模式：从 GPU 即将淘汰的一端挑块拷到 CPU，拷完后把这些 GPU 块放回这一端，也就是队首（<code>vllm/v1/simple_kv_offload/manager.py:1235-1241</code>）。</li>
+<li>UMBP connector：只传 <code>evict_first</code> 会把这些块排到从未缓存过的空块前面，空块还没用完，就先丢掉一份可命中的前缀。所以它先把队首连续的无 hash 块暂时取出，释放自己的块后，再把空块放回最前面。这样它的块成为“第一批被淘汰的已缓存块”（<code>vllm/distributed/kv_transfer/kv_connector/v1/umbp/scheduler.py:96-113</code>）。</li>
+</ul>
+<p>用第 4 节第 6 步的状态算一遍。B 结束前，空闲队列是 [3, 5, 6]；B 倒序释放 [4, 2, 1]。默认情况下，块 4 插到队首，块 2、1 追加到队尾，得到 [4, 3, 5, 6, 2, 1]。如果以 <code>evict_first=True</code> 释放，三个块按传入顺序整体插到队首，得到 [4, 2, 1, 3, 5, 6]。之后只要有请求要两个新块，拿走的就是 4 和 2，h2 随之被淘汰，后来的同前缀请求只能命中 h1。</p>
 
 <h2 id="4-一步步看全过程">4. 一步步看全过程</h2>
 <p>下面用 6 个块、每块 4 个 token 演示。点“下一步”或“自动播放”，也可以直接点下方说明跳到某一步。黄色框是这一步发生变化的块；绿色表示已登记 hash、可以被命中。</p>
@@ -201,17 +208,17 @@ h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
 <li>A 的 Prefill 完成。块 1、2 已经装满，cache_full_blocks 算出 h1 = hash(初始值, token 0–3)、h2 = hash(h1, token 4–7) 并登记到 hash 表；块 3 没满，不登记。</li>
 <li>请求 B 的前 8 个 token 和 A 相同。查 hash 表命中 h1、h2，touch 让块 1、2 的 ref 变成 2（共享，不拷贝）；剩下的部分再分配新块 4。</li>
 <li>A 结束，按倒序释放 [3, 2, 1]。块 3 没有 hash，ref 归零后放到队列最左边（最先被复用）；块 1、2 还被 B 用着，ref 只减到 1。</li>
-<li>B 结束，按倒序释放 [4, 2, 1]。块 4 没有 hash，放到最左边；块 2、1 有 hash，ref 归零后放到队列最右边——它们仍留在 hash 表里，随时可能被命中。</li>
+<li>B 结束，按倒序释放 [4, 2, 1]。块 4 没有 hash，放到最左边；块 2、1 有 hash，ref 归零后按默认规则（<code>evict_first=False</code>）放到队列最右边。它们仍留在 hash 表里，随时可能被命中。</li>
 <li>请求 C 带着同样的前缀到达。hash 表命中块 1、2，虽然它们在空闲队列里，touch 会把它们从队列中取出、ref 变回 1——这就是“空闲但仍可命中”的前缀缓存。</li>
 <li>换一种情况：如果没有 C，而是显存紧张、不断有新请求分配块。队列从左往右被拿走，块 2、1 最后才轮到；被拿走时 _maybe_evict_cached_block 把它们从 hash 表删掉，前缀缓存才真正失效。</li>
 </ol></figure>
 
 <h2 id="5-和外部缓存怎样衔接">5. 和外部缓存怎样衔接</h2>
-<p>接入 LMCache、Mooncake 等外部缓存时，调度器的顺序是：</p>
+<p>接入 LMCache、Mooncake 等外部缓存时，调度器按以下顺序处理：</p>
 <ol>
 <li>先用本地 hash 表找出 GPU 上已经命中的块（<code>get_computed_blocks</code>）。</li>
-<li>再问 KV Connector：“在本地命中之后，外部还能再提供多少 token？”（<code>get_num_new_matched_tokens</code>）。</li>
-<li>为外部命中的部分分配新的 GPU 块，worker 把数据加载进去；加载完成之前，这些块不能被注意力计算使用。</li>
+<li>再问 KV Connector：“本地命中之后，外部还能再提供多少 token？”（<code>get_num_new_matched_tokens</code>）。如果请求设置了 <code>prefix_cache_hit_limit</code>（例如要求 prompt logprobs，或参数要求跳过缓存读取），调度器会把这一步的结果置为 0。原因是 connector 的命中不受这个上限约束，所以这类请求最多只复用受该上限约束的本地前缀缓存；上限为 0 时连本地缓存也不读（<code>vllm/v1/request.py:358-362</code>；<code>vllm/v1/core/sched/scheduler.py:1149-1155</code>）。</li>
+<li>为外部命中的部分分配新的 GPU 块，由 worker 把数据加载进去。加载完成前，注意力计算不能使用这些块。</li>
 <li>请求结束或块装满时，Connector 可以把新产生的 KV 保存出去。</li>
 </ol>
 <p>所以外部缓存只补“本地没命中的那一段”。实验时要分开统计本地命中和外部命中，否则会把 APC 的收益算到外部缓存头上。详见<a href="implementations/vllm/integration.html">vLLM 外部 KV 接入</a>。</p>

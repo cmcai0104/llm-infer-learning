@@ -117,7 +117,7 @@
 <main id="content"><div class="breadcrumbs">04 分布式存储 · 专注 KV Cache 存储</div>
 <article><h1 id="04--mooncake-内核与源码路线">Mooncake：Store 内核与源码路线</h1>
 <div class="note"><p><strong>本篇定位</strong>：只讲 Mooncake 的实现与源码。发布、租约、副本等通用原理已在<a href="../../kv-cache-storage.html">KV 存储详解</a>讲过，这里重点看 Mooncake 具体怎么做、在哪段代码里。</p></div>
-<p>本章基于总览中的 commit，沿 C++ Store 和经典 TE 阅读。源码仍在演进，函数名比行号更适合作为定位入口。阅读方法是先理解正常路径，再找对应的状态和失败测试。</p>
+<p>本章基于 Mooncake <code>7a34af83</code>（2026-11-16），沿 C++ Store 和经典 TE 阅读。源码仍在演进，函数名比行号更适合作为定位入口。阅读方法是先理解正常路径，再找对应的状态和失败测试。</p>
 <h2 id="1-论文与代码分别学什么">1. 论文与代码分别学什么</h2>
 <p>FAST '25 论文解释了 KV-centric 系统为什么要把 prefill、decode、共享缓存和全局调度联动起来。它适合学习问题建模、SLO、过载准入和评估方法。</p>
 <p>当前仓库还包含经典 C++ Store、Store-RS、Transfer Engine、TENT、Conductor、EP/PG、P2P Store、Reshard、RL 组件。它们有各自的服务边界和成熟度。不能用一张早期论文图代表今天每一个模块，也不能把论文的性能数字当作当前任意部署的承诺。</p>
@@ -143,8 +143,8 @@
 </tr>
 <tr>
 <td>Python 原生接口</td>
-<td><code>mooncake-store/include/pyclient.h</code></td>
-<td><code>MooncakeDistributedStore</code>、setup、get/put 和 buffer 所有权</td>
+<td><code>mooncake-store/include/pyclient.h</code>、<code>mooncake-integration/store/store_py.cpp</code></td>
+<td><code>pyclient.h</code> 定义 C++ 接口 <code>PyClient</code>；Python 类 <code>MooncakeDistributedStore</code> 在 <code>store_py.cpp</code> 中注册（包装类 <code>MooncakeStorePyWrapper</code>）。看 setup、get/put 和 buffer 所有权</td>
 </tr>
 <tr>
 <td>高层客户端</td>
@@ -163,8 +163,8 @@
 </tr>
 <tr>
 <td>Master 状态</td>
-<td><code>mooncake-store/include/master_service.h</code>、<code>src/master_service.cpp</code></td>
-<td><code>PutStart</code>、<code>PutEnd</code>、<code>GetReplicaList</code>、分片锁</td>
+<td><code>mooncake-store/include/master_service.h</code>、<code>src/master_service.cpp</code>、<code>include/metadata/object_route.h</code>、<code>include/metadata/namespace.h</code></td>
+<td><code>PutStart</code>、<code>PutEnd</code>、<code>GetReplicaList</code>；每个 key 一把槽锁</td>
 </tr>
 <tr>
 <td>副本描述</td>
@@ -183,8 +183,8 @@
 </tr>
 <tr>
 <td>回收</td>
-<td><code>mooncake-store/include/eviction/</code>、<code>src/eviction/</code></td>
-<td>资格判断、策略、执行回收是否分层</td>
+<td><code>mooncake-store/include/eviction/</code>、<code>src/eviction/</code>、<code>include/metadata/lease_eviction_index.h</code>、<code>src/metadata/lease_eviction_index.cpp</code></td>
+<td>资格判断、按租约到期排序的索引、并行执行与 soft pin 补位</td>
 </tr>
 <tr>
 <td>传输任务</td>
@@ -232,7 +232,7 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 </code></pre>
 <h2 id="3-master-管元数据client-管数据资源">3. Master 管元数据，Client 管数据资源</h2>
 <p>Master 记录 <code>(tenant, key)</code> 的对象信息、大小、checksum（若启用）、replica descriptors、租约/pin 状态、配额等。payload 由客户端贡献的内存或存储层持有，数据传输绕过 Master。</p>
-<p>当前 C++ Master 的元数据以分片哈希表管理，<code>kNumShards=1024</code>。这是<strong>单 Master 内部的锁分片</strong>，不是说有 1024 台分布式 Master。每个 shard 有锁；批查询会按 shard 归组，降低重复加锁成本。</p>
+<p>当前 C++ Master 按租户组织元数据：每个 tenant 一个 namespace，里面有一张对象路由表 <code>ObjectRoute</code>。路由表把 key 哈希到 1024 个条带（stripe）之一，但锁属于 key，不属于条带。每个 key 有一个 <code>KeySlot</code>，里面放这个 key 的锁，key 持有对象时还放该对象的元数据记录。条带锁只在查找、创建或删除槽时短暂持有；之后读写这个 key，持有的只是它自己的槽锁。一个线程同一时刻最多持有一把 key 锁，避免两个写者各持一个 key、再等对方那个 key 而死锁（<code>mooncake-store/include/metadata/object_route.h:3-25</code>、<code>mooncake-store/include/metadata/object_route.h:426-426</code>）。这些都是<strong>单 Master 内部的并发结构</strong>，不是说有 1024 台分布式 Master。旧基线 <code>dd1217b</code> 用的是 <code>kNumShards=1024</code>，每个 shard 一把读写锁。按新结构推导，同一 shard 里不同 key 的写不再互相排队；遍历对象的游标一次只持有一个 key，长时间扫描也不再占住一大片 key 的写锁。</p>
 <p>Master 内存规模大致随“对象数 × 每对象/副本元数据大小”增长。对象过小会增加哈希、锁、RPC、序列化和内存分配压力；即使数据面 RDMA 带宽还有余量，控制面也可能饱和。</p>
 <p><strong>不要混淆两种元数据</strong>：</p>
 <ul>
@@ -241,12 +241,12 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 </ul>
 <p>HTTP、etcd、P2P handshake 是传输元数据交换的不同路径或机制。Store Master 的 HA 协调与恢复又是另一项部署能力。</p>
 <h2 id="35-一步步看对象的一生">一步步看对象的一生：写入、读取、租约与淘汰</h2>
-<p>下面两张图把后面几节的内容先串起来：静态图是副本的状态变化，动态演示是一个对象从写入到被淘汰的完整过程。默认值来自学习版本的 <code>mooncake-store/include/types.h</code>，部署时可以通过配置修改。</p>
+<p>下面两张图把后面几节的内容先串起来：静态图是副本的状态变化，动态演示是一个对象从写入到被淘汰的完整过程。默认值来自 Mooncake <code>7a34af83</code>（2026-11-16）的 <code>mooncake-store/include/types.h:94-141</code>，与旧基线相同，部署时可以通过配置修改。</p>
 <p><img src="../../../01-foundations/diagrams/d16-replica-state.svg" alt="Mooncake Store 副本状态" /></p>
 <div class="table-scroll"><table>
 <thead><tr><th>参数</th><th>默认值</th><th>含义</th></tr></thead>
 <tbody>
-<tr><td>读租约 <code>default_kv_lease_ttl</code></td><td>10 秒</td><td>Get / 存在性查询成功后，这段时间内对象不会被淘汰或删除</td></tr>
+<tr><td>读租约 <code>default_kv_lease_ttl</code></td><td>10 秒</td><td><code>GetReplicaList</code> 或 <code>ExistKey</code> 成功、对已可读对象重复 put 等入口会把截止时间推到“现在 + 10 秒”；这段时间内对象不会被淘汰或删除</td></tr>
 <tr><td>soft pin 时长</td><td>30 分钟</td><td>从对象变为可读开始计时，期间降低被淘汰的优先级，不保证不淘汰</td></tr>
 <tr><td>淘汰高水位 <code>eviction_high_watermark_ratio</code></td><td>0.90</td><td>存储池用量超过 90% 开始淘汰</td></tr>
 <tr><td>每次淘汰比例 <code>eviction_ratio</code></td><td>0.05</td><td>每次大约腾出 5% 的空间</td></tr>
@@ -284,18 +284,18 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 <div class="st-row" data-on="6"><span class="st-label">两个副本</span><span class="st-box cached">段 A：被读取</span><span class="st-box cached">段 B：COMPLETE</span></div>
 <div class="st-row" data-on="6"><span class="st-label">读租约</span><span class="st-arrow">读完时租约仍有效 → 数据可用</span></div>
 <div class="st-row" data-on="6"><span class="st-label">存储池用量</span><span class="st-box free">80%</span></div>
-<div class="st-row" data-on="7"><span class="st-label">这一步发生了什么</span><span class="st-box used" data-hl="7">存储池用量超过 90%，触发淘汰</span></div>
+<div class="st-row" data-on="7"><span class="st-label">读租约</span><span class="st-arrow">有效租约 / hard pin 的对象不会被选中；soft pin 排在最后</span></div>
 <div class="st-row" data-on="7"><span class="st-label">对象对读者</span><span class="st-box cached">可读</span></div>
 <div class="st-row" data-on="7"><span class="st-label">两个副本</span><span class="st-box cached">段 A：COMPLETE</span><span class="st-box cached">段 B：COMPLETE</span></div>
 <div class="st-row" data-on="7"><span class="st-label">读租约</span><span class="st-arrow">有效租约 / pin 的对象不会被选中</span></div>
 <div class="st-row" data-on="7"><span class="st-label">存储池用量</span><span class="st-box warn">91%</span></div>
-<div class="st-row" data-on="8"><span class="st-label">这一步发生了什么</span><span class="st-box used" data-hl="8">淘汰约 5% 的空间：只从“没有租约、没有 pin、已完成”的对象里按近似 LRU 挑选</span></div>
+<div class="st-row" data-on="8"><span class="st-label">这一步发生了什么</span><span class="st-box used" data-hl="8">淘汰约 5% 的空间：从“租约已到期、没有 hard pin、内存副本已完成”的对象里按租约到期先后挑选</span></div>
 <div class="st-row" data-on="8"><span class="st-label">对象对读者</span><span class="st-box warn">若被选中：删除</span></div>
 <div class="st-row" data-on="8"><span class="st-label">两个副本</span><span class="st-box free">段 A：已回收</span><span class="st-box free">段 B：已回收</span></div>
 <div class="st-row" data-on="8"><span class="st-label">读租约</span><span class="st-arrow">租约已过期，可以被淘汰</span></div>
 <div class="st-row" data-on="8"><span class="st-label">存储池用量</span><span class="st-box free">86%</span></div>
-</div><ol class="stepper-captions"><li>写者先找 Master 申请：这个 key 要多大、要几个副本。</li><li>Master 选好段并分配空间，副本状态是 PROCESSING。此时 Get 查不到可读副本，读者看不到这个对象。</li><li>写者不经过 Master，直接用 Transfer Engine 把数据写到各个副本所在的段。Master 不转发数据。</li><li>数据写完，写者调用 PutEnd，副本变成 COMPLETE，对象从这一刻起才对读者可见。如果写者在 PutStart 之后崩溃、没有调用 PutEnd：超过 put_start_discard_timeout（默认 30 秒）后，同一 key 的新写入可以丢弃这次未完成的写；超过 put_start_release_timeout（默认 10 分钟）后，空间被回收。</li><li>读者查询可读副本，Master 同时给这个对象授予读租约（默认 10 秒）。租约期间，这个对象不会被淘汰或删除。注意：成功的存在性查询也会刷新租约。</li><li>读者直接从某个副本读数据。读完要检查租约是否仍然有效——如果排队太久、读的时候租约已经过期，空间可能已被回收，这次读到的数据必须丢弃。</li><li>存储池用量超过高水位（默认 90%）时，Master 开始淘汰。正在写入、有有效租约、被 pin 住的对象都不在候选范围内。</li><li>每次大约淘汰 5% 的空间，在符合条件的对象里按近似 LRU 挑选。被淘汰的对象之后再查就是 miss，上层回到重算。soft pin 只是降低被淘汰的优先级，并不保证永不淘汰。</li></ol></figure>
-<p><strong>三个容易被追问的地方</strong>：① 租约只有 10 秒，读一个大对象如果排队太久，读完时租约可能已过期，数据必须丢弃——这就是<a href="../../../01-foundations/interactive.html#超时与租约">互动演示：超时与租约</a>模拟的情况；② 高频的存在性查询会刷新租约，可能让本该被淘汰的对象一直留着；③ 淘汰只看“有没有租约、有没有 pin、是否已完成”，不理解前缀关系，所以上层可能出现“前缀中间的 chunk 被淘汰、后面的还在”的情况，命中时要重新折叠可用前缀。</p>
+</div><ol class="stepper-captions"><li>写者先找 Master 申请：这个 key 要多大、要几个副本。</li><li>Master 选好段并分配空间，副本状态是 PROCESSING。此时 Get 查不到可读副本，读者看不到这个对象。</li><li>写者不经过 Master，直接用 Transfer Engine 把数据写到各个副本所在的段。Master 不转发数据。</li><li>数据写完，写者调用 PutEnd，副本变成 COMPLETE，对象从这一刻起才对读者可见。如果写者在 PutStart 之后崩溃、没有调用 PutEnd：超过 put_start_discard_timeout（默认 30 秒）后，同一 key 的新写入可以丢弃这次未完成的写；超过 put_start_release_timeout（默认 10 分钟）后，空间被回收。</li><li>读者查询可读副本，Master 同时给这个对象授予读租约（默认 10 秒）。租约期间，这个对象不会被淘汰或删除。注意：授予或刷新租约的不只是这一步。成功的存在性查询（<code>ExistKey</code>）、对已可读对象的重复 put，以及开启 SSD 预取后完成的晋升，也会把租约推到“现在 + 10 秒”。</li><li>读者直接从某个副本读数据。读完要检查租约是否仍然有效——如果排队太久、读的时候租约已经过期，空间可能已被回收，这次读到的数据必须丢弃。</li><li>存储池用量超过高水位（默认 90%）时，Master 开始淘汰。正在写入、有有效租约、被 hard pin 的对象都不在候选范围内。soft pin 对象在默认配置（<code>allow_evict_soft_pinned_objects=true</code>）下只是排在最后：本轮从普通对象凑不够目标时，才拿它补位，所以它仍可能被淘汰。</li><li>每次大约淘汰 5% 的空间，按租约到期先后挑选：淘汰索引把 key 按租约截止时间放进 100 ms 宽的桶，从最早到期的桶开始扫。读取续租时索引不会马上挪动这个 key，所以每个候选都要在自己的 key 锁下按真实截止时间复核，租约还在就跳过。被淘汰的对象之后再查就是 miss，上层回到重算。</li></ol></figure>
+<p><strong>三个容易被追问的地方</strong>：① 租约只有 10 秒，读一个大对象如果排队太久，读完时租约可能已过期，数据必须丢弃——这就是<a href="../../../01-foundations/interactive.html#超时与租约">互动演示：超时与租约</a>模拟的情况；② 会续租的不只是读：成功的存在性查询、对已可读对象的重复 put、开启 SSD 预取后的晋升都会把租约推到“现在 + 10 秒”，高频调用其中任何一种，都可能让本该被淘汰的对象一直留着（<code>ProbeKey</code> 默认不续租，适合只想观测是否存在的场景）；③ 淘汰只看“租约是否到期、有没有 hard pin、内存副本是否已完成”，soft pin 只影响先后，不理解前缀关系，所以上层可能出现“前缀中间的 chunk 被淘汰、后面的还在”的情况，命中时要重新折叠可用前缀。</p>
 
 <h2 id="4-沿-clientput-阅读">4. 沿 <code>Client::Put</code> 阅读</h2>
 <p>当前普通写入可归纳为：</p>
@@ -303,7 +303,7 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 <li>根据 slices 得到长度；在诊断开关开启时计算对象 checksum。</li>
 <li>调用 <code>MasterClient::PutStart</code>，传入 key、切片长度和副本配置。</li>
 <li>Master 校验对象/资源/配额并分配位置，返回 descriptors；对象尚未因为分配完成而变成可读。</li>
-<li>Client 对对应后端执行写入。内存副本走 TE；DFS、磁盘等有自己的实现路径。</li>
+<li>Client 先把本地磁盘副本（如果分配了）写到本地文件，再把所有内存副本和 NoF（NVMe over Fabrics）SSD 副本的写入一次性提交给 TE。全部提交后，它才逐个等待完成，因此多份副本的传输在时间上重叠。DFS 副本只在前面这些非 DFS 副本都成功后才写，否则跳过并计数（<code>mooncake-store/src/client_service.cpp:2163-2218</code>、<code>mooncake-store/src/client_service.cpp:5259-5282</code>）。旧基线逐个副本调用 <code>TransferWrite</code>，写完一个才写下一个。推导：两份内存副本各自单独写需 40 ms 时，串行约 80 ms；若本机网卡和 PCIe 不是共同瓶颈，并发提交约 40 ms。若瓶颈是本机出口带宽，两份字节仍要从同一出口发出，总时间不会减半。</li>
 <li>汇总各类副本完成情况，依据当前路径的规则决定 <code>PutEnd</code>、<code>PutRevoke</code> 和返回结果。</li>
 <li>Master 发布可读副本状态，后续读者才能使用。</li>
 </ol>
@@ -311,14 +311,14 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 <ul>
 <li><code>PutStart/PutEnd</code> 保证发布顺序，不是多对象事务。</li>
 <li>申请 <code>replica_num=N</code> 不应推断一定得到 N 个跨机器副本。普通内存分配存在 best-effort 路径；涉及 DFS 的组合还有更严格规则，应核对实际结果。</li>
-<li>当前 <code>Client::Put</code> 对 <code>OBJECT_ALREADY_EXISTS</code> 可返回成功而不覆盖。重复 <code>put(key, different_bytes)</code> 不是可靠更新方式；内容寻址要求同 key 对应同内容。若确需更新，研究 <code>upsert</code> API、活跃租约和各副本路径，或采用新的版本键。</li>
+<li>当前 <code>Client::Put</code> 对 <code>OBJECT_ALREADY_EXISTS</code> 可返回成功而不覆盖。重复 <code>put(key, different_bytes)</code> 不是可靠更新方式；内容寻址要求同 key 对应同内容。若旧对象此刻可读，Master 在返回这个错误码前还会给它续一次默认读租约（10 秒），把这次重复写当作一次读访问，回收会因此推迟（<code>mooncake-store/src/master_service.cpp:5419-5431</code>、<code>mooncake-store/src/client_service.cpp:2139-2144</code>）。若确需更新，研究 <code>upsert</code> API、活跃租约和各副本路径，或采用新的版本键。</li>
 </ul>
 <p>这也是为什么检查 <code>put</code> 返回 0 还不等于证明“服务器已经把同键旧值替换成我这次的字节”。</p>
 <h3 id="写者崩溃怎么办">写者崩溃怎么办</h3>
 <p>若写者在 start 后、end/revoke 前退出，会留下未完成对象与已分配空间。Master 的 zombie cleanup 使用 discard/release 等超时来解除阻塞和回收资源。</p>
 <p>两个目标要兼顾：不能把未完成数据交给读者，也不能永久占用资源。回收实现还需配合在途传输和 segment 生命周期，不能认为“超时”自动停止所有 DMA。</p>
 <h2 id="5-沿-clientget-阅读">5. 沿 <code>Client::Get</code> 阅读</h2>
-<p>先查询副本和读租约，再选择可读副本读取。当前普通单对象路径可见 <code>FindFirstCompleteReplica</code>；不要未经检查就声称每次读取都会做全局最短路径最优选择。</p>
+<p>先查询副本和读租约，再选择可读副本读取。默认情况下，<code>Client::Get</code> 用 <code>FindFirstCompleteReplica</code> 取第一个已完成副本。新基线多了一条可选路径，需要同时满足三个条件：设置环境变量 <code>MC_STORE_HCA_AFFINITY=1</code>、Client 协议为 RDMA、可读副本不止一个。满足时，<code>ReadReplicaSelector</code> 先推断目标 buffer 关联的 HCA（Host Channel Adapter，即 RDMA 网卡），再用 <code>SelectBestReplica</code> 挑与这些网卡亲和的副本。推断不出 HCA 时退回 <code>FindFirstCompleteReplica</code>；<code>SelectBestReplica</code> 一个也没选中时直接返回 <code>INVALID_REPLICA</code>，不再退回（<code>mooncake-store/src/client_service.cpp:696-721</code>、<code>mooncake-store/src/config/replica_selection_config.cpp:8-23</code>）。这个开关在进程内只读一次（<code>mooncake-store/include/config/replica_selection_config.h:13-17</code>），运行中改环境变量不会生效。两条路径都只是本地的选择规则；不要未经检查就声称每次读取都会做全局最短路径最优选择。</p>
 <p><code>Client::Get</code> 会处理传输结果；若启用了相应 checksum 且对象有元数据，还会做完整性检查；读取结束后检查租约有效性。任一失败都不能作为成功数据交给上层。</p>
 <p><strong>为什么网络 I/O 成功还不够？</strong></p>
 <ol>
@@ -364,7 +364,7 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 </tr>
 </tbody>
 </table></div>
-<p>当前文档规定，成功的 <code>ExistKey</code>/<code>GetReplicaList</code> 可授予或刷新读租约；因此高频存在性检查也可能改变回收行为。不要把它当完全无副作用的观测。</p>
+<p>官方文档描述的是：成功的 <code>ExistKey</code>/<code>GetReplicaList</code> 会授予或刷新读租约（<code>docs/source/design/store/mooncake-store.md:429-435</code>）。源码里还有两个入口。一是对已可读对象的重复 put：<code>PutStart</code> 返回 <code>OBJECT_ALREADY_EXISTS</code> 前会先续租（<code>mooncake-store/src/master_service.cpp:5419-5431</code>）。二是开启 SSD 预取后的晋升：SSD 预取由 client 配置 <code>enable_ssd_prefetch</code> 打开，默认关闭；打开后，带预取选项（<code>ExistOptions.prefetch_to_memory</code>）的存在性查询发现 key 只在 SSD 上时，会尽力异步把它提升到 DRAM，晋升完成时 Master 同样续一次租约（<code>mooncake-store/include/types.h:241-254</code>、<code>mooncake-store/src/master_service.cpp:9496-9501</code>）。所以高频存在性检查和反复重写同一 key 都可能改变回收行为，不要把它们当成完全无副作用的观测。只想知道 key 在不在时，单 key 的 <code>ProbeKey</code> 不续租（<code>mooncake-store/src/master_service.cpp:2963-3001</code>）。批量探测另有可选的 <code>ProbeLeaseMode::LastHitOnly</code>（<code>mooncake-store/include/types.h:24-31</code>），其续租范围本页未核。</p>
 <p><code>Lease::GrantReadLease</code> 使用原子操作把 deadline 单调向后推进，避免并发续期把更晚的保护时间缩短。客户端还需保守地处理本地截止时间和 RPC 耗时。生产部署应理解时钟及超时假设。</p>
 <p>当前 soft pin 从首个副本变为可读时开始计时，读取只增加普通读 lease，不续 soft pin。<code>soft_pin_action</code> 可显式 preserve/enable/disable；是否允许内存不足时淘汰 soft-pinned 对象由配置控制。soft pin 是运行时优先级状态，恢复/晋升后不应假设仍保留。</p>
 <p>hard pin 的创建与移除受 API 规则限制，容易吃掉大量不可回收空间，需要配额和预算。</p>
@@ -386,7 +386,11 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 </code></pre>
 <p><code>local_buffer_size</code> 不等于向整个 Store 贡献的共享容量。多层各配“32 GiB”可能在一台主机上叠加成远超 32 GiB 的实际驻留内存。</p>
 <h2 id="8-淘汰与分层存储">8. 淘汰与分层存储</h2>
-<p>回收应先判断“是否允许”，再决定“删哪个”：在途写、有效租约、pin、组关系和后端状态可能影响资格。当前文档把内存策略描述为近似 LRU；具体索引和执行拆分看 <code>eviction/</code>。</p>
+<p>回收应先判断“是否允许”，再决定“删哪个”：在途写、有效租约、pin、组关系和后端状态可能影响资格。Mooncake <code>7a34af83</code> 的内存淘汰按下面的顺序进行；官方文档描述与源码一致（<code>docs/source/design/store/mooncake-store.md:417-425</code>）。</p>
+<p>触发条件有两个：存储池用量达到高水位（默认 0.90），或 <code>PutStart</code> 因内存不足失败。一轮的目标约为 5% 的空间。候选来自 <code>LeaseEvictionIndex</code>，它只登记“没有 hard pin、且有已完成内存副本”的 key。索引按租约截止时间把 key 放进 100 ms 宽的桶，共 512 个分片；扫描按截止时间从早到晚领取桶，不必遍历整个 keyspace（<code>mooncake-store/include/metadata/lease_eviction_index.h:3-25</code>、<code>mooncake-store/include/metadata/lease_eviction_index.h:43-47</code>）。读取续租时索引不立即挪桶，候选因此可能“登记得比实际到期早”。所以每个候选都要在它自己的 key 锁下按真实截止时间复核：租约仍有效就跳过，并在释放锁时按真实截止时间重新登记。soft pin 对象先被推迟；所有 worker 做完、本轮还没凑够目标时，才拿它补位，前提是 <code>allow_evict_soft_pinned_objects=true</code>（默认如此；<code>mooncake-store/src/master_service.cpp:160-190</code>）。摘下来的 buffer 在 key 锁之外释放。组对象会尽量一起回收，但这不是原子操作：忙、刚续租或回收失败的成员可能留下，组和已在途的工作也可能让实际回收量超过目标。</p>
+<p>淘汰可以多线程并行。各 worker 领取互不重叠的“分片—桶”区间，自己回收自己找到的候选。线程数由嵌入配置 <code>MasterServiceConfig::eviction_worker_threads</code> 决定（不是 master 命令行参数）：显式值 1–64 直接使用；默认 0 表示自动选择，官方文档描述为每个 namespace 在每次扫描前按已登记进索引的 key 数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>N</mi></math> 重新计算（<code>mooncake-store/include/master_config.h:1206-1209</code>、<code>mooncake-store/src/eviction/evictor.cpp:33-41</code>）：</p>
+<div class="math-block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>W</mi><mtext>auto</mtext></msub><mo>=</mo><mo>min</mo><mo>(</mo><mn>64</mn><mo>,</mo><mo>max</mo><mo>(</mo><mn>1</mn><mo>,</mo><mo>⌈</mo><mfrac><mi>N</mi><mn>16,000,000</mn></mfrac><mo>⌉</mo><mo>)</mo><mo>)</mo></mrow></math></div>
+<p>例如 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>N</mi></math> 为 5,000 万时，50,000,000 / 16,000,000 = 3.125，向上取整得 4 个线程；200 万个 key 时向上取整为 1（<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>N</mi><mo>=</mo><mn>0</mn></math> 时才由下限保底为 1）；12 亿个 key 时为 75，被上限截到 64。只有淘汰策略、回收器和观察者都支持并发回调时才真的并行（<code>mooncake-store/src/eviction/evictor.cpp:43-50</code>）；官方文档说 OpLog 与 offload 的回收器仍串行遍历同一个索引。旧文档把内存策略称为“近似 LRU”，新文档已删去这个说法。推导：每次读或存在性查询都会把截止时间推到“现在 + 10 秒”，所以最早到期的对象大致是最久没被访问的对象；不过排序键只有租约截止时间，粒度为 100 ms，不统计访问频率或对象大小。</p>
 <p>分层存储要关注<strong>提交与可见性边界</strong>：</p>
 <ul>
 <li>DRAM 适合热点、低延迟与高带宽。</li>
@@ -445,7 +449,7 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 </tr>
 </tbody>
 </table></div>
-<p>当前 C++ Store 的 HA 有协调、快照、OpLog、Standby bootstrap 等机制，详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/mooncake-store-deployment-guide.md">部署与 HA</a>。学习时分别问：谁是 leader，如何避免旧 leader 持续服务，状态怎么恢复，payload 是否仍存在，恢复后哪些对象必须重新验证？</p>
+<p>当前 C++ Store 的 HA 有协调、快照、OpLog、Standby bootstrap 等机制，详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/mooncake-store-deployment-guide.md">部署与 HA</a>。学习时分别问：谁是 leader，如何避免旧 leader 持续服务，状态怎么恢复，payload 是否仍存在，恢复后哪些对象必须重新验证？</p>
 <p>对象 checksum 诊断开关 <code>MOONCAKE_STORE_CHECKSUM=1</code> 要在 writer/reader 创建前统一设置。它针对有校验元数据的适用完整对象读；范围读取、历史未带元数据对象不能一概视为已校验。它会增加扫描/搬运开销，不用于伪装成无成本的生产性能基线。</p>
 <h2 id="11-当前扩展组件应掌握到什么程度">11. 当前扩展组件应掌握到什么程度</h2>
 <div class="table-scroll"><table>
@@ -460,32 +464,32 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 <tr>
 <td>TENT</td>
 <td>下一代传输运行时，动态选路、分片调度、部分失败处理；不要把能力无条件套到经典 TE</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/tent/overview.md">TENT</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/tent/overview.md">TENT</a></td>
 </tr>
 <tr>
 <td>Store-RS</td>
 <td>Rust 原生 Store，有独立架构、运行与迁移边界；同名 Python API 不保证内部路径相同</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/store/store-rs/index.md">Store-RS 设计</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/store/store-rs/index.md">Store-RS 设计</a></td>
 </tr>
 <tr>
 <td>Conductor</td>
 <td>消费缓存事件并维护全局前缀位置索引，供路由查询；不是 payload 存储</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/conductor/index.md">Conductor</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/conductor/index.md">Conductor</a></td>
 </tr>
 <tr>
 <td>P2P Store</td>
 <td>探索不同对象发现/管理路径，不能等同 TE P2P handshake</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/p2p-store.md">P2P Store</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/p2p-store.md">P2P Store</a></td>
 </tr>
 <tr>
 <td>EP / PG</td>
 <td>MoE dispatch/combine、集体通信与故障感知，区别于 attention KV</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/mooncake-ep.md">EP</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/mooncake-backend-pg.md">PG</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/mooncake-ep.md">EP</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/mooncake-backend-pg.md">PG</a></td>
 </tr>
 <tr>
 <td>Reshard / RL</td>
 <td>权重重分片、结构化张量与 rollout 数据流</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/mooncake-reshard/index.md">Reshard</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/mooncake-reshard/index.md">Reshard</a></td>
 </tr>
 </tbody>
 </table></div>

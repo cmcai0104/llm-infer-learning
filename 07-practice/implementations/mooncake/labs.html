@@ -145,7 +145,7 @@ print(&quot;network lower bound ms:&quot;, request_bytes / 2**30 / effective_gib
 <p><strong>交付物</strong>：MHA/GQA/MQA/MLA 各一行容量表，MLA 按实际缓存维度另写公式；不要仅改 <code>kv_heads</code> 假装完成 MLA 计算。</p>
 <h2 id="实验-blinux-tcp-双进程对象读写">实验 B：Linux TCP 双进程对象读写</h2>
 <h3 id="b1-环境">B1. 环境</h3>
-<p>按 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/getting_started/quick-start.md">Quick Start</a> 选择当前支持的 Linux/Python 环境和 wheel。没有 GPU 时选择其 Non-CUDA 路径；当前指南要求 Python 3.10+ 和相应 Linux 动态库。macOS 上可以做实验 A，但不按 Linux wheel 路径直接安装原生组件。</p>
+<p>按 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/getting_started/quick-start.md">Quick Start</a> 选择当前支持的 Linux/Python 环境和 wheel。没有 GPU 时选择其 Non-CUDA 路径；当前指南要求 Python 3.10+ 和相应 Linux 动态库。macOS 上可以做实验 A，但不按 Linux wheel 路径直接安装原生组件。</p>
 <p>在独立学习环境安装：</p>
 <pre><code class="language-bash">python -m pip install mooncake-transfer-engine-non-cuda
 </code></pre>
@@ -239,10 +239,10 @@ finally:
     pool.close()
 </code></pre>
 <p>把代码放在 B2 的 reader 分支，<code>store.close()</code> 之前。<code>args.key</code>、<code>payload</code>、<code>store</code> 来自 B2。导出的 view 必须先销毁，lease 才能释放；pool 必须先于 store 关闭。不要把 view 保存到函数外继续使用。</p>
-<p>补充练习：按 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/api-reference/python/mooncake-store.md">Python API</a> 用 NumPy 或 pinned tensor 注册 buffer，调用 <code>put_from/get_into</code>，检查每个注册/传输/注销结果。不要在在途任务结束前释放张量。</p>
+<p>补充练习：按 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/api-reference/python/mooncake-store.md">Python API</a> 用 NumPy 或 pinned tensor 注册 buffer，调用 <code>put_from/get_into</code>，检查每个注册/传输/注销结果。不要在在途任务结束前释放张量。</p>
 <h2 id="实验-cte-与-store-分层测量">实验 C：TE 与 Store 分层测量</h2>
 <p><strong>目标</strong>：区分“网络慢”“对象管理慢”“GPU 加载慢”。</p>
-<p>先按 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/index.md#example-transfer-engine-bench">TE bench</a> 在两端运行 <code>transfer_engine_bench</code>，再看 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">调优指南</a>。用当前二进制 <code>--help</code> 核对 flags 和单位，固定 tag/commit。</p>
+<p>先按 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/index.md#example-transfer-engine-bench">TE bench</a> 在两端运行 <code>transfer_engine_bench</code>，再看 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">调优指南</a>。用当前二进制 <code>--help</code> 核对 flags 和单位，固定 tag/commit。</p>
 <p>推荐扫描矩阵：</p>
 <div class="table-scroll"><table>
 <thead>
@@ -290,15 +290,15 @@ finally:
 </tr>
 </tbody>
 </table></div>
-<p>然后运行 Store 的现有 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/performance/mooncake/storage-benchmark.md">存储 benchmark</a>，使用相同对象量级；对比 TE payload 带宽与 Store 的查询/分配/复制成本。</p>
+<p>然后运行 Store 的现有 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/performance/mooncake/storage-benchmark.md">存储 benchmark</a>，使用相同对象量级；对比 TE payload 带宽与 Store 的查询/分配/复制成本。</p>
 <p>有效带宽定义为成功传输的 payload bytes / 时间。复制两份时同时报告逻辑写字节与物理发送字节；多 NIC 聚合需避免双向或多进程重复计数。</p>
 <p><strong>验收</strong>：找到一个受固定开销限制的小对象区间、一个带宽饱和区间，并解释为什么增加并发之后 P99 仍可能恶化。没有 RDMA 时只完成 TCP，不把 TCP 数字外推为 RDMA 预测。</p>
 <h2 id="实验-d选择一条推理集成路线">实验 D：选择一条推理集成路线</h2>
 <p>推荐先选择熟悉的引擎，完成一条路径后再比较另一条：</p>
 <ol>
-<li><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/vllm/kv-cache-storage.md">vLLM + 原生 Store</a>。</li>
-<li><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">vLLM + LMCache MP + Store</a>。</li>
-<li><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/sglang/hicache-quick-start.md">SGLang HiCache + Store</a>。</li>
+<li><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/vllm/kv-cache-storage.md">vLLM + 原生 Store</a>。</li>
+<li><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">vLLM + LMCache MP + Store</a>。</li>
+<li><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/sglang/hicache-quick-start.md">SGLang HiCache + Store</a>。</li>
 </ol>
 <p>严格复用同一指南的完整启动顺序、模型和兼容版本。先从单节点/小模型正确运行开始，再扩展 PD 或跨主机。MP 的 native 扩展、L1 连续内存和 RDMA 注册尤其要检查。</p>
 <h3 id="请求集">请求集</h3>

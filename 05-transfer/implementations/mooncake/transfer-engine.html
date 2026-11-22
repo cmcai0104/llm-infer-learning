@@ -181,7 +181,7 @@
 </ol>
 <p><code>put_from/get_into</code>、已注册 buffer、RDMA、GDR 分别消除或减少其中某些环节。性能报告应画真实路径，而不是只写“零拷贝”。</p>
 <h2 id="深入一次-batch-传输在-te-内部怎么走">深入：一次 batch 传输在 TE 内部怎么走</h2>
-<p>上面是接口层面的流程。下面打开 TE 内部，看一个请求怎样被切分、分到多张网卡、确认完成，以及出错时怎样重试。内容依据 Mooncake 学习版本的 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/index.md">Transfer Engine 设计文档</a> 和 <code>mooncake-transfer-engine/</code> 源码。</p>
+<p>上面是接口层面的流程。下面打开 TE 内部，看一个请求怎样被切分、分到多张网卡、确认完成，以及出错时怎样重试。内容依据 Mooncake 学习版本（<code>7a34af83</code>，2026-11-16）的 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/index.md">Transfer Engine 设计文档</a> 和 <code>mooncake-transfer-engine/</code> 源码；下表默认值与旧基线相同。</p>
 <p><img src="../../../01-foundations/diagrams/d15-transfer-engine.svg" alt="Transfer Engine 内部结构" /></p>
 <div class="table-scroll"><table>
 <thead><tr><th>环节</th><th>具体做法</th><th>默认值（学习版本 <code>config.h</code>）</th><th>为什么这样设计</th></tr></thead>
@@ -189,7 +189,7 @@
 <tr><td>切分</td><td>超过 64 KiB 的请求切成多个 slice，每个 slice 独立选路、独立完成</td><td><code>slice_size = 65536</code>，可用环境变量 <code>MC_SLICE_SIZE</code> 调整</td><td>让一个大请求同时用上多张网卡；slice 太小会增加提交和轮询开销</td></tr>
 <tr><td>选路</td><td>每台机器生成拓扑矩阵并广播。按本地 buffer 所在的 CPU/GPU 选优先网卡，按远端目标内存的位置选远端网卡</td><td>可用 <code>--auto_discovery</code> 自动生成</td><td>避免数据绕过 CPU 之间的 UPI 或共享的 PCIe 交换芯片</td></tr>
 <tr><td>连接</td><td>“本地网卡—远端网卡”之间用一对 endpoint 表示，每个 endpoint 含若干 QP；第一次用到时才建连，放入连接池</td><td><code>num_qp_per_ep = 2</code>，<code>max_ep_per_ctx = 65536</code></td><td>集群很大时不能两两预先建满连接；连接池满了按 SIEVE 算法淘汰</td></tr>
-<tr><td>执行</td><td>每张网卡一个 RdmaContext，由 worker 线程投递工作请求并轮询完成队列</td><td><code>workers_per_ctx = 2</code>，<code>num_cq_per_ctx = 1</code></td><td>投递和完成都在专门线程里做，应用线程不被阻塞</td></tr>
+<tr><td>执行</td><td>每张网卡一个 RdmaContext，由 worker 线程投递工作请求并轮询完成队列。切 slice、选网卡这些准备工作发生在调用 <code>submitTransfer</code> 的线程里；准备好的 slice 累计到 <code>max_wr × num_qp_per_ep</code> 个，就先交给各网卡的 worker 投递，再接着准备后面的 slice，最后把剩余的一次交出（<code>mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp:1338-1348</code>、<code>mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp:1572-1581</code>）</td><td><code>workers_per_ctx = 2</code>，<code>num_cq_per_ctx = 1</code>；<code>max_wr = 256</code>，交出阈值为 256 × 2 = 512 个 slice（按满 64 KiB 的 slice 计约 32 MiB）</td><td>投递和完成都在专门线程里做，应用线程不被阻塞；大请求的准备与投递相互重叠，不必等全部 slice 备齐才开始发</td></tr>
 <tr><td>容错</td><td>slice 失败时换一条可达路径重新提交；暂时避开出问题的网卡、上下文或完成队列；坏连接从两端连接池移除，下次再重建</td><td><code>retry_cnt = 9</code>（slice 重试上限相关配置）</td><td>多网卡环境里常见的是某一张网卡暂时不可用，换路径往往就能成功</td></tr>
 <tr><td>回收</td><td>被淘汰或删除的 endpoint 先进入等待列表，等它上面的在途 slice 全部结束后再异步回收</td><td>有约 1 Hz 的后台检查</td><td>直接销毁正在使用的 QP 会让在途传输出错</td></tr>
 </tbody></table></div>
@@ -240,19 +240,19 @@
 </thead>
 <tbody>
 <tr>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/index.md">经典 TE 设计</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/index.md">经典 TE 设计</a></td>
 <td>segment 怎样被发现？READ/WRITE 使用什么描述信息？</td>
 </tr>
 <tr>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/api-reference/python/transfer-engine.md">TE Python API</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/api-reference/python/transfer-engine.md">TE Python API</a></td>
 <td>注册、提交与完成的接口前提、返回值和释放顺序是什么？</td>
 </tr>
 <tr>
-<td><a href="https://github.com/kvcache-ai/Mooncake/tree/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/mooncake-transfer-engine">TE 源码目录</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/tree/7a34af83f88081a7a0a026952121a06a617bedb6/mooncake-transfer-engine">TE 源码目录</a></td>
 <td>batch 与 slice 的状态如何汇总？错误怎样向上报告？</td>
 </tr>
 <tr>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">benchmark 调优</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">benchmark 调优</a></td>
 <td>对象大小、并发、拓扑和轮询怎样影响结果？</td>
 </tr>
 </tbody>

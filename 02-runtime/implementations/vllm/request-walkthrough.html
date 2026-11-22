@@ -116,10 +116,10 @@
 <main id="content"><div class="breadcrumbs">02 推理运行时 · 专注 KV Cache 存储</div>
 <article><h1 id="vllm-源码教材跟踪一条请求及其资源">vLLM：跟踪一条请求的源码与资源</h1>
 <p><a href="overview.html">返回导航</a> · <a href="../../../01-foundations/attention-and-inference.html">基础教材</a> · <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">性能教材</a></p>
-<p>本章已核对本地源码，阅读基准为提交 <code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code>。先沿普通文本、单卡、稠密模型、常规采样阅读，再增加异步、外部 KV、多卡和特殊模型。源码链接指向上游的固定提交；路径相对于 vLLM 源码根目录，符号名用于定位，行号只作为该快照的辅助。</p>
+<p>本章已核对本地源码，阅读基准为提交 <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>（2026-11-15）。先沿普通文本、单卡、稠密模型、常规采样阅读，再增加异步、外部 KV、多卡和特殊模型。源码链接指向上游的固定提交；路径相对于 vLLM 源码根目录，符号名用于定位，行号只作为该快照的辅助。</p>
 <h2 id="r1-先识别系统边界和版本">R1. 先识别系统边界和版本</h2>
-<p>V1 指引擎架构；<strong>Model Runner V2（MRV2）是 V1 引擎内部的另一套执行器实现，不是“vLLM V2 引擎”</strong>。</p>
-<p>当前快照同时存在：</p>
+<p>V1 指引擎架构。<strong>Model Runner V2（MRV2）是 V1 引擎内部的执行器实现，不是“vLLM V2 引擎”</strong>。当前基准已删除原来的 Model Runner V1，GPU 上只剩 MRV2 这一条执行路径。</p>
+<p>当前快照中各层的源码位置：</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -131,53 +131,49 @@
 <tbody>
 <tr>
 <td>离线接口</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/entrypoints/llm.py">LLM</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/entrypoints/llm.py">LLM</a></td>
 <td>提交批量 prompt，收集完整结果</td>
 </tr>
 <tr>
 <td>离线公用逻辑</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/entrypoints/common/offline.py">OfflineInferenceMixin</a></td>
-<td>输入接入和驱动引擎循环</td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/entrypoints/common/offline.py">OfflineInferenceMixin</a></td>
+<td>接入输入并驱动引擎循环</td>
 </tr>
 <tr>
 <td>客户端引擎</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/llm_engine.py">LLMEngine</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/async_llm.py">AsyncLLM</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/llm_engine.py">LLMEngine</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/async_llm.py">AsyncLLM</a></td>
 <td>接入、输出与异步请求管理</td>
 </tr>
 <tr>
 <td>核心引擎</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/core.py">EngineCore</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/core.py">EngineCore</a></td>
 <td>调度和执行的核心循环</td>
 </tr>
 <tr>
 <td>调度</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/sched/scheduler.py">Scheduler</a></td>
-<td>决定每个请求本轮计算量</td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/sched/scheduler.py">Scheduler</a></td>
+<td>决定每个请求本轮计算多少 token</td>
 </tr>
 <tr>
 <td>KV 管理</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/kv_cache_manager.py">KVCacheManager</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/block_pool.py">BlockPool</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/kv_cache_manager.py">KVCacheManager</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/block_pool.py">BlockPool</a></td>
 <td>分配、共享、命中与回收</td>
 </tr>
 <tr>
 <td>GPU Worker</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/gpu_worker.py">Worker</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu_worker.py">Worker</a></td>
 <td>设备、执行后端与模型 runner</td>
 </tr>
 <tr>
-<td>原 runner 路径</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/gpu_model_runner.py">gpu_model_runner.py</a></td>
-<td>原有 V1 执行路径</td>
-</tr>
-<tr>
-<td>MRV2 路径</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/gpu/model_runner.py">gpu/model_runner.py</a></td>
-<td>更模块化的输入、状态和执行</td>
+<td>Model Runner（MRV2）</td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/model_runner.py">gpu/model_runner.py</a></td>
+<td>请求状态、本轮输入准备、forward 与采样</td>
 </tr>
 </tbody>
 </table></div>
-<p><code>Worker._make_model_runner()</code> 在该快照约 570 行，按配置选择 runner。先看实际配置与日志再决定追哪条路径；不要仅因为文件名带 V1，就断定所有执行都走旧 runner。</p>
-<p>配套阅读：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/arch_overview.md">架构概览</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/model_runner_v2.md">MRV2 设计</a>。设计文档可能记录阶段性目标，实际支持情况仍由代码和选定配置决定。</p>
+<p>在该快照中，<code>Worker._make_model_runner()</code> 位于 <code>vllm/v1/worker/gpu_worker.py:606-614</code>。配置是“仅多模态 encoder”时，它构造 <code>MMEncoderModelRunner</code>；其他情况一律构造 <code>vllm/v1/worker/gpu/model_runner.py</code> 中的 <code>GPUModelRunner</code>，不再在两套 runner 之间选择。旧环境变量 <code>VLLM_USE_V2_MODEL_RUNNER</code> 也随之失效：平台的环境校验 <code>validate_environ()</code> 遇到它等于 <code>1</code> 时，只警告“多余、可删除”；遇到其他值时直接抛出 <code>ValueError</code>，提示 Model Runner V1 已被删除（<code>vllm/platforms/interface.py:1563-1574</code>）。读旧文章或旧部署脚本时，凡是出现 <code>gpu_model_runner.py</code>，或把这个变量设成 0，都对应已删除的路径。</p>
+<p>配套阅读：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/arch_overview.md">架构概览</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/model_runner_v2.md">MRV2 设计</a>。设计文档可能记录阶段性目标，实际支持情况仍以代码和选定配置为准。</p>
+
 <h2 id="r2-从-llmgenerate-开始读">R2. 从 <code>LLM.generate()</code> 开始读</h2>
 <p>离线接口适合第一次学习，因为不需要先理解 HTTP 框架。</p>
 <p>当前源码的主线：</p>
@@ -191,7 +187,7 @@
 </code></pre>
 <p>对应入口：</p>
 <ul>
-<li><code>LLM.generate</code>：<code>vllm/entrypoints/llm.py</code>，约 417 行。</li>
+<li><code>LLM.generate</code>：<code>vllm/entrypoints/llm.py</code>，约 427 行。</li>
 <li><code>_run_completion</code>：<code>vllm/entrypoints/common/offline.py</code>，约 340 行。</li>
 <li><code>_run_engine</code>：同文件约 589 行。</li>
 </ul>
@@ -206,7 +202,7 @@
 <strong>答案</strong>：前者给调度器提供更大的可调度集合，能混合不同请求进度；后者可能只暴露单请求，无法形成同样的跨请求批处理。实际收益仍受显存和负载限制。</p>
 <h2 id="r3-输入请求对象与进程间通信">R3. 输入、请求对象与进程间通信</h2>
 <h3 id="输入处理">输入处理</h3>
-<p>对照 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/input_processor.py">InputProcessor</a> 和 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/llm_engine.py">LLMEngine.add_request</a>。</p>
+<p>对照 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/input_processor.py">InputProcessor</a> 和 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/llm_engine.py">LLMEngine.add_request</a>。</p>
 <p>概念上要完成：</p>
 <pre><code class="language-text">输入渲染/模板与tokenization
 → 参数和长度等校验
@@ -216,7 +212,7 @@
 </code></pre>
 <p>输入处理在 renderer、入口和 engine 间的具体分工随版本演进，不要把所有 tokenization 都归到一个固定函数。</p>
 <h3 id="request-是执行状态不只是-api-参数"><code>Request</code> 是执行状态，不只是 API 参数</h3>
-<p>读 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/request.py">request.py</a>：</p>
+<p>读 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/request.py">request.py</a>：</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -257,9 +253,9 @@
 </table></div>
 <p><strong>重要区别</strong>：调度器视角的计数、GPU 真正完成的工作、客户端已收到的输出，不一定同时更新。当前代码明确记录 in-flight 和 stale output 等状态，不能用一个变量覆盖全部语义。</p>
 <h3 id="通信边界">通信边界</h3>
-<p>在线引擎通常用 client/core 通信，见 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/core_client.py">core_client.py</a>。同一个对象名出现在两边，不代表它们共享同一 Python 对象或地址空间。IPC 需要明确序列化、消息顺序、请求身份和失败清理。</p>
+<p>在线引擎通常用 client/core 通信，见 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/core_client.py">core_client.py</a>。同一个对象名出现在两边，不代表它们共享同一 Python 对象或地址空间。IPC 需要明确序列化、消息顺序、请求身份和失败清理。</p>
 <h2 id="r4-enginecore-怎样驱动模型">R4. EngineCore 怎样驱动模型</h2>
-<p>先读 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/core.py">EngineCore.step</a> 约 657 行。简化后的职责如下：</p>
+<p>先读 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/core.py">EngineCore.step</a>，约 703 行。简化后的职责如下：</p>
 <pre><code class="language-text">检查是否有请求
 → scheduler.schedule(...)
 → executor.execute_model(..., non_block=True)
@@ -275,7 +271,7 @@
 <li>执行过程中也可能发生请求取消，更新输出之前需要处理它，避免把取消请求当作仍活跃请求推进。</li>
 </ol>
 <h3 id="batch-queue-与异步路径">batch queue 与异步路径</h3>
-<p>随后读同文件 <code>step_with_batch_queue()</code>，约 698 行：</p>
+<p>随后读同文件中的 <code>step_with_batch_queue()</code>，约 750 行：</p>
 <ul>
 <li>有空间且有工作时，优先继续调度/提交。</li>
 <li>不能继续提交时，再等待较早的执行结果。</li>
@@ -285,7 +281,7 @@
 <p><strong>练习</strong>：一个 batch forward 已提交，客户端此时取消请求，为什么不能立即覆盖它的 KV？<br />
 <strong>答案</strong>：设备可能仍在读写旧 buffer。逻辑取消应阻止后续推进，物理回收必须覆盖到真实访问结束。</p>
 <h2 id="r5-scheduler从请求集合到每轮-token-数">R5. Scheduler：从请求集合到每轮 token 数</h2>
-<p>读 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/sched/scheduler.py">Scheduler.schedule</a> 约 675 行，以及 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/sched/output.py">SchedulerOutput</a>。</p>
+<p>读 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/sched/scheduler.py">Scheduler.schedule</a>（约 691 行）以及 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/sched/output.py">SchedulerOutput</a>。</p>
 <p>核心抽象是：</p>
 <pre><code class="language-text">让每请求的已计算进度追赶本轮允许处理的 token 目标
 同时满足：token预算、请求数、KV容量、状态、优先级和特殊约束
@@ -309,7 +305,7 @@
 <p>“新请求全量 + 旧请求增量”的设计降低每轮重复传输和重建的成本。它要求 worker 的持久状态与调度器保持一致，取消/抢占恢复不能漏通知。</p>
 <h3 id="阅读分支的顺序">阅读分支的顺序</h3>
 <p>先跟踪一条运行请求；再看新请求 admission；然后看 <code>allocate_slots</code> 失败时怎样处理；最后看远端 KV 和投机。不要从第一行起试图一次记住所有 if 分支。</p>
-<p>在相同文件中继续定位 <code>update_from_output()</code>，约 2180 行：它把实际执行和采样结果带回调度状态，连接本轮和下一轮。</p>
+<p>在同一文件中继续定位 <code>update_from_output()</code>，约 2251 行。它把实际执行和采样结果带回调度状态，衔接本轮和下一轮。</p>
 <h2 id="r6-kv-manager-与-blockpool三个不同问题">R6. KV Manager 与 BlockPool：三个不同问题</h2>
 <p>先分清：</p>
 <ol>
@@ -318,12 +314,19 @@
 <li><strong>数据是否 ready</strong>：本地完成或外部传输状态决定。</li>
 </ol>
 <h3 id="get_computed_blocks"><code>get_computed_blocks</code></h3>
-<p>入口：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/kv_cache_manager.py">kv_cache_manager.py</a> 约 264 行。</p>
-<p>当前快照返回三个值：缓存 blocks、命中 token 数、混合/稀疏状态相关的共享边界信息。旧文章写成两个返回值时，不能直接照抄成当前代码。</p>
-<p>源码明确把普通全命中的查找上界限制到 <code>request.num_tokens - 1</code>，以便重新处理尾部获得 logits。受完整块对齐影响，有时重算的不止一个 token。</p>
-<p>例子：块大小 16、prompt 长度 32、只有完整块复用且遵循此上界，则最大可用的对齐命中可能为 16，而不是 32。prompt 长度 33 时，32-token 命中后处理最后一 token 更容易实现。特殊缓存组/后端需按实际规则分析。</p>
+<p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/kv_cache_manager.py">kv_cache_manager.py</a>，约 287 行。当前签名多了一个可选参数 <code>max_cache_hit_length</code>，调用方可以用它收紧命中上界，但只能收紧，不能放宽（<code>vllm/v1/core/kv_cache_manager.py:287-297</code>）。</p>
+<p>当前快照返回三个值：缓存 blocks、命中 token 数，以及与混合/稀疏状态有关的共享边界 <code>shared_prefix_boundary</code>。旧文章写成两个返回值，不能直接照抄为当前代码。</p>
+<p>命中上界统一由 <code>Request.get_max_cache_hit_length()</code> 给出（<code>vllm/v1/request.py:352-356</code>）。它取三个值中的最小值：<code>num_tokens − 1</code>（最后一个 token 必须重算，才能得到 logits）、请求自身的 <code>prefix_cache_hit_limit</code>，以及调用方传入的上界。值为 <code>None</code> 的项不参与比较。<code>prefix_cache_hit_limit</code> 在请求创建时由采样或池化参数决定（<code>vllm/v1/request.py:364-377</code>），分三种情况：</p>
+<ul>
+<li>参数要求跳过前缀缓存读取时取 0，这时连本地查找都不做（<code>vllm/v1/core/kv_cache_manager.py:250-252</code>）。</li>
+<li>请求 prompt logprobs 等需要给 prompt 打分的场景，取第一个要打分的 prompt 位置 <code>prompt_logprob_start</code>；未设置时取 0。</li>
+<li>其他普通生成请求取 <code>None</code>，上界就是 <code>num_tokens − 1</code>。</li>
+</ul>
+<p>受完整块对齐影响，实际重算的有时不止一个 token。</p>
+<p>例子：块大小 16、prompt 长度 32，只复用完整块并遵守这个上界时，最大可用的对齐命中可能是 16，而不是 32。prompt 长度为 33 时，命中 32 个 token 后只需处理最后一个 token，更容易实现。当前基准未显式指定 <code>--block-size</code> 时默认块大小为 64 token，注意力后端还可以再确认或改写这个值。按同样的规则，一个恰好 64 token 的 prompt 即使全部在缓存里，上界 63 也凑不满一个完整块，命中数为 0，整段都要重算。特殊缓存组和后端需要按实际规则分析。</p>
+
 <h3 id="allocate_slots"><code>allocate_slots</code></h3>
-<p>入口同文件约 371 行。除了新 token，还区分：</p>
+<p>入口在同一文件，约 400 行。除了新 token，它还区分：</p>
 <ul>
 <li>已有计算进度。</li>
 <li>新发现的本地缓存命中。</li>
@@ -333,15 +336,16 @@
 </ul>
 <p>这说明“为请求分配多少内存”不只是 <code>ceil(new_tokens/block_size)</code>。已有块、共享引用、模型缓存组和在途工作都影响结果。</p>
 <h3 id="touch--free_blocks"><code>touch</code> / <code>free_blocks</code></h3>
-<p>入口：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/core/block_pool.py">block_pool.py</a>。</p>
+<p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/block_pool.py">block_pool.py</a>。</p>
 <ul>
-<li><code>touch()</code>：命中块重新被使用时增加引用，必要时从 free queue 移除。</li>
-<li><code>free_blocks()</code>：减少引用，归零后根据是否可缓存等条件归回可重用结构。</li>
-<li><code>_maybe_evict_cached_block()</code>：物理块准备改作他用时移除旧缓存身份。</li>
+<li><code>touch()</code>：命中的块被重新使用时增加引用，必要时从 free queue 移除。</li>
+<li><code>free_blocks()</code>：减少引用，引用归零后按是否可缓存等条件放回可重用结构。默认情况下，有 hash 的块排到空闲队列末尾，最后才被复用。当前基准新增了参数 <code>evict_first</code>：调用方传 <code>True</code>，表示这些块的内容已由其他层持有（例如 simple KV offload 的 lazy 模式），有 hash 的块就改放到队首，最先被复用（<code>vllm/v1/core/block_pool.py:798-839</code>）。细节见<a href="../../../03-kv-cache/block-manager.html#31-为什么这样排顺序">块管理器 3.1</a>。</li>
+<li><code>_maybe_evict_cached_block()</code>：物理块准备改作他用时，移除它的旧缓存身份。</li>
 </ul>
-<p>“在 free queue”“没有请求引用”“没有有效缓存内容”不是同义词。缓存内容可保留到真正驱逐时；设备 pool 也可能始终保留物理内存。</p>
-<p><strong>练习</strong>：共享块 ref=2，A 完成后 ref=1，B 完成后 ref=0，此时一定清零 KV 吗？<br />
-<strong>答案</strong>：不一定，可作为空闲有效缓存继续保留；实际驱逐或复用时再撤销旧身份。异步传输还可能延长安全生命周期。</p>
+<p>“在 free queue 中”“没有请求引用”“没有有效缓存内容”不是同义词。缓存内容可以保留到真正被驱逐时；设备 pool 也可能一直持有物理内存。</p>
+<p><strong>练习</strong>：共享块 ref=2，A 完成后 ref=1，B 完成后 ref=0。这时一定会清零 KV 吗？<br />
+<strong>答案</strong>：不一定。它可以作为空闲但有效的缓存继续保留，等实际驱逐或复用时再撤销旧身份。异步传输还可能延长安全生命周期。</p>
+
 <h2 id="r7-modelrunner-怎样把请求变成-tensor">R7. ModelRunner 怎样把请求变成 Tensor</h2>
 <p>调度结果是请求级描述，GPU 需要紧凑的 Tensor 与注意力元数据。</p>
 <p>假设 A 已有 5 个 KV token，本轮计算 2 个位置；B 已有 9 个 KV token，本轮 Decode 1 个：</p>
@@ -360,12 +364,12 @@ physical_block = block_table[request][logical_block]
 slot = physical_block × C + offset
 </code></pre>
 <p>例如 C=4，A 的 block table 为 <code>[7,2]</code>，position=5，则落到物理 block 2 的 offset 1，slot=9。这个 slot 是概念上的 token 槽索引，具体 K/V 各维物理排布还由 backend 决定。</p>
-<p>阅读：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/block_table.py">worker/block_table.py</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/gpu/input_batch.py">MRV2 input_batch.py</a>。</p>
+<p>阅读：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/block_table.py">gpu/block_table.py</a> 中的 <code>BlockTables</code> 与 <code>compute_slot_mappings()</code>，以及 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/input_batch.py">gpu/input_batch.py</a>。当前基准由一个 Triton kernel 在 GPU 上逐 token 计算上面的公式，对应语句是 <code>slot_ids = block_numbers * kv_block_size + block_offsets</code>（<code>vllm/v1/worker/gpu/block_table.py:415-422</code>）。启用上下文并行时，kernel 先把位置换算成本 rank 的局部位置（<code>vllm/v1/worker/gpu/block_table.py:398-413</code>），不属于本 rank 的 token 写成填充值（<code>vllm/v1/worker/gpu/block_table.py:423-424</code>）。</p>
 <h3 id="为什么要-persistent-state">为什么要 persistent state</h3>
 <p>连续两轮大多数请求仍相同。每轮重建完整 block table 和采样参数会增加 CPU 成本，因此 worker 保留状态并应用变化。</p>
 <p>MRV2 的设计进一步区分“请求存储位置”和“本轮输入顺序”：为活跃请求分配状态行，再按本轮需要 gather。相比反复重排全部持久状态，这可以减少耦合与 CPU 工作。</p>
 <h2 id="r8-模型-forwardattention-backend-与-mrv2">R8. 模型 forward、Attention backend 与 MRV2</h2>
-<p>先看 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/model_executor/models/llama.py">LlamaAttention.forward</a> 约 224 行：</p>
+<p>先看 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/model_executor/models/llama.py">LlamaAttention.forward</a> 约 224 行：</p>
 <pre><code class="language-text">qkv_proj(hidden_states)
 → 按 q_size / kv_size 切出 Q/K/V
 → rotary_emb(positions, Q, K)
@@ -373,11 +377,11 @@ slot = physical_block × C + offset
 → o_proj
 </code></pre>
 <p>再看同文件 <code>LlamaDecoderLayer.forward</code>，约 313 行：归一化和残差、Attention、归一化和残差、MLP。这里可以把 F2 的数学对应到真实模型层。</p>
-<p>Attention 调用没有显式传完整历史 K/V，不表示没有历史缓存；执行上下文、backend 和 KV 张量组织负责连接它们。继续阅读 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/attention_backends.md">Attention backend 设计</a>。</p>
+<p>Attention 调用没有显式传完整历史 K/V，不表示没有历史缓存；执行上下文、backend 和 KV 张量组织负责连接它们。继续阅读 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/attention_backends.md">Attention backend 设计</a>。</p>
 <h3 id="backend-不只是一个-kernel-名字">backend 不只是一个 kernel 名字</h3>
 <p>选择 backend 时可能涉及 GPU 架构、dtype、head dimension、KV layout、模型类型、特性兼容等。换 backend 既可能改变性能，也可能改变数值路径和支持能力。</p>
 <h3 id="mrv2-的本轮执行">MRV2 的本轮执行</h3>
-<p>入口：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/worker/gpu/model_runner.py">gpu/model_runner.py</a> 的 <code>execute_model()</code>，约 1742 行。</p>
+<p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/model_runner.py">gpu/model_runner.py</a> 中的 <code>execute_model()</code>，约 1830 行。</p>
 <p>当前代码先处理请求结束、状态释放、新请求加入和更新，再应用 block table 的 staged writes；如果没有实际 forward 工作，可走 connector 等无 forward 路径。</p>
 <p>然后准备 batch 描述、输入、执行模式，运行模型并产生后续采样需要的状态。它并非一个单纯的 <code>model(input_ids)</code> 包装。</p>
 <p>MRV2 的几个阅读重点：</p>
@@ -390,7 +394,7 @@ slot = physical_block × C + offset
 </ul>
 <p><strong>注意</strong>：CPU 写 pinned buffer 的同时，GPU 异步读取同一块内存，会产生竞争。异步正确性要求稳定源副本或同步/所有权方案，不能只加 <code>non_blocking=True</code>。</p>
 <h2 id="r9-采样输出处理和停止">R9. 采样、输出处理和停止</h2>
-<p>模型输出 hidden states/logits 后，需要根据策略选择 token。原 sampler 可从 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/sample/sampler.py">v1/sample/sampler.py</a> 阅读；MRV2 有自己的模块化路径，应沿实际 runner 的 <code>sample_tokens()</code> 继续追。</p>
+<p>模型输出 hidden states/logits 后，需要按策略选出 token。当前基准只有 MRV2 的采样路径：从 <code>GPUModelRunner.sample_tokens()</code>（<code>vllm/v1/worker/gpu/model_runner.py:2237-2254</code>）往下追，到 runner 初始化时构造的 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/sample/sampler.py">gpu/sample/sampler.py</a> 中的 <code>Sampler</code>（<code>vllm/v1/worker/gpu/model_runner.py:521-521</code>）。原来的 <code>vllm/v1/sample/sampler.py</code> 已删除，<code>vllm/v1/sample/</code> 下只剩 <code>ops/</code> 里的 top-k/top-p 算子。</p>
 <p>要区分：</p>
 <ol>
 <li>模型 forward 生成什么计算结果。</li>
@@ -399,13 +403,13 @@ slot = physical_block × C + offset
 <li>哪些 token 交回引擎，以及怎样更新已计算/在途状态。</li>
 </ol>
 <h3 id="从-token-ids-到用户结果">从 token IDs 到用户结果</h3>
-<p><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/output_processor.py">OutputProcessor</a> 管理请求输出状态，配合 <a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/v1/engine/detokenizer.py">detokenizer.py</a> 转成文本。</p>
+<p><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/output_processor.py">OutputProcessor</a> 管理请求输出状态，配合 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/engine/detokenizer.py">detokenizer.py</a> 转成文本。</p>
 <p><code>LLMEngine.step()</code> 在约 319 行先获取核心结果，再调用输出处理；stop string 等条件还可能触发对核心请求的 abort。</p>
 <p>停止可以来自 EOS、生成长度、停止串、取消或错误。流式返回文本不能随意泄漏未确认的停止串片段；输出层与核心状态需一致。</p>
 <h3 id="不要把时钟混在一起">不要把时钟混在一起</h3>
 <p>GPU step 完成时间、输出处理时间、服务端写出时间、客户端收到时间不同。优化 GPU kernel 后客户端 TTFT 不变，可能是排队或输入处理主导，而不是测试一定有错。</p>
 <h2 id="r10-外部-kv-connector语义与同步的接口">R10. 外部 KV Connector：语义与同步的接口</h2>
-<p>入口：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/vllm/distributed/kv_transfer/kv_connector/v1/base.py">KVConnectorBase_V1</a>。</p>
+<p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/distributed/kv_transfer/kv_connector/v1/base.py">KVConnectorBase_V1</a>。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -458,7 +462,7 @@ slot = physical_block × C + offset
 </tr>
 </tbody>
 </table></div>
-<p>在当前基类约 516 行，<code>get_num_new_matched_tokens()</code> 的第一个返回值可为 <code>None</code>，表示还不能确定命中数，应之后再查询；另一个值表达是否跨调度步异步加载。它不是单纯的同步 <code>get(key)</code>。</p>
+<p>当前基类约 548 行定义了 <code>get_num_new_matched_tokens()</code>。它的第一个返回值可以是 <code>None</code>，表示暂时还不能确定命中数，调度器应稍后再查；第二个值表示是否会在调度步之间异步加载。它不是单纯的同步 <code>get(key)</code>。另外，设置了 <code>prefix_cache_hit_limit</code> 的请求只复用本地前缀缓存，这时 <code>skip_reading_external_kv</code> 为真（<code>vllm/v1/request.py:358-362</code>）。调度器仍会调用这个接口，但随后把外部命中数和异步标志分别置为 0 和 <code>False</code>（<code>vllm/v1/core/sched/scheduler.py:1149-1155</code>）。</p>
 <p>学习链路：</p>
 <pre><code class="language-text">兼容身份查询
 → 命中范围
@@ -471,7 +475,7 @@ slot = physical_block × C + offset
 </code></pre>
 <p>参考 <a href="../../../03-kv-cache/implementations/vllm/integration.html">04 专题</a>理解 LMCache、Mooncake 如何接到这一边界。不要因为某个后端能读写 bytes，就假设它自动理解 token 前缀或所有模型布局。</p>
 <h2 id="最后一次源码作业">最后一次源码作业</h2>
-<p>按顺序在 IDE 标出以下 10 个符号，并给每个符号写一句输入、输出与所有权说明：</p>
+<p>按顺序在 IDE 中标出以下 10 个符号，并为每个符号写一句话，说明它的输入、输出和所有权。其中 <code>GPUModelRunner</code> 指 <code>vllm/v1/worker/gpu/model_runner.py</code> 中的类（<code>vllm/v1/worker/gpu/model_runner.py:208-208</code>），当前基准中只有这一个同名类：</p>
 <pre><code class="language-text">LLM.generate
 OfflineInferenceMixin._run_completion
 LLMEngine.add_request
@@ -483,12 +487,64 @@ Worker._make_model_runner
 GPUModelRunner.execute_model / sample_tokens
 OutputProcessor.process_outputs
 </code></pre>
-<p>再追一条失败路径：外部命中后加载失败，或者请求执行期间取消。能讲清失败后哪些状态回退、哪些内存暂时不能释放，才算读通主线。</p>
-<p>可继续阅读的真实测试入口：<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/tests/v1/core/test_scheduler.py">scheduler tests</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/tests/v1/core/test_async_scheduler.py">async scheduler tests</a>。阅读测试关注边界条件；本手册未在当前 macOS 环境运行 GPU 测试。</p>
+<p>读通主线后再看失败路径。下面两小节各给一条参考时间线：外部命中后加载失败，以及加载期间取消。作业改为复核：在固定基线源码中找到每一步依据的那几行，并回答两个问题——失败后哪些状态回退到哪里，哪些内存要等到哪个事件才能归还。</p>
+<p>可继续阅读的真实测试入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/tests/v1/core/test_scheduler.py">scheduler tests</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/tests/v1/core/test_async_scheduler.py">async scheduler tests</a>。阅读测试关注边界条件；本手册未在当前 macOS 环境运行 GPU 测试。</p>
+<h3 id="fail-load-timeline">失败时间线 A：异步外部命中后加载失败</h3>
+<p><strong>设定</strong>（教学假设）：</p>
+<ul>
+<li>模型只有一个 KV cache group，为普通全注意力；块大小 64（未显式指定 <code>--block-size</code> 时的默认值）；每 token KV 128 KiB。</li>
+<li>外部缓存用 LMCache MP，chunk 256，一个 chunk 正好覆盖 4 个块。</li>
+<li><code>kv_load_failure_policy</code> 用默认值 <code>fail</code>（<code>vllm/config/kv_transfer.py:117-120</code>）。</li>
+<li>请求 R 的 prompt 有 1,000 token，本地前缀缓存命中 128 token（2 块），LMCache 命中前 768 token。</li>
+</ul>
+<ol>
+<li><strong>调度步 n，查命中。</strong>本地命中 128（<code>vllm/v1/core/sched/scheduler.py:1133-1138</code>），调度器把它交给 connector（<code>vllm/v1/core/sched/scheduler.py:1140-1153</code>）。LMCache 的命中数必须是 4 × 64 = 256 的整数倍（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:776-779</code>）；768 满足，于是返回需加载 768 − 128 = 640 token，并标为异步加载（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:790-794</code>）。</li>
+<li><strong>调度步 n，分配。</strong><code>num_computed_tokens</code> 记为 128 + 640 = 768（<code>vllm/v1/core/sched/scheduler.py:1227-1230</code>）。异步加载时，本轮不给 R 安排计算，<code>num_new_tokens = 0</code>（<code>vllm/v1/core/sched/scheduler.py:1311-1314</code>）。<code>allocate_slots()</code> 为 640 个外部 token 新分配 10 块，加上 2 个命中块，R 共持有 12 块，即 768 token、约 96 MiB。因为 <code>delay_cache_blocks</code> 为真，别的请求查不到这 12 块（<code>vllm/v1/core/sched/scheduler.py:1472-1489</code>）。</li>
+<li><strong>调度步 n，登记并挂起。</strong>connector 登记 block ID（<code>vllm/v1/core/sched/scheduler.py:1519-1523</code>）。本地命中的 128 token 落在第一个 chunk 内部，这个 chunk 仍要取回，所以 LMCache 保留它的 lookup 锁（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:848-869</code>）。R 进入 <code>WAITING_FOR_REMOTE_KVS</code>；进度虽然已经记为 768，但在接收结束之前不会被使用（<code>vllm/v1/core/sched/scheduler.py:1551-1577</code>）。</li>
+<li><strong>worker，加载与上报。</strong>异步加载在 forward 之后提交（<code>vllm/v1/worker/gpu/kv_connector.py:95-96</code>、<code>vllm/v1/worker/gpu/kv_connector.py:142-143</code>）。若干步后，worker 在同一轮输出里同时返回 <code>finished_recving = {R}</code> 和失败块集合（<code>vllm/v1/worker/gpu/kv_connector.py:148-152</code>）。接口允许失败块更早上报，但不能晚于这一轮（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:465-471</code>）。为了展示截断规则，假设 connector 只报告了 R 的第 7 块（索引 6，token 384–447）。LMCache MP 的实际做法是：一次 retrieve 失败时，把这次 retrieve 涉及的块全部标错（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:2140-2155</code>），所以截断点通常落在第一个外部块。</li>
+<li><strong>调度器，截断进度。</strong><code>update_from_output()</code> 先处理失败，再处理接收结束（<code>vllm/v1/core/sched/scheduler.py:2285-2299</code>、<code>vllm/v1/core/sched/scheduler.py:2598-2600</code>）。按块上报失败只支持单 group，多 group 模型会直接报错，要求改为按请求上报（<code>vllm/v1/core/sched/scheduler.py:3809-3818</code>）。调度器扫描 R 的前 12 块，第一个失败块的索引是 6，进度截为 6 × 64 = 384，受影响 384 token；这些块还没进缓存表，所以不收集淘汰（<code>vllm/v1/core/sched/scheduler.py:3721-3767</code>、<code>vllm/v1/core/sched/scheduler.py:3822-3835</code>）。</li>
+<li><strong>默认 <code>fail</code>：前半段，请求对用户结束。</strong>R 进入错误集合，调用 <code>finish_requests(…, FINISHED_ERROR)</code>（<code>vllm/v1/core/sched/scheduler.py:2575-2585</code>）。这时 R 还不在 <code>finished_recving_kv_req_ids</code> 里，所以接收侧的 <code>delay_free_blocks</code> 为真，R 记入 <code>_aborted_kv_loads</code>（<code>vllm/v1/core/sched/scheduler.py:3099-3113</code>）。<code>_free_request()</code> 再调用一次 <code>request_finished()</code>；LMCache MP 返回 True，或运算后仍不当场归还（<code>vllm/v1/core/sched/scheduler.py:3127</code>、<code>vllm/v1/core/sched/scheduler.py:3145-3147</code>）。客户端此时已收到带错误的结束输出（<code>vllm/v1/core/sched/scheduler.py:2586-2596</code>）。
+<br><strong>后半段，块回到块池。</strong>同一次 <code>update_from_output()</code> 稍后处理接收结束：R 已结束，走 else 分支，直接调用 <code>_free_blocks()</code> 归还 12 块并删除请求对象（<code>vllm/v1/core/sched/scheduler.py:3672-3675</code>、<code>vllm/v1/core/sched/scheduler.py:3151-3154</code>）。这条分支不再检查 connector 的延迟要求，所以 <code>request_finished()</code> 返回的 True 拦不住它。开启异步调度或流水并行时，还要等最后调度 R 的那一步处理完，块才回到块池（<code>vllm/v1/core/sched/scheduler.py:3164-3180</code>）。
+<br>如果失败块比接收结束早一轮上报，前半段就早一轮发生；后半段仍留在接收结束上报的那一轮。
+<br><strong>未核的后续交错</strong>：R 结束后，它的 ID 随下一次调度输出送到 worker（<code>vllm/v1/core/sched/scheduler.py:1752-1754</code>）。LMCache worker 适配器在健康状态下，会把“出现在引擎结束列表里、且没有未完成 store”的请求报为 <code>finished_sending</code>（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:2046-2056</code>）。按这两处推演，R 会在下一步以 <code>finished_sending</code> 再报一次，而调度器在 <code>vllm/v1/core/sched/scheduler.py:3678</code> 要求它仍在请求表里。实际运行中两侧怎样避免这一冲突，本页未核；确认方法见时间线 B 第 4 步。</li>
+<li><strong>改为 <code>recompute</code>：从截断点重算。</strong>R 不报错，而是进入 <code>failed_recving_kv_req_ids</code>（<code>vllm/v1/core/sched/scheduler.py:3877-3878</code>）；接收结束把它记进 <code>finished_recving_kv_req_ids</code>（<code>vllm/v1/core/sched/scheduler.py:3669-3671</code>）。下一次调度时，调度器发现接收已结束，只把前 384 token（6 块）登记进前缀缓存（需要清零时，登记后面块的清零），然后 R 回到 <code>WAITING</code>（<code>vllm/v1/core/sched/scheduler.py:3571-3584</code>、<code>vllm/v1/core/sched/scheduler.py:3614-3629</code>）。再被调度时，从已有进度 384 算到 1,000，本次 prefill 616 token（<code>vllm/v1/core/sched/scheduler.py:1273-1280</code>）。加载成功时本来只需算 232 token，多算了 384 token，约 48 MiB KV。块总数需要 ⌈1000 ÷ 64⌉ = 16，比已持有的 12 块多 4 块。</li>
+<li><strong>截断点为 0 的变体。</strong>多 group 模型只能按请求上报失败，调度器把进度直接置 0（<code>vllm/v1/core/sched/scheduler.py:3785-3798</code>）。提升时会释放全部块，重试时可能重新命中本地前缀（<code>vllm/v1/core/sched/scheduler.py:3585-3590</code>）。</li>
+</ol>
+<h3 id="fail-cancel-timeline">失败时间线 B：加载期间取消</h3>
+<p>设定同时间线 A：R 处于 <code>WAITING_FOR_REMOTE_KVS</code>，持有 12 块，外部缓存为 LMCache MP。</p>
+<ol>
+<li><strong>取消到达。</strong>客户端断开后，EngineCore 调用 <code>finish_requests(…, FINISHED_ABORTED)</code>（<code>vllm/v1/engine/core.py:598-603</code>），R 从各等待队列中移除（<code>vllm/v1/core/sched/scheduler.py:3089-3096</code>）。</li>
+<li><strong>两层延迟释放。</strong><code>finish_requests()</code> 先只判断接收侧要不要等（<code>vllm/v1/core/sched/scheduler.py:3099-3113</code>）：
+<ul>
+<li>加载被推迟、从未开始，或者接收已经上报结束、只是 R 还没被提升：接收侧不需要再等，<code>delay_free_blocks</code> 为假，R 不进 <code>_aborted_kv_loads</code>。</li>
+<li>加载正在进行：接收侧要等接收结束，<code>delay_free_blocks</code> 为真，R 记入 <code>_aborted_kv_loads</code>。</li>
+</ul>
+随后三种情况都进入 <code>_free_request()</code>：它无条件调用一次 connector 的 <code>request_finished()</code>（<code>vllm/v1/core/sched/scheduler.py:3127</code>），把返回值和接收侧的结果做或运算（<code>vllm/v1/core/sched/scheduler.py:3145</code>）；只有合并后仍为假，才当场归还（<code>vllm/v1/core/sched/scheduler.py:3146-3147</code>），开启异步调度时还要再等步序栅栏（<code>vllm/v1/core/sched/scheduler.py:3164-3180</code>）。LMCache MP 的 <code>request_finished()</code> 恒返回 True，同时结束 session（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:949-954</code>）。所以在本时间线的设定下，三种情况都不当场归还。换成返回 False 的 connector，前两种情况才会当场归还。</li>
+<li><strong>已取消的加载仍占在途名额。</strong>计算在途加载上限时，<code>_aborted_kv_loads</code> 也计入（<code>vllm/v1/core/sched/scheduler.py:2796-2804</code>）。</li>
+<li><strong>归还时机。</strong>已结束请求的块，在它下一次出现在以下两处、先到的那一次归还，两处都会删除请求对象：
+<ul>
+<li><code>finished_recving</code>（<code>vllm/v1/core/sched/scheduler.py:3672-3675</code>），只有请求结束时还有在途加载才会出现；</li>
+<li><code>finished_sending</code>（<code>vllm/v1/core/sched/scheduler.py:3676-3679</code>）。</li>
+</ul>
+LMCache 一侧的上报时机：R 的 ID 在结束后随下一次调度输出送到 worker（<code>vllm/v1/core/sched/scheduler.py:1752-1754</code>、<code>vllm/v1/core/sched/scheduler.py:1889-1891</code>、<code>vllm/v1/worker/gpu/kv_connector.py:136-148</code>）。worker 适配器在健康状态下，只要该请求没有未完成或未上报的 store，就在这一次 <code>get_finished()</code> 里把它报为 <code>finished_sending</code>（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:2046-2056</code>）。这里不检查它是否还有在途 retrieve；只有不健康分支会在同一次调用内，从 store 结果里扣掉已结束的 retrieve（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:2116-2121</code>）。
+<br>据此：前两种情况的 12 块，在取消后的下一步随 <code>finished_sending</code> 归还。第三种情况只能做推演：R 可能先以 <code>finished_sending</code> 被归还块、请求对象被删，而 retrieve 仍在途，之后的接收结束会碰到 <code>vllm/v1/core/sched/scheduler.py:3667</code> 的 <code>assert req_id in self.requests</code>。这一交错本页没有运行验证；LMCache <code>tests/v1/test_vllm_mp_adapter.py</code> 中涉及 <code>get_finished</code> 的用例只覆盖单独的 store 或单独的 retrieve，所以<strong>未核</strong>。
+<br>自行确认的方法有两种：
+<ul>
+<li>LMCache 侧：仿照该文件的 <code>test_retrieve_keeps_event_until_future_finishes</code>（1217-1246 行），提交一个尚未完成的 retrieve（future 的 <code>query</code> 返回 False），再调用 <code>adapter.get_finished({"req-1"})</code>，看 <code>"req-1"</code> 是否出现在第一个返回值里。</li>
+<li>vLLM 侧：打开 debug 日志。调度器在 3666 行记录 “Finished recving KV transfer”，在 3677 行记录 “Finished sending KV transfer”。在 GPU 环境中对 LMCache MP 注入加载失败，或在加载中途取消，观察同一请求两条日志的先后，以及是否出现 3667 或 3678 行的断言错误。</li>
+</ul></li>
+<li><strong>边界：调度器不计时。</strong>调度器里没有加载超时；connector 一直不上报，块就一直被占，所以 connector 必须恰好上报一次。LMCache worker 适配器在服务不健康时，把所有在途 retrieve 直接当作结束上报并标错，注释写明否则异步加载会卡在 <code>WAITING_FOR_REMOTE_KVS</code>（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:2088-2122</code>）。这次上报是记账的终点，不能证明对目标块的写入已经物理停止，见<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#42-l1-到-gpu">联合链路 4.2–4.3</a>。</li>
+<li><strong>对照：RUNNING 中取消。</strong>R 从 running 中移除；<code>_free_request()</code> 同样先调用 <code>request_finished()</code>，返回 True 时块要等 <code>finished_sending</code>（<code>vllm/v1/core/sched/scheduler.py:3127</code>、<code>vllm/v1/core/sched/scheduler.py:3145-3147</code>、<code>vllm/v1/core/sched/scheduler.py:3676-3679</code>）。即使不延迟，开启异步调度时也要等最后调度它的那一步处理完，块才回到块池（<code>vllm/v1/core/sched/scheduler.py:3164-3180</code>、<code>vllm/v1/core/sched/scheduler.py:2271-2276</code>）。</li>
+</ol>
+<p><strong>复核题</strong>：在两条时间线里，分别找出“请求对用户结束”和“块回到块池”这两个时刻，写出两者之间隔着哪个事件；再说明如果失败块比接收结束早一轮上报，时间线 A 的第 6 步会怎样变化。</p>
+<details><summary>参考答案</summary>
+<p><strong>时间线 A（默认 <code>fail</code>）。</strong>请求在调度器处理 worker 某一轮输出时对用户结束：<code>finish_requests(…, FINISHED_ERROR)</code> 发出带错误的结束输出。块在同一次处理的稍后、处理到同一轮的 <code>finished_recving</code> 时归还。两者之间隔着的事件是 worker 上报的接收结束。如果失败块早一轮上报，第 6 步前半段（报错结束）早一轮发生，后半段（归还块、删除请求）仍留在接收结束上报的那一轮，这段时间里 12 块一直留在已结束的 R 名下。</p>
+<p><strong>时间线 B。</strong>请求在 abort 到达时对用户结束。块要等该请求下一次出现在 <code>finished_recving</code> 或 <code>finished_sending</code> 中，以先到者为准。在 LMCache MP 下，前两种情况随下一步的 <code>finished_sending</code> 归还；第三种情况两者谁先到，本页未核，确认方法见第 4 步。</p>
+</details>
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#r1-先识别系统边界和版本">R1. 先识别系统边界和版本</a><a class="level-2" href="#r2-从-llmgenerate-开始读">R2. 从 LLM.generate() 开始读</a><a class="level-2" href="#r3-输入请求对象与进程间通信">R3. 输入、请求对象与进程间通信</a><a class="level-3" href="#输入处理">输入处理</a><a class="level-3" href="#request-是执行状态不只是-api-参数">Request 是执行状态，不只是 API 参数</a><a class="level-3" href="#通信边界">通信边界</a><a class="level-2" href="#r4-enginecore-怎样驱动模型">R4. EngineCore 怎样驱动模型</a><a class="level-3" href="#batch-queue-与异步路径">batch queue 与异步路径</a><a class="level-2" href="#r5-scheduler从请求集合到每轮-token-数">R5. Scheduler：从请求集合到每轮 token 数</a><a class="level-3" href="#一个可手推的例子">一个可手推的例子</a><a class="level-3" href="#输出不只是一个-batch-list">输出不只是一个 batch list</a><a class="level-3" href="#阅读分支的顺序">阅读分支的顺序</a><a class="level-2" href="#r6-kv-manager-与-blockpool三个不同问题">R6. KV Manager 与 BlockPool：三个不同问题</a><a class="level-3" href="#get_computed_blocks">get_computed_blocks</a><a class="level-3" href="#allocate_slots">allocate_slots</a><a class="level-3" href="#touch--free_blocks">touch / free_blocks</a><a class="level-2" href="#r7-modelrunner-怎样把请求变成-tensor">R7. ModelRunner 怎样把请求变成 Tensor</a><a class="level-3" href="#slot-mapping">slot mapping</a><a class="level-3" href="#为什么要-persistent-state">为什么要 persistent state</a><a class="level-2" href="#r8-模型-forwardattention-backend-与-mrv2">R8. 模型 forward、Attention backend 与 MRV2</a><a class="level-3" href="#backend-不只是一个-kernel-名字">backend 不只是一个 kernel 名字</a><a class="level-3" href="#mrv2-的本轮执行">MRV2 的本轮执行</a><a class="level-2" href="#r9-采样输出处理和停止">R9. 采样、输出处理和停止</a><a class="level-3" href="#从-token-ids-到用户结果">从 token IDs 到用户结果</a><a class="level-3" href="#不要把时钟混在一起">不要把时钟混在一起</a><a class="level-2" href="#r10-外部-kv-connector语义与同步的接口">R10. 外部 KV Connector：语义与同步的接口</a><a class="level-2" href="#最后一次源码作业">最后一次源码作业</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#r1-先识别系统边界和版本">R1. 先识别系统边界和版本</a><a class="level-2" href="#r2-从-llmgenerate-开始读">R2. 从 LLM.generate() 开始读</a><a class="level-2" href="#r3-输入请求对象与进程间通信">R3. 输入、请求对象与进程间通信</a><a class="level-3" href="#输入处理">输入处理</a><a class="level-3" href="#request-是执行状态不只是-api-参数">Request 是执行状态，不只是 API 参数</a><a class="level-3" href="#通信边界">通信边界</a><a class="level-2" href="#r4-enginecore-怎样驱动模型">R4. EngineCore 怎样驱动模型</a><a class="level-3" href="#batch-queue-与异步路径">batch queue 与异步路径</a><a class="level-2" href="#r5-scheduler从请求集合到每轮-token-数">R5. Scheduler：从请求集合到每轮 token 数</a><a class="level-3" href="#一个可手推的例子">一个可手推的例子</a><a class="level-3" href="#输出不只是一个-batch-list">输出不只是一个 batch list</a><a class="level-3" href="#阅读分支的顺序">阅读分支的顺序</a><a class="level-2" href="#r6-kv-manager-与-blockpool三个不同问题">R6. KV Manager 与 BlockPool：三个不同问题</a><a class="level-3" href="#get_computed_blocks">get_computed_blocks</a><a class="level-3" href="#allocate_slots">allocate_slots</a><a class="level-3" href="#touch--free_blocks">touch / free_blocks</a><a class="level-2" href="#r7-modelrunner-怎样把请求变成-tensor">R7. ModelRunner 怎样把请求变成 Tensor</a><a class="level-3" href="#slot-mapping">slot mapping</a><a class="level-3" href="#为什么要-persistent-state">为什么要 persistent state</a><a class="level-2" href="#r8-模型-forwardattention-backend-与-mrv2">R8. 模型 forward、Attention backend 与 MRV2</a><a class="level-3" href="#backend-不只是一个-kernel-名字">backend 不只是一个 kernel 名字</a><a class="level-3" href="#mrv2-的本轮执行">MRV2 的本轮执行</a><a class="level-2" href="#r9-采样输出处理和停止">R9. 采样、输出处理和停止</a><a class="level-3" href="#从-token-ids-到用户结果">从 token IDs 到用户结果</a><a class="level-3" href="#不要把时钟混在一起">不要把时钟混在一起</a><a class="level-2" href="#r10-外部-kv-connector语义与同步的接口">R10. 外部 KV Connector：语义与同步的接口</a><a class="level-2" href="#最后一次源码作业">最后一次源码作业</a><a class="level-3" href="#fail-load-timeline">失败时间线 A：异步外部命中后加载失败</a><a class="level-3" href="#fail-cancel-timeline">失败时间线 B：加载期间取消</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

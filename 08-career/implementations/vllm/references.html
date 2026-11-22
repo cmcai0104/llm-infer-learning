@@ -193,11 +193,11 @@
 <tr>
 <td>V13</td>
 <td><a href="https://docs.vllm.ai/en/stable/api/vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector/">LMCache Connector API</a></td>
-<td>加载/保存 hook 与 graph 约束</td>
+<td>加载/保存 hook 与 graph 约束。该 connector（<code>LMCacheConnectorV1</code>）依赖 LMCache 的进程内模块。按本项目 vLLM <code>dadf740edf</code> 与 LMCache <code>bcafb031</code> 两份源码推导，它在这组版本下不可用，应改走 <code>LMCacheMPConnector</code>；未运行验证</td>
 </tr>
 </tbody>
 </table></div>
-<p>源码定位：<a href="https://github.com/vllm-project/vllm">vllm-project/vllm</a>。本次已核对本地提交 <a href="https://github.com/vllm-project/vllm/tree/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41"><code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code></a> 的关键路径，详见 <a href="../../../02-runtime/implementations/vllm/request-walkthrough.html">08 源码教材</a>。本地文件链接与在线 <code>stable</code> 不一定是同一版本。</p>
+<p>源码定位：<a href="https://github.com/vllm-project/vllm">vllm-project/vllm</a>。本次已核对本地提交 <a href="https://github.com/vllm-project/vllm/tree/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548"><code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code></a>（2026-11-15）的关键路径，详见 <a href="../../../02-runtime/implementations/vllm/request-walkthrough.html">08 源码教材</a>。本地文件链接与在线 <code>stable</code> 不一定是同一版本。</p>
 <h2 id="3-lmcache">3. LMCache</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -375,102 +375,102 @@ warmup / 缓存冷热 / 重复次数：
 <tbody>
 <tr>
 <td>1</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/getting_started/quickstart.md">Quickstart</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/getting_started/quickstart.md">Quickstart</a></td>
 <td>离线与在线最小使用方式是什么？</td>
 </tr>
 <tr>
 <td>2</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/getting_started/installation/README.md">安装总览</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/getting_started/installation/python_env_setup.inc.md">环境准备</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/getting_started/installation/README.md">安装总览</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/getting_started/installation/python_env_setup.inc.md">环境准备</a></td>
 <td>平台、Python 和 wheel 是否匹配？</td>
 </tr>
 <tr>
 <td>3</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/arch_overview.md">架构概览</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/arch_overview.md">架构概览</a></td>
 <td>API、Core、Worker 如何分工？</td>
 </tr>
 <tr>
 <td>4</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/offline_inference.md">离线推理</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/offline_inference.md">离线推理</a></td>
 <td>批量输入和输出如何组织？</td>
 </tr>
 <tr>
 <td>5</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/configuration/README.md">配置</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/configuration/optimization.md">调优</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/configuration/README.md">配置</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/configuration/optimization.md">调优</a></td>
 <td>token、请求数和显存预算怎样关联？</td>
 </tr>
 <tr>
 <td>6</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/prefix_caching.md">前缀缓存设计</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/automatic_prefix_caching.md">使用</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/prefix_caching.md">前缀缓存设计</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/automatic_prefix_caching.md">使用</a></td>
 <td>key、引用和驱逐如何配合？</td>
 </tr>
 <tr>
 <td>7</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/hybrid_kv_cache_manager.md">混合 KV</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/hybrid_kv_cache_manager.md">混合 KV</a></td>
 <td>不同层型为什么不能统一套普通 KV 公式？</td>
 </tr>
 <tr>
 <td>8</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/attention_backends.md">Attention backend</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/paged_attention.md">分页 Attention</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/attention_backends.md">Attention backend</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/paged_attention.md">分页 Attention</a></td>
 <td>数据布局和 kernel 怎样配合？</td>
 </tr>
 <tr>
 <td>9</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/model_runner_v2.md">MRV2</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/model_runner_v2.md">MRV2</a></td>
 <td>persistent state、异步和输入准备为什么重构？</td>
 </tr>
 <tr>
 <td>10</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/torch_compile.md">编译</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/cuda_graphs.md">CUDA Graph</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/torch_compile.md">编译</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/cuda_graphs.md">CUDA Graph</a></td>
 <td>动态形状与捕获范围怎样影响收益？</td>
 </tr>
 <tr>
 <td>11</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/contributing/profiling.md">Profiling</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/design/metrics.md">指标</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/contributing/profiling.md">Profiling</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/design/metrics.md">指标</a></td>
 <td>怎样区分排队、执行和同步？</td>
 </tr>
 <tr>
 <td>12</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/parallelism_scaling.md">TP/PP</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/data_parallel_deployment.md">DP</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/parallelism_scaling.md">TP/PP</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/data_parallel_deployment.md">DP</a></td>
 <td>容量、吞吐和单请求延迟怎样权衡？</td>
 </tr>
 <tr>
 <td>13</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/expert_parallel_deployment.md">EP</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/context_parallel_deployment.md">上下文并行</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/expert_parallel_deployment.md">EP</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/context_parallel_deployment.md">上下文并行</a></td>
 <td>专家和上下文分别怎样切分？</td>
 </tr>
 <tr>
 <td>14</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/disagg_prefill.md">PD</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/disagg_prefill.md">PD</a></td>
 <td>传输与资源分离什么时候值得？</td>
 </tr>
 <tr>
 <td>15</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/mooncake_connector_usage.md">Mooncake P2P</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/mooncake_store_connector_usage.md">Store</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/mooncake_connector_usage.md">Mooncake P2P</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/mooncake_store_connector_usage.md">Store</a></td>
 <td>一次交接与共享存储有什么区别？</td>
 </tr>
 <tr>
 <td>16</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/quantization/README.md">量化</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/quantization/quantized_kvcache.md">KV量化</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/quantization/README.md">量化</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/quantization/quantized_kvcache.md">KV量化</a></td>
 <td>显存、kernel 和质量怎样一起验证？</td>
 </tr>
 <tr>
 <td>17</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/speculative_decoding/README.md">投机解码</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/speculative_decoding/README.md">投机解码</a></td>
 <td>接受率和验证成本怎样决定收益？</td>
 </tr>
 <tr>
 <td>18</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/contributing/model/basic.md">模型接入</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/contributing/model/registration.md">注册</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/contributing/model/basic.md">模型接入</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/contributing/model/registration.md">注册</a></td>
 <td>forward 和权重怎样接到引擎？</td>
 </tr>
 <tr>
 <td>19</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/contributing/model/multimodal.md">多模态</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/lora.md">LoRA</a>、<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/features/structured_outputs.md">结构化输出</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/contributing/model/multimodal.md">多模态</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/lora.md">LoRA</a>、<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/structured_outputs.md">结构化输出</a></td>
 <td>特殊输入与采样怎样改变执行状态？</td>
 </tr>
 <tr>
 <td>20</td>
-<td><a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/serving/distributed_troubleshooting.md">分布式排障</a></td>
+<td><a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/serving/distributed_troubleshooting.md">分布式排障</a></td>
 <td>多卡失败如何分离通信与模型问题？</td>
 </tr>
 </tbody>

@@ -166,7 +166,7 @@
 → 模型层与 attention backend
 → 采样 / 状态更新 / 输出返回
 </code></pre>
-<p>这是一张职责图。真实部署可能跨进程，异步路径也不保证严格逐步等待。当前基线的 V1 引擎有原 runner 与 Model Runner V2 两条执行器路径；MRV2 不是另一套“vLLM V2 引擎”。</p>
+<p>这是一张职责图。真实部署可能跨进程，异步路径也不保证严格逐步等待。当前基线（<code>dadf740edf</code>）的 V1 引擎只剩一种 GPU 执行器：<code>vllm/v1/worker/gpu/model_runner.py</code> 中的 <code>GPUModelRunner</code>，也就是 Model Runner V2（MRV2）。只有“仅多模态 encoder”的部署例外，这时改用 <code>MMEncoderModelRunner</code>。原来的 Model Runner V1 已从源码中删除。MRV2 是 V1 引擎内部的执行器实现，不是另一套“vLLM V2 引擎”。</p>
 <h2 id="3-四个常见优化分别解决什么">3. 四个常见优化分别解决什么</h2>
 <h3 id="pagedattention让-kv-不必占一整块连续显存">PagedAttention：让 KV 不必占一整块连续显存</h3>
 <p>KV 按 block 存放，attention 通过映射找到所需位置。请求增长时追加块，结束后归还可回收块；共享前缀可以引用同一组只读块。</p>
@@ -261,7 +261,7 @@
 </tr>
 <tr>
 <td>5</td>
-<td><code>vllm/v1/worker/gpu_worker.py</code> 及所选 runner</td>
+<td><code>vllm/v1/worker/gpu_worker.py</code>、<code>vllm/v1/worker/gpu/model_runner.py</code></td>
 <td>输入映射到 GPU tensor 的过程</td>
 </tr>
 <tr>
@@ -378,9 +378,10 @@
 <li>CPU 教学实验可以在本机运行；GPU/分布式实验中的数值示例是计算示例或待验证的假设，不能当作实测收益。</li>
 </ul>
 <h2 id="资料边界">资料边界</h2>
-<p>首次整理日期：2026-10-23。本次补充时本地源码已经可读，源码教材核对基准为 <code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code>。已核对入口、引擎、调度、KV、runner 和 connector 的关键符号；切换提交后需重新确认实现。</p>
-<p>当前快照存在 V1 引擎中的原 runner 与 Model Runner V2 两条路径，08 专门解释了区别。LMCache/Mooncake 部分依据所列官方资料，未在本机验证所有版本组合。</p>
+<p>首次整理日期：2026-10-23。源码教材的核对基准已更新为 <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>（2026-11-15），并已在这个提交上重新定位入口、引擎、调度、KV、runner 和 connector 的关键符号。切换提交后需重新确认实现。</p>
+<p>与上一基准相比，对阅读路线影响最大的变化是 Model Runner V1 已被删除。V1 引擎中唯一的 GPU runner 现在是 MRV2，08 只沿这一条路径讲解。LMCache/Mooncake 部分依据所列官方资料，未在本机验证所有版本组合。</p>
 <p>在线 <code>stable</code>、<code>latest</code> 和 LMCache 开发文档会更新。尤其是 LMCache 的进程内模式与 MP 模式、vLLM connector 接口、Mooncake 后端能力，不能跨版本混用配置。参考文档中的性能数字也不能直接当作自己的收益预期。</p>
+
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

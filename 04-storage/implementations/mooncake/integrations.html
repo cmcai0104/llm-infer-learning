@@ -168,18 +168,18 @@
 <pre><code class="language-text">Prefill GPU KV → Mooncake Transfer Engine → Decode GPU/接收缓冲区
 </code></pre>
 <p>重点是已有请求的状态交接、接收地址、完成通知、布局和跨 rank 协调。直接 PD 传输本身不等于一个可长期查询的全局前缀缓存池。</p>
-<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/vllm/disagg-prefill-decode.md">vLLM PD</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/sglang/pd-disaggregation.md">SGLang PD</a>。</p>
+<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/vllm/disagg-prefill-decode.md">vLLM PD</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/sglang/pd-disaggregation.md">SGLang PD</a>。</p>
 <h3 id="路径-b推理引擎原生-store-connector">路径 B：推理引擎原生 Store Connector</h3>
 <pre><code class="language-text">引擎 prefix/block 管理 → MooncakeStoreConnector → Mooncake Store
 </code></pre>
 <p>适合用原生集成做共享缓存、offload，或框架支持的 PD 方式。要查清当前 Connector 如何形成 key、对齐 page、打包层/rank，以及何时允许读取和释放 GPU block。</p>
-<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/vllm/kv-cache-storage.md">vLLM KV Store</a>。</p>
+<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/vllm/kv-cache-storage.md">vLLM KV Store</a>。</p>
 <h3 id="路径-clmcache--mooncake-store">路径 C：LMCache + Mooncake Store</h3>
 <pre><code class="language-text">推理引擎 → LMCache Connector → LMCache KV 管理/分层
 → Mooncake 后端 → Store / TE
 </code></pre>
 <p>这条路径有更多缓存管理能力和可替换后端，同时也增加进程边界、缓存副本、锁与数据布局转换。需要从端到端测量它的价值。</p>
-<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/lmcache/index.md">LMCache 集成</a>。</p>
+<p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/index.md">LMCache 集成</a>。</p>
 <h2 id="3-lmcache-进程内模式与-mp-模式">3. LMCache 进程内模式与 MP 模式</h2>
 <p>检索时很容易同时看到 2025 年的博客和当前文档。旧架构解释了一些重要概念，但在 LMCache 新基线 bcafb031（2026-11-14）里，<strong>进程内这条路径已经被删除，而不只是“不推荐”</strong>：仓库里没有 <code>lmcache/inprocess/</code> 目录，<code>docs/source/legacy/</code> 也已不存在，<code>docs/source/mp/l2_storage/mooncake_store.rst</code> 是仓库内唯一的 Mooncake 接入指南。因此下表只用于历史换算。</p>
 <div class="table-scroll"><table>
@@ -253,7 +253,7 @@
 <p><strong>Lookup 命中不等于可执行命中</strong>。后端可能在查询后淘汰或故障；预取可能超时；目标 GPU block 可能不够；某个 rank 可能没加载完。必须以最终可消费的前缀长度更新调度状态。</p>
 <p>不要假设 <code>LOOKUP/RETRIEVE</code> 一定通过 RPC 逐字节传 GPU payload。控制请求和数据通路可能分离，具体由 MP 支持的 transfer mode 与 Connector 决定。</p>
 <h2 id="6-mooncake-mp-adapter-的工程约束">6. Mooncake MP adapter 的工程约束</h2>
-<p>上游 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">MP 集成指南</a>说明：</p>
+<p>上游 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">MP 集成指南</a>说明：</p>
 <ul>
 <li>使用该指南的 MP adapter 需要 LMCache v0.4.5 或更新版本。</li>
 <li>需要构建可选 <code>lmcache.lmcache_mooncake</code> 扩展，不能假设普通 wheel 已包含。</li>
@@ -335,7 +335,7 @@
 <p>如果 TP 的各 rank 得到不同可用前缀长度，某个 rank 可能跳过计算，而其他 rank 仍需要计算相同部分，导致状态不一致。HiCache 使用同步操作对命中及成功预取长度达成共识，典型选择是取各 rank 的最小有效值。</p>
 <h3 id="page-first-与-layer-first">Page-first 与 layer-first</h3>
 <p>GPU 推理自然按层执行，而对象存储常希望把一页完整 KV 合并为少数大 I/O。<code>layer first</code>、<code>page first</code>、<code>page first direct</code> 等布局在 I/O 聚合、CPU↔GPU 传输粒度与重排成本间取舍。不要只看远端带宽而遗漏 layout 转换。</p>
-<p>详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/hicache-design.md">HiCache 设计</a>。</p>
+<p>详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/hicache-design.md">HiCache 设计</a>。</p>
 <h2 id="8-cacheblend非前缀复用为什么需要额外机制">8. CacheBlend：非前缀复用为什么需要额外机制</h2>
 <p>RAG 中常有可重复文档片段，但文档顺序、前面的 system prompt 或其他文档会改变。普通 prefix cache 只能保证相同完整前缀条件下的精确复用。</p>
 <p>CacheBlend 研究/实现的是复用预计算片段并选择性重算部分 token，使片段在新的上下文中结合。需要同时考虑跨片段 attention 影响、位置处理和质量评估；具体支持模型和算法选项应查当前 LMCache 文档。</p>

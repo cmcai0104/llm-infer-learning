@@ -163,45 +163,85 @@
 → 消费结束
 → 释放引用或读保护
 </code></pre>
-<p>这是教学状态模型，不是某个项目的统一 API。失败时要区分“确认没有成功，可以重算”和“仍有在途操作，需要先隔离或等待”。不能让重算结果与迟到的远端写入争用同一个已复用 buffer。</p>
+<p>这是教学用的状态模型，不是某个项目的统一 API。读这条链时，每一步都问两件事：谁在做，哪个事件证明这一步真的完成了。下表按职责列出执行者；在具体实现里，一个模块可能同时承担几项职责。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr><th>步骤</th><th>执行者</th><th>完成事件（凭什么进入下一步）</th></tr>
+</thead>
+<tbody>
+<tr><td>候选命中</td><td>引擎的本地前缀索引；外部缓存的 lookup</td><td>查询返回命中长度。这只说明目录里有，不说明字节完整、可读</td></tr>
+<tr><td>验证可复用范围</td><td>缓存协议层（引擎侧 connector 或独立缓存服务）</td><td>命名空间、布局、dtype 核对通过；命中长度按所有 rank/group 的共同连续前缀折叠，并对齐到块边界</td></tr>
+<tr><td>取得读保护并保留目标空间</td><td>存储侧（租约、引用或 pin）＋ 引擎的 KV 管理器（分配目标块）</td><td>拿到保护，目标块分配成功。若分配失败，请求留在队列里，不产生副作用</td></tr>
+<tr><td>加载 / 转换 / 设备同步</td><td>传输层 ＋ worker 的设备流</td><td>传输层报告本次操作的字节已搬完，并且设备拷贝事件已完成，两者缺一不可</td></tr>
+<tr><td>发布可用状态</td><td>worker 侧向调度器上报</td><td>调度器确认接收完成，把成功加载的块记为已计算并加入前缀缓存，请求恢复为可调度状态</td></tr>
+<tr><td>消费结束</td><td>调度器 ＋ 注意力 kernel</td><td>请求进入某一轮批次，读取这些块的那次前向已执行完</td></tr>
+<tr><td>释放</td><td>各资源的持有者分别释放</td><td>GPU 块引用归零（之后可能留在前缀缓存里等待复用）；存储侧的租约或引用解除；host staging 在最后一次访问结束后归还</td></tr>
+</tbody>
+</table></div>
+<p>出错时最要紧的是分清下面两种情况，因为这决定了目标 buffer 能不能马上交给别人。</p>
+<ul>
+<li><strong>A. 已确认失败，且没有在途操作</strong>：例如存储报告部分对象缺失，或者传输层把某些块判为加载出错，并且相关操作都已经结束。这时可以从最长的有效前缀接着做：有效部分照常记为已计算、进入缓存，失效块之后的 token 交给本地 Prefill 重算。代价是从失效位置往后重新计算。例如 4,096 token 的命中在第 2,048 token 处断开，就要多算 2,048 token，按 20,000 token/s 估算约 102 ms。</li>
+<li><strong>B. 仍可能有在途写入</strong>：例如请求在加载过程中被取消，或上层等待超时。等待结束不代表 DMA 已经停止，所以目标块不能立刻释放，要先隔离，等传输层报告本次操作结束后再释放。如果提前把块交给别的请求，迟到的写入会覆盖对方刚算出的 KV，表现为偶发的错误输出。隔离期间这些块照样占容量。以 02 主题的 4K 命中为例，64 块共 512 MiB 要多占一个完整的加载周期，正常约 35 ms，拥塞时更长。</li>
+</ul>
+<p>重算的结果不能与迟到的远端写入落进同一个已复用 buffer，所以分支 B 必须先隔离、再释放。</p>
+<details><summary>以 vLLM dadf740edf 为例的对应位置</summary>
+<ul>
+<li>候选命中与外部命中查询：<code>vllm/v1/core/sched/scheduler.py:1133–1153</code></li>
+<li>保留目标空间（扣除在途加载的预留）：<code>vllm/v1/core/sched/scheduler.py:1457–1498</code>。存储侧的读保护由外部缓存实现，不在引擎内，见 <a href="../04-storage/index.html">04 主题</a></li>
+<li>异步加载在前向之后提交，完成状态随每轮输出上报：<code>vllm/v1/worker/gpu/kv_connector.py:92–96, 142–152</code></li>
+<li>发布：加载成功后把块加入前缀缓存，把请求状态恢复为 <code>WAITING</code>/<code>PREEMPTED</code> 并继续当轮调度：<code>vllm/v1/core/sched/scheduler.py:3594–3596, 3617–3629</code></li>
+<li>分支 A：<code>num_computed_tokens</code> 回退到最长有效前缀，有效部分进入缓存；若一个有效 token 都没有，则释放全部块：<code>vllm/v1/core/sched/scheduler.py:3571–3592, 3681–3691</code></li>
+<li>分支 B：请求处于 <code>WAITING_FOR_REMOTE_KVS</code>、加载已经发起但尚未上报完成时被终止，块延迟释放并记入 <code>_aborted_kv_loads</code>，直到收到该请求的接收完成才释放：<code>vllm/v1/core/sched/scheduler.py:3099–3113, 3672–3675</code></li>
+</ul>
+</details>
+
 <h2 id="4-缓存策略的取舍">4. 缓存策略的取舍</h2>
+<p>下表最后一列各给一组数字，统一采用以下教学假设：每 token 的 KV 为 128 KiB；网络有效带宽 25 GB/s，H2D 50 GB/s；固定开销 3 ms；Prefill 重算 20,000 token/s，即每 token 50 μs。由此，加载一个 token 的字节时间为 131,072 B ÷ 25 GB/s + 131,072 B ÷ 50 GB/s ≈ 5.24 + 2.62 = 7.86 μs。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>策略</th>
 <th>可能带来的收益</th>
 <th>要验证的反例</th>
+<th>一组数字</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>更积极地写回</td>
-<td>增加后续请求可复用范围</td>
+<td>扩大后续请求可复用的范围</td>
 <td>一次性请求耗尽网络和 host 内存</td>
+<td>每秒 10 个 8K 请求全部写回，写流量为 10 GiB/s，约占一条 400 Gbit/s 链路线速（46.57 GiB/s）的 21%。如果只有 10% 后来被复用，其中 9 GiB/s 写了却没人读。写读比等于 1/复用率</td>
 </tr>
 <tr>
 <td>更积极地预取</td>
 <td>把加载移出关键路径</td>
-<td>错误预取抢占有效流量和目标空间</td>
+<td>错误预取挤占有效流量和目标空间</td>
+<td>预取一个 4K 前缀（512 MiB），按 25 GB/s 要占用链路约 21.5 ms，同时占住 64 个 8 MiB 块。准确率只有 50% 时，有效带宽减半，一半的目标空间被白占</td>
 </tr>
 <tr>
 <td>更大 chunk</td>
 <td>减少元数据与小 I/O 开销</td>
-<td>部分命中浪费搬运，等待粒度变粗</td>
+<td>部分命中时搬运被浪费，等待粒度变粗</td>
+<td>共享前缀 1,000 token：chunk 为 256 时可复用 ⌊1000/256⌋ × 256 = 768 token，chunk 为 1,024 时可复用 0。8K 前缀在 TP4 下，chunk 256 对应 128 个对象，chunk 1,024 只有 32 个</td>
 </tr>
 <tr>
 <td>保留热门前缀</td>
-<td>降低重复 Prefill</td>
+<td>减少重复 Prefill</td>
 <td>热点变化、租户挤占和过期数据</td>
+<td>2,048 token 的系统提示占 256 MiB，每命中一次省 2,048 × 50 μs ≈ 102 ms 计算；一次性的 8K 长 prompt 占 1 GiB，以后不会再被读。按每字节价值排序，前者更值得留下</td>
 </tr>
 <tr>
 <td>等待远端缓存</td>
 <td>避免重复计算</td>
-<td>短输入或拥塞时比立即重算更慢</td>
+<td>输入短或网络拥塞时比立即重算更慢</td>
+<td>每 token 加载 7.86 μs，重算 50 μs，每 token 约差 42 μs。3 ms 固定开销要靠这个差值摊回，所以前缀超过约 71 token 才划算。若拥塞使有效网络带宽降到约 2.77 GB/s 以下，每 token 加载反而比重算慢，前缀再长也不该等</td>
 </tr>
 </tbody>
 </table></div>
-<p>评价时同时记录请求/token 命中率、实际减少的计算、读取字节数、加载等待和最终延迟，不能只报告一个 hit rate。</p>
+<p>这些数字都是推导，不是实测。20,000 token/s 的重算速度没有计入随上下文增长的 attention 计算量；长前缀实际重算更慢，因此“等待远端”一行的门槛对加载一方偏保守。完整的盈亏式见<a href="capacity-and-reuse.html#7-拉取与重算的-break-even">拉取与重算的 break-even</a>，准入与淘汰的价值分数见<a href="capacity-and-reuse.html#9-分层准入淘汰与预取">分层、准入、淘汰与预取</a>。</p>
+<p>评价缓存策略时，要同时记录请求/token 命中率、实际少算的计算量、读取字节数、加载等待和最终延迟，不能只报告一个 hit rate。</p>
+
 <h2 id="5-共同原理怎么读">5. 共同原理怎么读</h2>
 <div class="table-scroll"><table>
 <thead><tr><th>想解决的问题</th><th>读哪篇</th></tr></thead>

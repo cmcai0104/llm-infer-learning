@@ -294,7 +294,7 @@
 </ol>
 <p>面试介绍结构可以是：“问题与约束 30 秒、架构 60 秒、正确性 60 秒、实验与负结果 90 秒、局限与取舍 60 秒”。</p>
 <h2 id="7-阅读资料与证据索引">7. 阅读资料与证据索引</h2>
-<p>外部资料核对日期为 2026-10-24；<code>latest</code> 页面会变化。源码学习以本手册 commit 为基线，部署时另外锁定实际版本。优先阅读论文、官方设计和当前 API，博客用于解释背景。</p>
+<p>仓库内文档与源码已按 Mooncake <code>7a34af83</code>（2026-11-16）复核；<code>latest</code> 在线页面会变化，本轮没有重新核对，它们仍以 2026-10-24 的核对为准。源码学习以本手册 commit 为基线，部署时另外锁定实际版本。优先阅读论文、官方设计和当前 API，博客用于解释背景。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -316,37 +316,37 @@
 </tr>
 <tr>
 <td>S3 · 当前 Mooncake 架构</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/architecture.md">Architecture</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/architecture.md">Architecture</a></td>
 <td>开源组件的职责与生态关系</td>
 </tr>
 <tr>
 <td>S4 · Store 设计</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/store/mooncake-store.md">Store</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/store/metadata-management.md">Metadata</a></td>
-<td>Put/Get、租约、副本、淘汰与元数据位置</td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/store/mooncake-store.md">Store</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/store/metadata-management.md">Metadata</a></td>
+<td>Put/Get、租约、副本、淘汰与元数据位置；新基线的淘汰节（按租约分桶的索引、并行淘汰）和元数据索引节（按 key 加锁）已改写，不要沿用旧版说法</td>
 </tr>
 <tr>
 <td>S5 · Store 源码基线</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/mooncake-store/src/client_service.cpp">client_service.cpp</a></td>
-<td>当前重复 Put、Get 检查和批写完成规则</td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/mooncake-store/src/client_service.cpp">client_service.cpp</a></td>
+<td>当前重复 Put（含已可读对象的续租）、多副本并发写、Get 检查和批写完成规则</td>
 </tr>
 <tr>
 <td>S6 · TE 设计/API</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/index.md">设计</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/api-reference/python/transfer-engine.md">Python API</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/index.md">设计</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/api-reference/python/transfer-engine.md">Python API</a></td>
 <td>segment、注册、batch、协议与拓扑</td>
 </tr>
 <tr>
 <td>S7 · Store Python API</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/api-reference/python/mooncake-store.md">API</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/api-reference/python/mooncake-store.md">API</a></td>
 <td>setup、返回值、BufferPool、pin 与后端差异</td>
 </tr>
 <tr>
 <td>S8 · 部署/HA</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/mooncake-store-deployment-guide.md">Deployment</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/mooncake-store-deployment-guide.md">Deployment</a></td>
 <td>master/client、HA、snapshot/OpLog、观测和配置</td>
 </tr>
 <tr>
 <td>S9 · 缓存共享边界</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/kv-cache-sharing-and-isolation.md">Sharing and Isolation</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/kv-cache-sharing-and-isolation.md">Sharing and Isolation</a></td>
 <td>namespace、model/release、cache salt、tenant</td>
 </tr>
 <tr>
@@ -381,7 +381,7 @@
 </tr>
 <tr>
 <td>S16 · 仓库 MP 集成</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">MP 指南</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">MP 指南</a></td>
 <td>完整服务顺序、Connector、版本要求</td>
 </tr>
 <tr>
@@ -396,22 +396,22 @@
 </tr>
 <tr>
 <td>S19 · HiCache</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/hicache-design.md">设计</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/deployment/integrations/sglang/hicache-quick-start.md">快速部署</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/hicache-design.md">设计</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/sglang/hicache-quick-start.md">快速部署</a></td>
 <td>预取、写回、TP 同步、布局</td>
 </tr>
 <tr>
 <td>S20 · Conductor</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/conductor/conductor-architecture-design.md">设计</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/conductor/conductor-architecture-design.md">设计</a></td>
 <td>缓存事件、全局索引与路由职责</td>
 </tr>
 <tr>
 <td>S21 · 性能与调优</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/performance/mooncake/storage-benchmark.md">Store benchmark</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">TE 调优</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/performance/mooncake/storage-benchmark.md">Store benchmark</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/transfer-engine/transfer-engine-bench-tuning.md">TE 调优</a></td>
 <td>原始测量方式和硬件/工作负载前提</td>
 </tr>
 <tr>
 <td>S22 · 后续进阶</td>
-<td><a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/tent/overview.md">TENT</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0/docs/source/design/store/store-rs/index.md">Store-RS</a></td>
+<td><a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/tent/overview.md">TENT</a>、<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/store/store-rs/index.md">Store-RS</a></td>
 <td>研究当前实现分支的差异，避免套用经典 TE/Store 细节</td>
 </tr>
 </tbody>

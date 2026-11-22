@@ -160,7 +160,8 @@
 <p><strong>参考回答</strong>：Client 先向 Master 请求分配并获得副本描述，再直接写 payload，满足完成条件后提交 <code>PutEnd</code>；失败路径撤销或返回错误，崩溃残留由超时清理。这样分配中的副本不会过早对读者可见。这个协议不代表多 key 原子事务。</p>
 <p><strong>源码证据</strong>：<code>mooncake-store/src/client_service.cpp</code> 的 <code>Client::Put</code> 和 <code>DetermineFinalizeDecision</code> 调用处。</p>
 <h3 id="q17-同一个-key-连续-put-不同-value会覆盖吗">Q17. 同一个 key 连续 put 不同 value，会覆盖吗？</h3>
-<p><strong>参考回答</strong>：当前普通 <code>Client::Put</code> 遇到 <code>OBJECT_ALREADY_EXISTS</code> 可以直接返回成功，不保证覆盖。内容寻址系统依赖同 key 内容一致；需要更新时研究 <code>upsert</code> 的当前限制，或使用版本化新 key。不能仅凭返回 0 就证明旧数据已被替换。</p>
+<p><strong>参考回答</strong>：当前普通 <code>Client::Put</code> 遇到 <code>OBJECT_ALREADY_EXISTS</code> 可以直接返回成功，不保证覆盖。若旧对象此刻可读，Master 在返回这个错误码前还会给它续一次默认读租约（10 秒），所以反复写同一个 key 也会推迟回收。内容寻址系统依赖同 key 内容一致；需要更新时研究 <code>upsert</code> 的当前限制，或使用版本化新 key。不能仅凭返回 0 就证明旧数据已被替换。</p>
+<p><strong>源码证据</strong>：<code>mooncake-store/src/client_service.cpp:2139-2144</code>（把 <code>OBJECT_ALREADY_EXISTS</code> 当成功返回）、<code>mooncake-store/src/master_service.cpp:5419-5431</code>（重复 <code>PutStart</code> 时续租）。</p>
 <h3 id="q18-get-如何防止读到已回收的数据">Q18. Get 如何防止读到已回收的数据？</h3>
 <p><strong>参考回答</strong>：先从 Master 得到可读副本和读 lease，正常删除/淘汰受租约保护。Client 完成读取后检查 I/O、适用 checksum 和租约有效性；过期或失败就不能使用本次结果。<code>get_into</code> 的目标内存即便已改变，也必须依据返回结果决定能否消费。</p>
 <h3 id="q19-lease-和-ttl-是什么关系">Q19. Lease 和 TTL 是什么关系？</h3>
@@ -213,7 +214,7 @@
 <h3 id="q41-命中率升高但-ttftitl-变差你怎么排查">Q41. 命中率升高但 TTFT/ITL 变差，你怎么排查？</h3>
 <p><strong>参考回答</strong>：确认命中层与成功加载前缀，再分解 queue、lookup、fetch、H2D/layout、prefill 和 handoff。检查后台写入/预取是否争抢 NIC、PCIe、CPU 或 GPU copy，检查热点与跨 rank 等待。用 local-only、remote-cold、remote-warm、combined 消融定位，不一次改很多参数。</p>
 <h3 id="q42-什么缓存淘汰策略适合-kv">Q42. 什么缓存淘汰策略适合 KV？</h3>
-<p><strong>参考回答</strong>：先排除在途、租约有效和不可淘汰对象，再在候选中考虑最近访问、频率、体积与重算收益。LRU 易实现但会被一次性长文本扫描污染；频率准入或收益/字节估计可以保护热点，却需要更多统计和适应机制。通用策略建议要与 Mooncake 当前近似 LRU 实现分开表述。</p>
+<p><strong>参考回答</strong>：先排除在途、租约有效和不可淘汰对象，再在候选中考虑最近访问、频率、体积与重算收益。LRU 易实现，但会被一次性长文本扫描污染；频率准入或收益/字节估计可以保护热点，却需要更多统计和适应机制。通用策略建议要与 Mooncake 当前做法分开表述：Mooncake <code>7a34af83</code> 的内存淘汰用 <code>LeaseEvictionIndex</code>，把 key 按租约截止时间放进 100 ms 的桶（512 个分片），最早到期的先淘汰；排序键只有租约截止时间，hard pin 对象不进入索引，soft pin 对象在默认配置下只在凑不够目标时补位。</p>
 <h3 id="q43-如何处理热点和缓存击穿">Q43. 如何处理热点和缓存击穿？</h3>
 <p><strong>参考回答</strong>：热点读取可通过本地缓存、热点副本、路由分散和限流缓解；缺失时多个相同前缀同时重算可用 singleflight/在途请求合并。等待要有 deadline，owner 失败后需要恢复，不能无限阻塞。副本和合并状态都有容量及协调成本。</p>
 <h3 id="q44-如何估算集群存储与网络规模">Q44. 如何估算集群存储与网络规模？</h3>

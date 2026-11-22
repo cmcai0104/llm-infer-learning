@@ -173,8 +173,41 @@
 </table></div>
 <p>调度不是只排序。至少同时考虑请求队列、每轮 token 数、可用状态空间和尚未完成的依赖。吞吐提高也要检查短请求是否被长请求拖慢。</p>
 <h2 id="3-与其他层的边界">3. 与其他层的边界</h2>
-<p>运行时知道哪些 token 尚未计算，KV 管理层知道哪些状态可以共享或回收，存储层知道对象位置和读写保护，传输层报告字节移动进度。实现可能把多个职责放在同一模块，但阅读时仍要分别标出。</p>
-<p>例如一个请求命中远端 4K 前缀：先确认语义和布局，再分配目标空间，加载数据，完成必要的设备同步，最后才能把这段前缀记为可用。具体 hook 顺序以选定引擎版本为准。</p>
+<p>运行时知道哪些 token 尚未计算，KV 管理层知道哪些状态可以共享或回收，存储层知道对象位置和读写保护，传输层报告字节搬运进度。实现可能把几项职责放在同一个模块里，但阅读时仍要分开标出。</p>
+<h3 id="31-远端-4k-命中按轮次算一遍">3.1 一次远端 4K 命中，按轮次算一遍</h3>
+<p>下面按 vLLM <code>dadf740edf</code> 的调度顺序，把“命中远端 4K 前缀”逐轮展开。其他引擎的 hook 名称和顺序不同，但可以用同样的方式核对：每一步谁持有什么资源，凭哪个事件进入下一步。</p>
+<p><strong>教学假设</strong>：每 token 的 KV 为 128 KiB；块大小取该版本的默认值 64 token，每块 8 MiB；prompt 共 4,500 token，本地前缀命中 0，远端可命中 4,096 token（正好 64 块）；网络有效带宽 25 GB/s，H2D 50 GB/s（PCIe Gen5 常见实测的下沿），查询、提交和同步的固定开销合计 3 ms；不开异步调度，每轮固定 25 ms；Prefill 重算吞吐 20,000 token/s（互动盈亏计算器的默认值）。</p>
+<p>4,096 token 的 KV 为 512 MiB，即 536,870,912 B。网络段 536,870,912 B ÷ 25 GB/s ≈ 21.47 ms，H2D 段 ÷ 50 GB/s ≈ 10.74 ms。两段串行，再加 3 ms 固定开销，约 35.2 ms。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr><th>时刻</th><th>谁在做什么</th><th>凭什么进入下一步</th><th>这时占着什么</th></tr>
+</thead>
+<tbody>
+<tr><td>第 k 轮调度（0 ms）</td><td>调度器先查本地前缀缓存，命中 0；再问 connector，得知外部可命中 4,096 token，需要异步加载</td><td>查询返回命中数。这只说明目录里有这份数据，字节还没开始搬</td><td>尚未占用资源</td></tr>
+<tr><td>同一轮调度</td><td>KV 管理器为 4,096 token 分配 64 块。调度器本轮给这个请求派 0 个 token，把状态改为 <code>WAITING_FOR_REMOTE_KVS</code>，并预先把已计算数记为 4,096。本轮扫描结束时，请求被放进专门存放“已持有 KV 块”请求的等待队列 <code>kv_holding_waiting</code>，以后每轮最先扫描这个队列</td><td>分配成功。若分配失败，本轮不再继续放行等待队列里的请求</td><td>64 块 = 512 MiB 显存；token 预算 0</td></tr>
+<tr><td>第 k 轮前向结束（25 ms）</td><td>worker 侧 connector 提交加载。异步加载安排在前向之后提交，不占本轮的关键路径</td><td>提交函数返回，只表示任务已被接受</td><td>64 块，外加传输层的在途任务</td></tr>
+<tr><td>25 → 60.2 ms</td><td>传输层依次完成网络段和 H2D 段</td><td>传输完成，设备拷贝事件完成</td><td>同上</td></tr>
+<tr><td>第 k+2 轮结束（75 ms）</td><td>worker 在这一轮的输出里上报“接收完成”，调度器记下这个请求</td><td>调度器收到完成通知。加载在 60.2 ms 就完成了，但要等所在那一轮结束才上报</td><td>同上</td></tr>
+<tr><td>第 k+3 轮（75 → 100 ms）</td><td>调度器扫描 <code>kv_holding_waiting</code> 时看到它，确认接收完成后，把成功加载的块加入前缀缓存，把状态从 <code>WAITING_FOR_REMOTE_KVS</code> 恢复为 <code>WAITING</code>，并在同一轮继续调度：按已计算 4,096 派剩余 404 token，再分配 7 块（⌈4,500 ÷ 64⌉ = 71 块，减去已有的 64 块），然后把请求移入运行队列</td><td>本轮前向完成后采样出首 token</td><td>71 块；本轮 token 预算用掉 404</td></tr>
+</tbody>
+</table></div>
+<p>首 token 约在 100 ms 出现，其中字节搬运只占约 35 ms，其余时间花在两次轮次对齐上：加载要等前向结束才提交，完成后又要等所在那一轮结束才上报。理想流水下，搬运缩短为 max(21.47, 10.74) + 3 ≈ 24.5 ms（忽略逐块流水的亚毫秒尾段），加载在 49.5 ms 完成，落在第 k+1 轮内，于是整整提前一轮，首 token 约在 75 ms。这里距离轮次边界只有约 0.5 ms，分块太少时尾段就可能让完成时刻越过 50 ms。由此可见，搬运时间的改善要跨过轮次边界才会体现在首 token 上。作为对照，在本地重算这 4,500 token 需要 4,500 ÷ 20,000 = 225 ms 的 Prefill 计算，而且会拉长所在各轮，拖慢同批请求的 Decode。等待加载期间，这个请求不占 token 预算，但始终占着 512 MiB 显存。</p>
+<p>这个例子也回答了“有 token 预算却无法执行”的两个原因。一是 KV 空间不足，分配失败。异步加载的请求在整个传输期间都持有块，而且不能被抢占，所以判断放不放得下时，还要扣掉其他在途加载已经预留的块。二是外部依赖尚未就绪：请求停在 <code>WAITING_FOR_REMOTE_KVS</code>，调度器每轮检查发现还没收完，就跳过它。此外，可以给每轮新发起的异步加载数和同时在途的加载数设上限，超过上限的请求在各自队首等待。失败分支（加载失败、执行中被取消）见 <a href="../03-kv-cache/index.html#3-用生命周期理解异步加载">03 主题的生命周期一节</a>。</p>
+<details><summary>源码对照（vLLM dadf740edf）</summary>
+<ul>
+<li>先查本地命中，再问 connector 外部命中多少、是否异步加载：<code>vllm/v1/core/sched/scheduler.py:1133–1153</code></li>
+<li>异步加载数与在途加载数的上限检查：<code>vllm/v1/core/sched/scheduler.py:1297–1309</code></li>
+<li>异步加载的请求本轮派 0 个 token：<code>vllm/v1/core/sched/scheduler.py:1311–1314</code></li>
+<li>分配时扣除其他在途加载的预留块，分配失败则 <code>break</code>：<code>vllm/v1/core/sched/scheduler.py:1457–1498</code></li>
+<li>状态置为 <code>WAITING_FOR_REMOTE_KVS</code>，预先写入 <code>num_computed_tokens</code>，然后跳过：<code>vllm/v1/core/sched/scheduler.py:1551–1577</code>；枚举定义见 <code>vllm/v1/request.py:427</code></li>
+<li>被跳过且持有块的请求在本轮末尾进入 <code>kv_holding_waiting</code>：<code>vllm/v1/core/sched/scheduler.py:1040–1047, 1640–1643</code>；该队列的用途说明：<code>vllm/v1/core/sched/scheduler.py:234–237</code>；每轮最先扫描它：<code>vllm/v1/core/sched/scheduler.py:1066–1069</code></li>
+<li>同步加载在前向之前提交，异步加载在前向之后提交：<code>vllm/v1/worker/gpu/kv_connector.py:92–96, 142–143</code>；每轮输出上报 <code>finished_recving</code>、<code>failed_recving</code>、<code>invalid_block_ids</code>：<code>vllm/v1/worker/gpu/kv_connector.py:148–152</code></li>
+<li>调度器处理接收完成：<code>vllm/v1/core/sched/scheduler.py:3652–3671</code></li>
+<li>下一轮扫描时检查是否收完：未收完返回 False，本轮跳过；收完则把块加入缓存，状态恢复为 <code>WAITING</code>/<code>PREEMPTED</code>，并在当轮继续调度：<code>vllm/v1/core/sched/scheduler.py:1087–1093, 3617–3629</code>；随后出队、进入运行队列：<code>vllm/v1/core/sched/scheduler.py:1579–1581</code></li>
+<li>默认块大小 <code>DEFAULT_BLOCK_SIZE = 64</code>：<code>vllm/config/cache.py:186</code></li>
+</ul>
+</details>
+
 <h2 id="4-最后进入实现回答同一组问题">4. 最后进入实现，回答同一组问题</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -199,11 +232,17 @@
 </table></div>
 <p>先追一个实现的正常路径与取消路径，再对照另一实现。比较状态和协议，不要求类名或线程结构一一对应。</p>
 <h2 id="5-验收">5. 验收</h2>
-<p>画出四个请求在 token 预算为 8 时的一轮调度；说明“有 token 预算但无法执行”的两个原因；标出请求、KV 页和在途传输分别由谁持有。然后做<a href="../07-practice/index.html">调度实验</a>，再进入<a href="../03-kv-cache/index.html">KV 管理</a>。</p>
+<ol>
+<li><strong>画出四个请求在 token 预算为 8 时的一轮调度。</strong>对照<a href="inference-animations.html#2-连续批处理每一轮怎样组-batch">连续批处理演示</a>，那里正好是预算 8、请求逐轮加入和移出的例子。合格标准：每轮 token 合计不超过 8；正在 Decode 的请求每轮各占 1 个；长 Prefill 被切成多块；新请求不必等别的请求结束就能加入。若想看一轮调度怎样变成 <code>positions</code>、<code>slot_mapping</code> 等批次元数据，见同页<a href="inference-animations.html#一轮调度怎样变成批次元数据">第 0 节</a>。</li>
+<li><strong>说明“有 token 预算却无法执行”的两个原因。</strong>答案在本页 <a href="#31-远端-4k-命中按轮次算一遍">3.1 节</a>最后一段：KV 空间分配失败，或外部依赖尚未就绪。还要能说明前一种情况为什么要扣掉在途加载的预留块。</li>
+<li><strong>标出请求、KV 页和在途传输分别由谁持有。</strong>以 3.1 节的表为底稿：请求状态由调度器持有，64 块由 KV 管理器分配并记在这个请求名下，在途任务由传输层持有。再补一列“请求在第 k+1 轮被取消时，谁还不能释放”，答案见 <a href="../03-kv-cache/index.html#3-用生命周期理解异步加载">03 主题第 3 节</a>的失败分支 B。</li>
+</ol>
+<p>然后做<a href="../07-practice/index.html">调度实验</a>，再进入<a href="../03-kv-cache/index.html">KV 管理</a>。</p>
+
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先追通一次请求">1. 先追通一次请求</a><a class="level-2" href="#2-共同机制与取舍">2. 共同机制与取舍</a><a class="level-2" href="#3-与其他层的边界">3. 与其他层的边界</a><a class="level-2" href="#4-最后进入实现回答同一组问题">4. 最后进入实现，回答同一组问题</a><a class="level-2" href="#5-验收">5. 验收</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先追通一次请求">1. 先追通一次请求</a><a class="level-2" href="#2-共同机制与取舍">2. 共同机制与取舍</a><a class="level-2" href="#3-与其他层的边界">3. 与其他层的边界</a><a class="level-3" href="#31-远端-4k-命中按轮次算一遍">3.1 一次远端 4K 命中，按轮次算一遍</a><a class="level-2" href="#4-最后进入实现回答同一组问题">4. 最后进入实现，回答同一组问题</a><a class="level-2" href="#5-验收">5. 验收</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

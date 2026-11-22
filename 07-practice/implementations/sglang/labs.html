@@ -312,12 +312,22 @@ for trial in range(3):
 <li>发出目标前缀，产生 KV。</li>
 <li>立即重复，验证 GPU 命中。</li>
 <li>等待需要的备份完成。</li>
-<li>发送其他不同前缀，施加足以挤出目标 GPU KV 的压力。</li>
-<li>保证目标仍有 Host 副本，重新请求它。</li>
+<li>发送其他不同的前缀，施加压力：要足以把目标挤出 GPU KV，又不能把它的 Host 副本也挤掉（算法见下）。这一步期间不要再访问目标。</li>
+<li>确认目标仍有 Host 副本后，重新请求它。</li>
 <li>用分层指标验证 Host 命中和加载，而不是只比较总时间。</li>
 </ol>
+<p><strong>压力要落在一个窗口里。</strong>GPU 上的基数树只有在空闲页不够时才淘汰最久未用的节点；目标在第 2 步之后不再被访问，于是成为最旧的一批。所以新写入的 token 先要填满 GPU 池里剩下的空间，然后才会轮到目标。另一方面，<code>write_through</code> 会把每条新前缀也写进 Host；Host 满了之后同样要淘汰旧数据，而目标是 Host 里最早写入的一批。两边合起来：</p>
+<pre><code class="language-text">N_dev  = min(GPU 能放下的 token 数, --max-total-tokens)，再按 page_size 向下取整
+N_host ≈ ⌊N_dev × hicache-ratio⌋ + 1 页
+P      = 目标前缀的实际 token 数（§3.3 打印的 prompt_tokens）+ 其输出 token
+W &gt; N_dev − P 时 GPU 开始淘汰目标；要保证目标整段被挤出 GPU、又不被挤出 Host：
+新写入的不同前缀 token 总量 W 需满足：N_dev ≤ W &lt; N_host − P
+</code></pre>
+<p>N_dev 取较小值的逻辑见 <code>python/sglang/srt/mem_cache/kv_cache_configurator.py:3262-3277</code>，页对齐见 <code>python/sglang/srt/model_executor/pool_configurator.py:773-777</code>；N_host 的算法（分母是设备池的 token 数，独立池多留一页）见<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#32-host-内存预算">分层缓存 3.4</a>。以本节启动命令代入：Qwen2.5-1.5B 每 token KV 为 2 × 28 层 × 2 个 KV head × 128 × 2 B = 28,672 B = 28 KiB，32,768 token 只占 896 MiB，GPU 通常放得下，所以 N_dev = 32,768（512 页，正好对齐，以日志实际值为准）；N_host = 65,536 + 64 = 65,600。取 P ≈ 4,096 + 32 = 4,128，窗口为 32,768 ≤ W &lt; 61,472（W 超过 28,640 只是开始淘汰目标的一部分，例如先淘汰输出分支或尾部几页）。取窗口中段 W ≈ 45,000，例如 6 条互不相同、从第一个 token 起就与目标不同的 prompt，每条约 7,500 token（低于 <code>--context-length 8192</code>，给 32 个输出 token 留出空间），合计 6 × 7,532 = 45,192。</p>
+<p>这个窗口是按“GPU 和 Host 都先淘汰最久未用数据”做的近似。运行中的请求、页对齐和被锁定的节点，会让真实边界偏移一页到几页，所以 W 取窗口中段，并以 <code>cached_tokens_details</code> 和分层指标确认命中来源。若窗口为空（下界不小于上界），说明这组参数做不出“GPU 未命中、Host 命中”，需要调大 <code>--hicache-ratio</code>。</p>
 <p>不能通过重启 SGLang 保留原来的 HiCache L2。若压力太大连 Host 也被淘汰，应降低压力并重新构造。</p>
 <p>比较 <code>write_through</code>、<code>write_through_selective</code>、<code>write_back</code> 时，分别重新建立初始状态，并记录写入量与命中来源。</p>
+
 <h2 id="6-实验四mooncake-store-外部复用">6. 实验四：Mooncake Store 外部复用</h2>
 <h3 id="61-前置条件">6.1 前置条件</h3>
 <ul>
@@ -493,6 +503,7 @@ mp_port: 5556
 </ol>
 <p>Profiler 本身有开销，最终性能结论应使用未开启 profiler 的独立 benchmark 确认。</p>
 <h2 id="10-结果表模板">10. 结果表模板</h2>
+<p>最后一列是运行之前的预期，用来判断测出的数是否合理；“待测”列仍需实际运行后填写。预期按以下教学假设计算，不是实测值：Qwen2.5-1.5B 约 1.5×10<sup>9</sup> 参数，每 token KV 为 28 KiB（§5.2）；目标前缀 P 取 4,096 token（换成 §3.3 打印的 prompt_tokens），KV 为 4,096 × 28 KiB = 112 MiB ≈ 117.4 MB；GPU 按 H100 规格，Prefill MFU 取 50%（小模型常更低，下限取 20%），于是每 token 重算约 2 × 1.5×10<sup>9</sup> ÷ (0.5 × 989×10<sup>12</sup>) ≈ 6.07 µs，S = 4096 时注意力附加约 12%；H2D 取 25–50 GB/s（<a href="../../measurement-and-drills.html#22-pcie-与-rdma-网卡">实测页 2.2</a>）。A100 级 GPU 的重算时间约乘以 989 ÷ 312 ≈ 3.2。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -505,6 +516,7 @@ mp_port: 5556
 <th style="text-align:right">输出 tok/s</th>
 <th style="text-align:right">Goodput</th>
 <th style="text-align:right">错误率</th>
+<th>预期量级与判据</th>
 </tr>
 </thead>
 <tbody>
@@ -518,6 +530,7 @@ mp_port: 5556
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
+<td>来源：无。少算 0。读取 0；<code>write_through</code> 向 Host 写 P × 28 KiB（112 MiB）。TTFT ≈ 4,096 × 6.07 µs × 1.12 ≈ 28 ms，MFU 20% 时约 70 ms。作为其他行的分母，TTFT 应随 P 近似线性增长。</td>
 </tr>
 <tr>
 <td>GPU 命中</td>
@@ -529,6 +542,7 @@ mp_port: 5556
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
+<td>少算 ≈ ⌊P ÷ 64⌋ × 64，可能少一页。传输 0。一次前向读权重约 3.0 GB ÷ 3.35 TB/s ≈ 0.9 ms，TTFT 主要是调度开销，在几 ms 量级。<code>cached_tokens</code> 应与少算 token 一致。</td>
 </tr>
 <tr>
 <td>Host 命中</td>
@@ -540,6 +554,7 @@ mp_port: 5556
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
+<td>少算同上。H2D 117.4 MB：25 GB/s 时 4.7 ms，50 GB/s 时 2.3 ms。TTFT ≈ GPU 命中 + 2–5 ms（不重叠时）。结果应介于 GPU 命中与冷缓存之间；不低于冷缓存，说明加载路径没生效。</td>
 </tr>
 <tr>
 <td>外部命中</td>
@@ -551,6 +566,7 @@ mp_port: 5556
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
+<td>字节同上，但先从 Store 到 Host，再 H2D。Store 段 = 117.4 MB ÷ v_tcp；v_tcp 取 1–5 GB/s（教学假设，用<a href="../../measurement-and-drills.html#34-store-读写与加载链路">实测页 3.4</a>替换）时为 23–117 ms。临界带宽 = 28,672 B ÷ 6.07 µs ≈ 4.7 GB/s，v_tcp 低于它时，外部命中比重算慢是预期结果，不是故障。§6.3 的 4 GB segment 约可容纳 34 条 4K 前缀（按 10<sup>9</sup> 字节计；按 2<sup>30</sup> 字节计约 36 条）。</td>
 </tr>
 <tr>
 <td>PD</td>
@@ -562,10 +578,12 @@ mp_port: 5556
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
 <td style="text-align:right">待测</td>
+<td>每请求传输 = 输入 token × 28 KiB；benchmark 输入 1024 token 时为 28 MiB ≈ 29.4 MB，TCP 1–5 GB/s 下需 5.9–29 ms，与 1024 token 的 Prefill（6–16 ms）同量级。低负载下，PD 的 TTFT 应比共置高出约暴露的传输时间；PD 的收益要看混合负载下的 ITL p95。</td>
 </tr>
 </tbody>
 </table></div>
-<p>“待测”表示需要实际运行，不是缺失的示例成绩。</p>
+<p>“待测”表示需要实际运行，不是缺失的示例成绩。后四列有共同判据：1.5B 模型 Decode 每步读权重的下界约 0.9 ms，实测 ITL 主要取决于 CPU 调度和 kernel 发射。同一并发下，前四个缓存场景的 ITL p95 和输出 tok/s 应基本一致，相差在 10–20% 以内（本页约定的判据）；若 Host 或外部命中让 ITL 明显上升，说明加载与 Decode 在争抢资源。Goodput 按你声明的 SLO 计算；各行错误率都应为 0，出现非零值时，先查清原因再比较性能。</p>
+
 <h2 id="11-故障与反例实验">11. 故障与反例实验</h2>
 <p>只在隔离环境中进行：</p>
 <ul>

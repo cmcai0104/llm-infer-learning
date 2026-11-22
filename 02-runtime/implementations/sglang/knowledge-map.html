@@ -122,6 +122,7 @@
 <li><strong>P1：推理 Infra 核心竞争力。</strong> 能通过实验分析取舍，并进行系统设计。</li>
 <li><strong>P2：按岗位深入。</strong> Kernel、通信、多模态等专项能力。</li>
 </ul>
+<p>最后一列是本库中可以对照练习的位置。达到“达标要求”的意思是：不看答案，能做完那里的算例或演练，并说出前提。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -129,6 +130,7 @@
 <th>核心知识</th>
 <th>达标要求</th>
 <th>优先级</th>
+<th>本库落点</th>
 </tr>
 </thead>
 <tbody>
@@ -137,93 +139,109 @@
 <td>Transformer、因果 Attention、RoPE、Prefill、Decode、采样</td>
 <td>解释一次生成的计算与内存访问</td>
 <td>P0</td>
+<td><a href="../../../01-foundations/attention-and-inference.html#f1-一次文本生成到底在做什么">推理基础 F1–F4</a></td>
 </tr>
 <tr>
 <td>性能基础</td>
 <td>FLOPs、有效带宽、算术强度、Roofline、TTFT、ITL、TPOT、Goodput</td>
 <td>用数据定位瓶颈</td>
 <td>P0</td>
+<td><a href="../../../01-foundations/attention-and-inference.html#一个仅用于推理的数量级例子">F7 数量级例子</a>；Goodput 计数见<a href="../../../07-practice/implementations/vllm/walkthrough.html#题-5延迟与-goodput">实践题 5</a></td>
 </tr>
 <tr>
 <td>服务架构</td>
 <td>HTTP、Tokenizer、IPC、Scheduler、ModelRunner、Detokenizer</td>
 <td>画请求链路并定位源码</td>
 <td>P0</td>
+<td><a href="runtime.html#3-一次请求的运行时序">运行时 §3 时序</a></td>
 </tr>
 <tr>
 <td>请求调度</td>
 <td>Continuous batching、Chunked prefill、预算、抢占、回退、公平性</td>
 <td>解释吞吐与延迟取舍</td>
 <td>P0</td>
+<td><a href="runtime.html#5-正常与重叠调度">运行时 §5 重叠调度</a>；<a href="../../../06-serving/cache-aware-scheduling.html#admission-and-chunking">准入与分块</a></td>
 </tr>
 <tr>
 <td>GPU KV 管理</td>
 <td>分页、地址映射、allocator、pool、共享、引用计数、淘汰</td>
 <td>计算容量并解释生命周期</td>
 <td>P0</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#31-一次代入page_size-64-的-130-token-请求">130 token 分页代入</a>；<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#6-生命周期与引用保护">生命周期 §6</a>；<a href="runtime.html#61-decode-需要新-slot-的完整调用链">新 slot 调用链</a></td>
 </tr>
 <tr>
 <td>前缀复用</td>
 <td>Radix tree、最长前缀匹配、节点拆分、命名空间</td>
 <td>手工模拟插入、匹配、淘汰</td>
 <td>P0</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练 §5</a>（四个请求、两次拆分、淘汰停止点）；<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#13-练习">练习与答案</a></td>
 </tr>
 <tr>
 <td>GPU 执行优化</td>
 <td>FlashAttention、FlashInfer、CUDA Graph、融合、CPU/GPU overlap</td>
 <td>从 trace 识别优化机会</td>
 <td>P1</td>
+<td><a href="../../../06-serving/gpu-kernel-basics.html#6-性能分析工具怎么用">性能分析工具</a></td>
 </tr>
 <tr>
 <td>分布式推理</td>
 <td>TP、PP、Replica DP、Attention DP、EP、CP/DCP、NCCL、拓扑</td>
 <td>解释通信、容量与扩展性</td>
 <td>P1</td>
+<td><a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html#p6-从线性层推导-tp再理解-ppdpep">并行推导 P6</a>；<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#24-并行切分">KV 并行切分</a></td>
 </tr>
 <tr>
 <td>分层缓存</td>
 <td>HiCache、异步预取、写回、布局、跨 rank 一致性</td>
 <td>解释缓存数据流及收益条件</td>
 <td>P0</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#12-请求的数据流">一次预取的真实顺序</a>；<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#22-预取该等多久三种停止策略">预取停止策略</a></td>
 </tr>
 <tr>
 <td>共享缓存与传输</td>
 <td>Mooncake TE、Mooncake Store、LMCache、RDMA、NUMA</td>
 <td>选择方案并验证成本</td>
 <td>P0，重点</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#7-什么时候加载缓存比重算划算">加载与重算 §7</a>；<a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">单 rank 盈亏算例</a></td>
 </tr>
 <tr>
 <td>PD 分离</td>
 <td>Bootstrap、KV 移交、资源预留、路由、独立扩缩容</td>
 <td>解释收益与失败恢复</td>
 <td>P1</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#8-pd-分离">HiCache 专题 §8</a>；<a href="../../../05-transfer/pd-handoff.html#5-failure-and-recovery">PD 交接的失败与恢复</a></td>
 </tr>
 <tr>
 <td>模型优化</td>
 <td>GQA、MLA、量化、MoE、投机解码、混合 Attention/SSM</td>
 <td>说清每种技术优化了什么</td>
 <td>P1</td>
+<td><a href="../../../03-kv-cache/model-variants.html#1-总览六类差异一张表">模型变体总表</a>；<a href="../../../06-serving/optimization-playbook.html#4-三个需要算账的优化">三个需要算账的优化</a></td>
 </tr>
 <tr>
 <td>生产工程</td>
 <td>限流、背压、超时、取消、可观测性、容量规划、灰度</td>
 <td>设计可运维服务</td>
 <td>P1</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#9-正确性与故障设计">HiCache 失败时会发生什么</a></td>
 </tr>
 <tr>
 <td>扩展功能</td>
 <td>多模态 EPD、LoRA、结构化输出、前端编程接口、Diffusion</td>
 <td>知道适用场景、边界与入口</td>
 <td>P2</td>
+<td>本页 §6 只给边界；对缓存身份的影响见<a href="../../../03-kv-cache/model-variants.html#7-还会改变相同的因素">模型变体 §7</a></td>
 </tr>
 <tr>
 <td>底层开发</td>
 <td>CUDA/Triton、C++、内存布局、算子精度验证</td>
 <td>编写与验证专用优化</td>
 <td>P2</td>
+<td><a href="../../../06-serving/gpu-kernel-basics.html#7-写和评估-kernel-的基本要求">kernel 评估要求</a></td>
 </tr>
 </tbody>
 </table></div>
+
 <h2 id="2-依赖关系图">2. 依赖关系图</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TD
     A[&quot;数学与系统基础&lt;br/&gt;Transformer / Linux / Python / C++&quot;] --&gt; B[&quot;推理计算模型&lt;br/&gt;Prefill / Decode / Attention&quot;]
@@ -320,18 +338,20 @@
 </tbody>
 </table></div>
 <h2 id="5-必须区分的概念">5. 必须区分的概念</h2>
+<p>每条给出一句区分方法和一个可对照的位置；已有正文的地方不在这里重讲。</p>
 <ol>
-<li>KV 物理内存管理与前缀索引。</li>
-<li>模型数学结构与 Attention backend 实现。</li>
-<li>GPU 显存占用与实际有用缓存容量。</li>
-<li>Prefix hit、数据加载成功与真正省掉计算。</li>
-<li>请求结束与缓存物理内存释放。</li>
-<li>传输提交与传输完成。</li>
-<li>PD 传输与跨请求缓存共享。</li>
-<li>服务副本 DP 与模型内部 Attention DP。</li>
-<li>缓存容量扩展与单个超长上下文的执行能力。</li>
-<li>单 kernel 加速与端到端 Goodput 改善。</li>
+<li><strong>KV 物理内存管理与前缀索引。</strong>前者回答数据放在哪个槽（<code>req_to_token</code> 与 KV 池），后者回答哪些槽可以给谁复用（Radix 树）。见<a href="runtime.html#62-两笔独立的显存-req_to_token-与-kv-池">运行时 6.2</a>。</li>
+<li><strong>模型数学结构与 Attention backend 实现。</strong>前者决定算什么、KV 有多大，后者决定怎么读写、用什么布局。换 backend 可能改变布局与数值路径，不改变模型语义。见<a href="../vllm/request-walkthrough.html#backend-不只是一个-kernel-名字">backend 不只是一个 kernel 名字</a>。</li>
+<li><strong>GPU 显存占用与实际有用缓存容量。</strong>进程显存里还有权重、workspace、CUDA Graph 池和碎片。8B 模型 BF16 权重约 14.9 GiB，不能用“显存减权重”当作 KV 容量。见 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#22-模型权重与其他开销">prefix-cache 2.2</a>。</li>
+<li><strong>Prefix hit、数据加载成功与真正省掉计算。</strong>三者依次收窄：先查到候选，再加载并折叠出连续可用范围，最后由引擎允许跳过。4 个 rank 中缺 1 个对象时，对象命中率是 95.8%，可跳过的 token 却可能只有 16.7%。见<a href="../../../01-foundations/interactive.html#前缀命中折叠">互动演示 3</a>。</li>
+<li><strong>请求结束与缓存物理内存释放。</strong>请求结束只减引用；树中的节点可以保留到被淘汰为止，在途传输还会推迟回收。见 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#6-生命周期与引用保护">prefix-cache §6</a>。</li>
+<li><strong>传输提交与传输完成。</strong>提交返回只表示任务已登记；要等完成事件和结果检查之后，数据才可消费。见<a href="../../../01-foundations/concepts.html#7-四个完成时刻">四个“完成”时刻</a>。</li>
+<li><strong>PD 传输与跨请求缓存共享。</strong>前者在同一请求内把状态从 P 交给 D，后者把状态留给以后的请求。两者的收益来源、保留时长和失败策略不同。见<a href="../../../05-transfer/transport-and-lifetime.html#1-3-recover-vs-pd">搬运与就绪 1.3</a>。</li>
+<li><strong>服务副本 DP 与模型内部 Attention DP。</strong>副本 DP 复制整套权重，每个副本有独立的 KV 与 Radix 树，命中取决于路由。Attention DP 是在一个实例内部，按请求把 attention 分到不同 rank，影响的是实例内 KV 的分布；当前 LMCache 集成就排除了 Attention DP，见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#52-当前-sglang-兼容限制">HiCache 专题 5.2</a>。本库对 Attention DP 只有简述。</li>
+<li><strong>缓存容量扩展与单个超长上下文的执行能力。</strong>host 或远端缓存扩大的是能保存多少个前缀；单个请求执行 attention 时，它的 KV 仍要放在参与计算的 GPU 上。按 128 KiB/token，1M token 是 128 GiB，超过单卡 80 GB（约 74.5 GiB）HBM，缓存再大也解决不了，需要 TP 或上下文并行。见 <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html#ep-与上下文并行">EP 与上下文并行</a>。</li>
+<li><strong>单 kernel 加速与端到端 Goodput 改善。</strong>某个 kernel 占 TTFT 的 30%、提速 2 倍，TTFT 只降 15%（0.7 + 0.15 = 0.85）；如果瓶颈在排队，Goodput 可能完全不变。见 <a href="../../../05-transfer/pd-handoff.html#1-1-goodput">goodput 的定义</a>。</li>
 </ol>
+
 <h2 id="6-扩展方向的边界">6. 扩展方向的边界</h2>
 <ul>
 <li><strong>多模态 EPD</strong>：编码器、Prefill 和 Decode 的资源需求不同；图像等输入会影响缓存身份和状态。</li>

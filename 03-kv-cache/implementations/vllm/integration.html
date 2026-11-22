@@ -333,6 +333,18 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <h3 id="82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</h3>
 <p>历史进程内集成把较多缓存管理逻辑放在引擎进程中。官方部分页面已将其标记 deprecated，并引导使用 MP；MP 用独立服务管理缓存，可服务同节点多个引擎实例。</p>
 <p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对；不能把旧 <code>LMCacheConnectorV1</code> 配置与新的 <code>LMCacheMPConnector</code>/server 参数任意拼接。</p>
+<p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对；不能把旧 <code>LMCacheConnectorV1</code> 配置与新的 <code>LMCacheMPConnector</code>/server 参数任意拼接。</p>
+<p>按本项目两个新基线（vLLM <code>dadf740edf</code>、LMCache <code>bcafb031</code>）对照源码，旧路线已经接不上：</p>
+<ol>
+<li>vLLM 仍同时注册 <code>LMCacheConnectorV1</code> 和 <code>LMCacheMPConnector</code> 两个名字（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-198</code>）。</li>
+<li><code>LMCacheConnectorV1</code> 的两个分支都要导入 LMCache 的进程内模块（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector.py:88-106</code>）：
+<ul>
+<li>默认分支导入 <code>lmcache.integration.vllm.vllm_v1_adapter</code>。</li>
+<li>在 extra config 里设 <code>use_native</code> 时，改用 vLLM 自带的适配器，后者导入 <code>lmcache.v1.cache_engine</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16-16</code>）。</li>
+</ul></li>
+<li>这两个模块在该 LMCache 基线中都已不存在：<code>lmcache/integration/vllm/</code> 下有 <code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code> 等文件，但没有 <code>vllm_v1_adapter.py</code>，也没有 <code>lmcache/v1/cache_engine.py</code>。</li>
+</ol>
+<p>因此，在这组基线组合下可用的只有 <code>LMCacheMPConnector</code> 路线。<strong>这是按两份源码推导出的结论，未运行验证</strong>；导入失败会在什么时机、以什么形式报出，也没有实测。</p>
 <h3 id="d12lmcache-mp-架构">D12：LMCache MP 架构</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
     subgraph V[&quot;vLLM 实例与 Worker&quot;]
@@ -677,7 +689,7 @@ T_load - T_overlap &lt; T_recompute
 </tr>
 <tr>
 <td>vLLM</td>
-<td><code>vllm/v1/worker/</code></td>
+<td><code>vllm/v1/worker/gpu/</code>（<code>model_runner.py</code>、<code>block_table.py</code>）与 <code>vllm/v1/worker/gpu_worker.py</code></td>
 <td>forward 前后如何等待、保存和汇报失败？</td>
 </tr>
 <tr>

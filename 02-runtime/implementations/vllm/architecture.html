@@ -117,7 +117,7 @@
 <article><h1 id="知识地图与-vllm-设计图">vLLM：知识地图与设计图</h1>
 <p><a href="overview.html">返回导航</a> · <a href="../../../03-kv-cache/implementations/vllm/integration.html">KV 专题</a> · <a href="../../../08-career/implementations/vllm/references.html">官方资料</a></p>
 <p>本章的图以 V1 为主线，表达职责、数据依赖和资源生命周期。进程数、调用位置、同步方式会随版本、executor、并行方案和异步调度配置变化。启动图和状态机是教学抽象，不是逐行调用图。</p>
-<p>配套正文见 <a href="../../../01-foundations/attention-and-inference.html">07 推理基础</a>、<a href="request-walkthrough.html">08 当前源码精读</a>、<a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">09 性能与分布式</a>。08 将本章的架构概念落实到当前本地函数，并解释 V1 引擎中的 Model Runner V2。</p>
+<p>配套正文见 <a href="../../../01-foundations/attention-and-inference.html">07 推理基础</a>、<a href="request-walkthrough.html">08 当前源码精读</a>、<a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">09 性能与分布式</a>。08 把本章的架构概念落实到当前本地函数，并讲解 V1 引擎中唯一的 GPU runner：Model Runner V2（MRV2）。</p>
 <h2 id="1-总知识地图">1. 总知识地图</h2>
 <h3 id="d01学习依赖图">D01：学习依赖图</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TD

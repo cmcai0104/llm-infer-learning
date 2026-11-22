@@ -121,8 +121,8 @@
 <p>学习主线是：<strong>理解 KV 的计算语义 → 算清容量与搬运成本 → 掌握 Mooncake 数据路径 → 接入推理引擎 → 验证正确性与性能 → 完成系统设计和面试表达</strong>。</p>
 <h2 id="使用范围与版本基线">使用范围与版本基线</h2>
 <ul>
-<li>整理日期：2026-10-24。</li>
-<li>Mooncake 源码基线：<code>dd1217b6c461491e7c73ff29b4ffad215e0a9ac0</code>。</li>
+<li>整理日期：2026-10-24；Mooncake 源码断言已按下一项的新基线复核。</li>
+<li>Mooncake 源码基线：<code>7a34af83f88081a7a0a026952121a06a617bedb6</code>（2026-11-16）。</li>
 <li>Store 实现主线：<code>MOONCAKE_STORE_BACKEND=cpp</code>；通信主线：经典 Transfer Engine。Store-RS、TENT、Conductor、EP/PG 等在知识地图中标出边界和进阶入口。</li>
 <li>LMCache 部分同时说明进程内模式与 MP 模式。本文引用的仓库 MP 集成指南要求 LMCache v0.4.5 或更新版本，并需要构建可选 Mooncake 扩展；它不是任意版本组合的兼容性保证。</li>
 <li>论文架构、当前源码行为、教学设计建议分别标注。性能算例均为计算示例；本手册没有把未运行的 GPU/RDMA 实验当作实测结果。</li>

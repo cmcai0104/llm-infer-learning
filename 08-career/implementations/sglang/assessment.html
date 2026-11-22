@@ -367,6 +367,7 @@
 <th style="text-align:right">Goodput</th>
 <th>GPU/Host 内存</th>
 <th>错误/拒绝</th>
+<th>预期量级与判据</th>
 </tr>
 </thead>
 <tbody>
@@ -378,6 +379,7 @@
 <td style="text-align:right">待测</td>
 <td>待测</td>
 <td>待测</td>
+<td>由 §5.1 的假设决定。以“外部缓存加载优于重算”为例：TTFT 中可以省掉的部分是 P_hit × c，c 由参数量、GPU 算力和声明的 MFU 算出。Output tok/s 与 Goodput 是对照的分母；内存列记录实际的设备池与 Host 池大小；错误/拒绝应为 0。</td>
 </tr>
 <tr>
 <td>实验组</td>
@@ -387,9 +389,12 @@
 <td style="text-align:right">待测</td>
 <td>待测</td>
 <td>待测</td>
+<td>预测 ΔTTFT ≈ −(P_hit × c − T_load)，其中 T_load = α + P_hit × b ÷ v。Host 内存增加 ≈ Host 池 token 数 × b，在实验三配置下为 65,600 × 28 KiB ≈ 1.75 GiB，且为锁页内存。ITL 与 Output tok/s 应与基线持平（相差 10–20% 以内）；错误/拒绝不应高于基线。</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>本表与实验手册 §10 的分工</strong>：<a href="../../../07-practice/implementations/sglang/labs.html#10-结果表模板">实验手册 §10</a> 回答的是“固定小模型、单 GPU 下，每一种缓存来源各在什么量级”，按缓存来源分行，属于逐场景的机制核对。本表回答的是“某一个改动在声明的负载下是否改善了服务指标”，只有基线和实验组两行，按配置分行，结论服务于 §5.1 的假设。手册 §10 测出的单请求数字和<a href="../../../07-practice/measurement-and-drills.html#34-store-读写与加载链路">实测页 3.4</a>测出的 α、v，可以作为这里预测值的输入，但不要把单请求 TTFT 直接填进这里的负载结果。</p>
+<p><strong>先写预测，再运行。</strong>以实验四的配置为例：Qwen2.5-1.5B，共享前缀 4,096 token，经 Mooncake TCP 外部命中，b = 28 KiB，字节量 117.4 MB。若 3.4 测得 v = 3 GB/s（假设值），T_load ≈ α + 39 ms；H100、MFU 50% 时可省掉的重算约 28 ms，预测假设<strong>不成立</strong>。同样的 v 换到 A100（可省掉约 88 ms）时，预测假设成立。把这种预测连同推导写进 §5.1，结果才能证伪假设。</p>
 <p>补充缓存证据：</p>
 <ul>
 <li>各层命中 token 数。</li>
@@ -399,6 +404,7 @@
 <li>每请求传输字节。</li>
 <li>网络与 Host 内存带宽。</li>
 </ul>
+
 <h3 id="56-正确性">5.6 正确性</h3>
 <ul>
 <li>与无缓存/无优化路径比较。</li>

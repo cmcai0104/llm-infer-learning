@@ -123,8 +123,8 @@
 <pre><code class="language-bash">git rev-parse --show-toplevel
 git rev-parse HEAD
 </code></pre>
-<p>本教材源码快照为 <code>f3871c3cbf8a608f7ee833ec4c2c5277f77bee41</code>。以后切换版本时，重新搜索符号，不依赖行号。</p>
-<p>vLLM 上游要求使用 uv 和虚拟环境。已有 <code>.venv</code> 时直接使用，不需要重建；缺少时按<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/getting_started/installation/python_env_setup.inc.md">官方 Python 环境说明</a>准备：</p>
+<p>本教材的源码快照为 <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>（2026-11-15）。以后切换版本时要重新搜索符号，不要依赖行号。</p>
+<p>vLLM 上游要求使用 uv 和虚拟环境。已有 <code>.venv</code> 时直接使用，不需要重建；缺少时按<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/getting_started/installation/python_env_setup.inc.md">官方 Python 环境说明</a>准备：</p>
 <pre><code class="language-bash">uv venv --python 3.12
 .venv/bin/python 07-practice/cpu/inference_lab.py all
 </code></pre>
@@ -214,8 +214,9 @@ git rev-parse HEAD
 <p>三个请求本轮分别计算 3、1、2 个 token，<code>query_start_loc</code> 是什么？</p>
 <p><strong>答案</strong>：<code>[0,3,4,6]</code>。这是本轮 query 的累计边界，不是各请求全部历史 KV 长度。</p>
 <h3 id="题-4全命中仍重算">题 4：全命中仍重算</h3>
-<p>普通完整块复用，block=16、prompt=32，当前 <code>get_computed_blocks</code> 用 <code>num_tokens-1</code> 限制命中，为什么可能只能复用 16？</p>
-<p><strong>答案</strong>：上界 31 向完整块边界对齐为 16，剩余部分重算以获得 logits；特殊缓存组和 backend 按各自实现解释。</p>
+<p>普通完整块复用，block=16、prompt=32。当前 <code>get_computed_blocks</code> 通过 <code>Request.get_max_cache_hit_length()</code> 限制命中，普通生成请求的上界就是 <code>num_tokens-1</code>。为什么可能只能复用 16 个 token？</p>
+<p><strong>答案</strong>：上界 31 向下对齐到完整块边界，得到 16，剩下的部分重算，以获得 logits。如果请求要求 prompt logprobs，上界还会被 <code>prefix_cache_hit_limit</code> 进一步收紧。特殊缓存组和后端要按各自的实现解释。</p>
+
 <h3 id="题-5延迟与-goodput">题 5：延迟与 Goodput</h3>
 <p>十秒内成功 100 个请求，其中只有 75 个同时满足 TTFT 和 TPOT 约束。吞吐与 Goodput 各多少？</p>
 <p><strong>答案</strong>：成功请求吞吐 10 req/s，Goodput 7.5 req/s。还需报告总提交量、失败和拒绝。</p>
@@ -223,7 +224,7 @@ git rev-parse HEAD
 <p>重算可复用前缀需 60 ms；lookup=3 ms、数据路径=20 ms、转换/等待=7 ms，有 8 ms 与必要计算确实重叠。是否有时间收益？</p>
 <p><strong>答案</strong>：简化非重叠成本 <code>3+20+7-8=22 ms</code>，比重算少 38 ms。但这不是承诺 TTFT 必降 38 ms；整体排队、其他计算与保存成本可能变化。</p>
 <h2 id="l4-在-linux-gpu-环境完成最小-vllm-使用">L4. 在 Linux GPU 环境完成最小 vLLM 使用</h2>
-<p>先按硬件查看<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/getting_started/installation/README.md">安装指南</a>。下面两种安装路线选择一种：</p>
+<p>先按硬件查看<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/getting_started/installation/README.md">安装指南</a>。下面两种安装路线选择一种：</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -248,7 +249,7 @@ git rev-parse HEAD
 <p>当前源码的 Python 开发路线可参考：</p>
 <pre><code class="language-bash">VLLM_USE_PRECOMPILED=1 uv pip install -e . --torch-backend=auto
 </code></pre>
-<p>是否存在匹配产物、还需哪些 kernels/平台依赖，以<a href="https://github.com/vllm-project/vllm/blob/f3871c3cbf8a608f7ee833ec4c2c5277f77bee41/docs/contributing/README.md">当前贡献指南</a>为准。这些安装命令没有在本机执行，不建议为了阅读文档在 macOS 上安装 CUDA 软件栈。</p>
+<p>是否存在匹配产物、还需哪些 kernels/平台依赖，以<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/contributing/README.md">当前贡献指南</a>为准。这些安装命令没有在本机执行，不建议为了阅读文档在 macOS 上安装 CUDA 软件栈。</p>
 <h3 id="最小离线生成">最小离线生成</h3>
 <p>设置一个实际可访问、受支持且显存能容纳的模型目录或仓库 ID：</p>
 <pre><code class="language-bash">export STUDY_MODEL=&quot;/absolute/path/to/your/model&quot;
@@ -325,6 +326,27 @@ mkdir -p study-results
 <li>保存和加载中的 buffers 由谁持有？</li>
 <li>超时、取消、驱逐后，谁撤销无效命中并决定重算？</li>
 </ol>
+<details id="l6-参考答案"><summary>参考答案（vLLM <code>dadf740edf</code>，外部缓存以 LMCache MP 为例）</summary>
+<p><strong>1. key 的构建与隔离。</strong></p>
+<p>本地前缀缓存的 key 由请求的块 hasher 逐块构建，对（父块 hash、本块 token、extra keys）做 hash（<code>vllm/v1/core/kv_cache_utils.py:697-727</code>、<code>vllm/v1/core/kv_cache_utils.py:996-1006</code>）。extra keys 包括四类：LoRA 的名称与路径（带路径是为了在同名 LoRA 改指向时不误用旧 KV）、多模态标识、只放在首块的 <code>cache_salt</code>、prompt embeds 的 hash（<code>vllm/v1/core/kv_cache_utils.py:580-597</code>、<code>vllm/v1/core/kv_cache_utils.py:627-665</code>）。本地 key 不含模型身份，因为这份缓存只属于一个引擎实例。</p>
+<p>外部 key 由 connector 一侧构建。LMCache MP 的调度侧适配器以 <code>model_config.model</code> 作为 <code>model_name</code>，并带上并行策略（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:130-138</code>）；lookup 只传 token 与 <code>cache_salt</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:763-767</code>）。适配器的 <code>_create_key()</code> 构造的是发往 MP server 的 IPC 请求键 <code>IPCCacheServerKey</code>（LMCache <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:1164-1199</code>）。它除了 <code>model_name</code>、<code>world_size</code>、token 区间、<code>cache_salt</code> 和可选的 <code>request_configs</code>，还带有本次通信用的 <code>request_id</code>，调度侧的 <code>worker_id</code> 为 <code>None</code>。跨请求共享的存储身份由 server 侧的 <code>ObjectKeyIdentity</code> 六字段决定，其中不含 <code>request_id</code>，见 <a href="../../../03-kv-cache/implementations/lmcache/internals.html#4-key-chunk-和-group">LMCache 内核 §4</a>。</p>
+<p>在这两段代码里没有看到 LoRA 字段。所以同一个 MP server 上混用多个 LoRA 时，要靠 <code>cache_salt</code> 或独立实例隔离；LMCache 是否在别处拒绝 LoRA 请求，本页未核。</p>
+<p><strong>2. 本地还是外部。</strong>两者分开计数。调度器先算本地命中（<code>vllm/v1/core/sched/scheduler.py:1133-1138</code>），再把块对齐后的本地命中数交给 connector，由它报告在此之外还能加载多少（<code>vllm/v1/core/sched/scheduler.py:1140-1153</code>）。LMCache 返回 <code>max(0, 外部命中 − 本地命中)</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:790-794</code>）。几种特殊情况：返回 <code>None</code> 表示还没查完，这一轮跳过该请求（<code>vllm/v1/core/sched/scheduler.py:1157-1162</code>）；要求跳过外部读取的请求被强制置 0（<code>vllm/v1/core/sched/scheduler.py:1154-1155</code>）；被抢占过的请求，LMCache MP 直接返回 0（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:759-761</code>）。本地与外部两项之和才是 <code>num_computed_tokens</code>（<code>vllm/v1/core/sched/scheduler.py:1227-1230</code>）。</p>
+<p><strong>3. 谁分配目标块。</strong>调度器的 <code>KVCacheManager.allocate_slots()</code> 负责分配，外部 token 数作为参数传入；异步加载时 <code>delay_cache_blocks</code> 为真，这些块在加载完成前不进入前缀缓存表（<code>vllm/v1/core/sched/scheduler.py:1472-1489</code>）。分配失败时，本轮停止接纳（<code>vllm/v1/core/sched/scheduler.py:1491-1498</code>）。异步加载只有在放得进“空闲块 − 其他在途预留”时才会被接纳（<code>vllm/v1/core/sched/scheduler.py:1457-1467</code>）。分配完成后，调度器调用 <code>update_state_after_alloc()</code> 把块交给 connector（<code>vllm/v1/core/sched/scheduler.py:1504-1523</code>），connector 只登记 block ID（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:822-829</code>）。</p>
+<p><strong>4. 哪个事件表示真正可用。</strong></p>
+<p>异步加载：worker 在 forward 之后的 <code>post_forward()</code> 中调用 <code>get_transfer_results()</code>（基类用它封装 <code>get_finished()</code>）取得接收结束的请求，同一轮再调用 <code>get_block_ids_with_load_errors()</code> 取得失败块（<code>vllm/v1/worker/gpu/kv_connector.py:136-160</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:448-456</code>）。调度器把接收结束的请求记进 <code>finished_recving_kv_req_ids</code>（<code>vllm/v1/core/sched/scheduler.py:3652-3671</code>）。下一次调度时，调度器把成功部分登记进前缀缓存，并让请求回到等待队列，之后它才进入 forward（<code>vllm/v1/core/sched/scheduler.py:3594-3596</code>、<code>vllm/v1/core/sched/scheduler.py:3614-3629</code>）。所以真正可用的标志是这次提升，而不是 lookup 返回。这依赖 connector 遵守约定：失败块不晚于接收结束那一轮上报（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:458-476</code>）。</p>
+<p>同步加载：worker 在本轮 forward 之前发起加载（<code>vllm/v1/worker/gpu/kv_connector.py:92-94</code>），attention 层通过 <code>wait_for_layer_load()</code> 逐层等待（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:381-393</code>）。</p>
+<p><strong>5. 谁持有 buffers。</strong></p>
+<p>GPU 块始终归调度器的块管理器所有，等待远端 KV 期间一直由请求持有（<code>vllm/v1/core/sched/scheduler.py:2714-2725</code>）。请求结束时，<code>_free_request()</code> 无条件调用一次 connector 的 <code>request_finished()</code>，并把返回值与接收侧的延迟判断做或运算；只有合并后仍为假时才当场归还（<code>vllm/v1/core/sched/scheduler.py:3127</code>、<code>vllm/v1/core/sched/scheduler.py:3145-3147</code>）。不当场归还时，块在该请求下一次出现在 <code>finished_recving</code>（请求结束时还有在途加载才会出现）或 <code>finished_sending</code> 中、先到的那一次归还，两处都会删除请求对象（<code>vllm/v1/core/sched/scheduler.py:3672-3679</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:675-694</code>）。</p>
+<p>LMCache MP 的 <code>request_finished()</code> 恒返回 True（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:949-954</code>）。接口约定也写明，异步保存在完成上报之前必须保留源块（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:418-427</code>）。LMCache 何时报出 <code>finished_sending</code>，以及它和在途加载的先后，见<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html#fail-cancel-timeline">取消时间线第 4 步</a>（含未核项）。host 侧的 staging 与 resident 归 LMCache MP server 的 L1 管理层，保护方式见<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#5-三层保护三个不同保证">联合链路 §5</a>。</p>
+<p><strong>6. 谁撤销、谁决定重算。</strong>connector 的 worker 侧判定失败（包括它自己实现的超时），调度器负责撤销与决策；<code>vllm/v1/core/sched/scheduler.py</code> 里没有加载超时逻辑。</p>
+<ul>
+<li>加载失败：失败块报上来后，调度器把已计算进度截到第一个失败块（<code>vllm/v1/core/sched/scheduler.py:3681-3783</code>），再按 <code>kv_load_failure_policy</code> 处理——默认 <code>fail</code> 让请求带错误结束，<code>recompute</code> 从截断点重算（<code>vllm/config/kv_transfer.py:117-120</code>、<code>vllm/v1/core/sched/scheduler.py:3800-3880</code>）。</li>
+<li>取消：块不当场归还。加载在途时等接收结束，connector 要求延迟时等发送结束，以先到者为准（<code>vllm/v1/core/sched/scheduler.py:3099-3113</code>、<code>vllm/v1/core/sched/scheduler.py:3145-3147</code>、<code>vllm/v1/core/sched/scheduler.py:3665-3679</code>）。</li>
+<li>驱逐：分两侧看。引擎侧，加载中的块由请求持有，不会被淘汰。外部侧，connector 只能报告调用时真正可加载的前缀（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:572-577</code>）；LMCache 在 lookup 后对命中的 chunk 持锁，直到取回完成，或在分配后释放不需要的部分（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:836-869</code>）。</li>
+</ul>
+<p>两条完整时间线见<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html#fail-load-timeline">请求源码：失败路径</a>。</p>
+</details>
 <h3 id="无分布式硬件时的源码作业">无分布式硬件时的源码作业</h3>
 <p>从 <code>get_num_new_matched_tokens</code> 追到 <code>update_state_after_alloc</code>、worker load 和完成状态，画出四种情况：miss、同步 hit、异步 hit、load 失败。</p>
 <p><strong>参考答案结构</strong>：miss→正常计算；hit→预留+加载+完成后推进；异步 hit→暂缓相关依赖并允许其他工作；失败→撤销无效复用、清理使用权，再按支持路径重算或终止。不要画成“查到 key 就立即执行 Decode”。</p>

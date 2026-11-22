@@ -228,38 +228,110 @@
 </table></div>
 <p>如果面试通信/GPU 专家岗位，kernel 和并行需要提升为主修；本总纲默认 KV Cache 存储是主攻方向。</p>
 <h2 id="3-kv-存储必须能展开的十组问题">3. KV 存储必须能展开的十组问题</h2>
+<p>每组后面的“合格回答骨架”给出三样东西：要点、一个必须出现的数字或不变量、常见失分点。数字都是本库的教学算例，前提写在对应链接里。</p>
 <h3 id="a-身份命名空间与格式">A. 身份、命名空间与格式</h3>
 <p>解释为什么相同文本不等于可共享状态，哪些信息进 key，哪些由 manifest/部署约束保证。能处理模型 revision、LoRA、位置、dtype、TP、混合模型和租户边界。</p>
 <p>专家追问：格式升级时旧对象如何识别？能否双读新写？如何回滚？namespace 隔离和授权分别由谁负责？</p>
 <p>阅读：<a href="../03-kv-cache/index.html">KV 语义</a>、<a href="../04-storage/kv-cache-storage.html">数据模型与预算</a>。</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：KV 是计算状态，不是文本缓存。key 至少包含三样：父前缀链、本段 token、影响计算的请求属性（adapter、多模态输入、salt）。布局与格式用可校验的描述管理。namespace 只做隔离，授权另行判断。升级时启用新 namespace，回滚时把流量路由回旧版本。</li>
+<li><strong>必须出现</strong>：不变量“第 i 段的 key 依赖第 0 到 i−1 段”。vLLM 本地块 hash 对（父块 hash、本块 token、extra keys）做 hash；extra keys 含 LoRA 名称与路径；<code>cache_salt</code> 只放在首块，靠链式 hash 传给后续所有块。LMCache 的身份由 <code>ObjectKeyIdentity</code> 六字段构成，revision 放在 <code>tags</code> 里。</li>
+<li><strong>常见失分</strong>：拿 prompt 的 hash 当 key；把 namespace 当访问控制；把不参与相等比较的 <code>extra_attributes</code> 当隔离手段。</li>
+</ul>
+</details>
 <h3 id="b-发布不可变对象与多对象完整性">B. 发布、不可变对象与多对象完整性</h3>
 <p>说明分配、写入、发布、可读之间的区别；处理重复写者、已有 key、部分成功和写者退出。区分对象级幂等、批量效率与多对象事务。</p>
 <p>专家追问：前缀的多个 rank/group 只成功一部分怎么办？应提供事务、manifest commit，还是在消费者折叠有效范围？各自成本和故障语义是什么？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：先分配、写完再发布，读者看不到半成品。批量 API 只提高提交效率，不是事务。部分成功时有两种做法：在消费端按连续前缀折叠（读路径会多搬无用数据），或者做 manifest 级提交（写路径更复杂）。</li>
+<li><strong>必须出现</strong>：8K 前缀在 TP4、chunk 256 下是 128 个对象，缺任意一个，可复用范围就截在它前面。Mooncake 未完成写的丢弃超时是 30 s，空间回收是 10 min，见 <a href="../04-storage/implementations/mooncake/internals.html#写者崩溃怎么办">Store 内核</a>。</li>
+<li><strong>常见失分</strong>：把批量写当事务；认为 put 返回成功就一定覆盖了旧值；把“3 个对象中 2 个命中”说成跳过 2/3 的计算。</li>
+</ul>
+</details>
 <h3 id="c-资源生命周期与并发">C. 资源生命周期与并发</h3>
 <p>画出 GPU 页、L1 staging、resident、远端副本和在途任务的所有者。区分本地锁计数、租约、pin、TTL、设备事件。解释超时不能直接触发内存复用。</p>
 <p>专家追问：旧请求 ID、重启后的旧回调和地址复用如何隔离？如何证明不会重复释放、悬空访问或永久泄漏？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：每块资源都要说清谁分配、谁持有、哪个事件之后才能释放。超时只说明调用方不再等，不说明访问已经停止。旧回调靠 generation 隔离，不靠请求 ID。隔离区要有配额。</li>
+<li><strong>必须出现</strong>：不变量“释放晚于最后一次可能访问的完成证据”。vLLM 中，请求在 <code>WAITING_FOR_REMOTE_KVS</code> 期间被取消时，块不当场归还，要等 connector 上报接收结束或发送结束，以先到者为准，时间线见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-cancel-timeline">请求源码：取消时间线</a>。隔离量估算：150 req/s 中 1% 超时、每条 1 GiB、10 s 后才拿到完成证据，稳态约 15 GiB。</li>
+<li><strong>常见失分</strong>：超时后立即释放 buffer；只用请求 ID 区分新旧任务；只测成功路径。</li>
+</ul>
+</details>
 <h3 id="d-缓存策略与调度协同">D. 缓存策略与调度协同</h3>
 <p>同时考虑复用概率、重算成本、对象大小、剩余寿命、写入成本和有效前缀。能解释 LRU 的优点与局限，并给出无需复杂模型也可上线的基线。</p>
 <p>专家追问：预取如何限制在途内存？热点路由如何平衡缓存命中和计算排队？策略失效时如何降级与观测？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：准入的判据是“预期复用价值 &gt; 写入成本 + 被挤掉条目的价值”。基线可以是 LRU 加简单的频次准入。预取要同时受在途字节与条数上限约束。路由按“预计排队 + 计算 + 取回”的总时间选，而不是只看命中。</li>
+<li><strong>必须出现</strong>：一组带重叠前提的盈亏数字。单 rank 1.25 GiB：串行取回 115.5 ms，理想流水 65.5 ms，重算 70 ms。同一份字节，仅仅因为是否真正重叠，就跨过了盈亏线，见<a href="../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">搬运与就绪 5.1</a>。</li>
+<li><strong>常见失分</strong>：以命中率为唯一目标；默认取回与计算一定重叠；说不出策略失效时怎样降级、看哪个指标。</li>
+</ul>
+</details>
 <h3 id="e-副本放置与故障域">E. 副本、放置与故障域</h3>
 <p>区分 segment、host、rack 和可用区；定义复制目标和实际结果。说明副本对容量、写流量、热点读取与修复流量的影响。</p>
 <p>专家追问：一个故障域退出后剩余容量够不够？修复是否抢占在线请求？扩容与重新放置期间如何限制读写放大？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：申请 N 个副本不等于实际得到 N 个跨主机副本，要核对放置结果。预算分正常、单故障域退出、扩容迁移三种状态。修复流量要限速，不能抢占在线读。</li>
+<li><strong>必须出现</strong>：64 TiB 双副本 payload，每台 512 GiB × 80% = 409.6 GiB，正常状态需要 160 台；去掉一个 8 台的故障域后仍要放得下，需要 168 台（尚未计元数据与 staging 余量），见<a href="../01-foundations/interactive.html#容量规划">容量规划计算器</a>。</li>
+<li><strong>常见失分</strong>：把“副本数 = 2”等同于可容忍单机故障；只算 payload，不算修复流量。</li>
+</ul>
+</details>
 <h3 id="f-控制面扩展">F. 控制面扩展</h3>
 <p>计算对象数、元数据大小、查询 QPS 和批量开销。区分单进程锁分片与分布式分片，不能把哈希表有很多 shard 当作控制面已横向扩展。</p>
 <p>专家追问：什么时候需要分布式元数据？客户端位置缓存怎样失效？主切换之后谁隔离旧写者、旧地址和未完成对象？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：控制面工作量按对象计，不按字节计。批处理只摊薄每批的固定开销，不消除每个对象自身的处理。单个 Master 内的条带与按 key 加锁仍是单进程并发结构。位置缓存要带 term，并在租约过期或读取失败时失效。</li>
+<li><strong>必须出现</strong>：32 TiB ÷ 8 MiB = 4,194,304 个对象，按每项 512 B 估算目录约 2 GiB；150 req/s × 128 个对象 = 19,200 对象/s；chunk 改为 64 后为 76,800 对象/s，见<a href="../04-storage/kv-cache-storage.html#62-对象和元数据">存储详解 6.2</a>。</li>
+<li><strong>常见失分</strong>：把 1024 个条带当成横向扩展；只算字节带宽，不算对象率。</li>
+</ul>
+</details>
 <h3 id="g-传输布局与完成">G. 传输、布局与完成</h3>
 <p>画真实的 GPU/host/NIC 路径，说明注册、批量、切片、GDR、NUMA 和多 rail 的收益边界。区分理论线速、微基准、对象读写和端到端 TTFT。</p>
 <p>专家追问：RDMA 带宽未满但请求仍慢，查什么？怎样证明 H2D 或 CPU 完成处理成了瓶颈？负载变化后最优 chunk 是否改变？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：先画拓扑，再选预算行，两种拓扑假设的数字不能混进一张表。全双工链路按方向分别记账。带宽没跑满时，先看每对象固定开销 nα 和完成处理。用分段时间戳归因，见<a href="../05-transfer/transport-and-lifetime.html#7-1-six-timestamps">搬运与就绪 7.1</a>。</li>
+<li><strong>必须出现</strong>：400 Gbit/s ≈ 46.566 GiB/s；1 GiB 的线速下界约 21.47 ms；按 65% 规划约 30.27 GiB/s。</li>
+<li><strong>常见失分</strong>：混用 Gb/s 与 GB/s；把线速当成对象吞吐；默认网络与 H2D 完全重叠。</li>
+</ul>
+</details>
 <h3 id="h-故障隔离和回源">H. 故障、隔离和回源</h3>
 <p>覆盖 miss、部分加载、超时未知完成、校验失败、节点退出、目录故障与容量打满。针对每一种情况明确允许消费什么、怎样释放、何时重算，以及谁承担背压。</p>
 <p>专家追问：缓存故障导致重算激增，能不能维持服务？哪些请求优先、哪些被拒绝？恢复缓存会不会造成第二波预热风暴？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：对每类故障逐一给出可消费范围、释放时机、是否重算、谁承担背压。结果未知的超时先隔离，不复用。容量规划时就评估缓存全冷状态下的服务能力。恢复后分批预热。</li>
+<li><strong>必须出现</strong>：全冷回源 1,228,800 token/s，按教学值 20,000 token/s/GPU 约需 61.44 个 GPU 当量。vLLM 的 <code>kv_load_failure_policy</code> 默认是 <code>fail</code>：加载失败的请求直接报错，不在本地重算。</li>
+<li><strong>常见失分</strong>：只说“缓存失败就重算”而不算容量；把元数据恢复等同于数据恢复。</li>
+</ul>
+</details>
 <h3 id="i-成本slo-与实验">I. 成本、SLO 与实验</h3>
 <p>用固定模型、精度、负载、冷热状态和到达方式做比较。分别测量少算的 token、加载字节、队列、goodput 和成本。</p>
 <p>专家追问：命中率提高但成本增加，是否上线？平均值更好但长请求或小租户 P99 更差怎么办？怎样排除本地 APC、预热和负载变化造成的假收益？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：goodput 只计满足 SLO 的请求。对照组固定冷热状态，并单独关闭本地前缀缓存。按租户和长度分桶看 P99。上线判据写成成本与 SLO 两个条件。</li>
+<li><strong>必须出现</strong>：两组数字。一是 10 秒内成功 100 个请求，其中 75 个满足约束：吞吐 10 req/s，goodput 7.5 req/s，见<a href="../07-practice/implementations/vllm/walkthrough.html#题-5延迟与-goodput">实践题 5</a>。二是 128k 前缀命中 96k 时，按精确 FLOP 计数只快 2.8 倍，而不是只算后缀得到的 6.8 倍。原因是后 32k token 的注意力仍要对前 96k 已缓存的 K/V 计算，这一项随前缀长度线性增长，不能把后缀当成独立的 32k 短请求。模型（Llama-3-70B）、MFU 等前提见<a href="expert-qa.html#q6-命中率-90ttft-却变差怎么排查">专家问答 Q6</a>。</li>
+<li><strong>常见失分</strong>：用平均值下结论；没有排除预热或本地 APC 造成的假收益；把命中率提高直接等同于 TTFT 下降。</li>
+</ul>
+</details>
 <h3 id="j-接口与平台演进">J. 接口与平台演进</h3>
 <p>说明哪些接口应稳定，哪些实现细节不应该泄漏给引擎。准备一个能分阶段实施的迁移方案，包括兼容性、灰度、回滚、指标和责任分工。</p>
 <p>专家追问：一个新后端支持 put/get，但没有等价的锁与取消语义，接入层怎样适配？是否应降低能力承诺、改变上层协议，还是拒绝接入？</p>
+<details><summary>合格回答骨架</summary>
+<ul>
+<li><strong>要点</strong>：需要稳定的是语义接口，即命中数、目标块登记、完成上报和失败块上报，而不是后端的锁实现。能力不足的后端可以降低承诺，例如只允许同步加载、超时后整块隔离直到完成；连完成证据都给不出的后端，应拒绝接入。迁移方案按阶段给出退出条件。</li>
+<li><strong>必须出现</strong>：vLLM connector 契约里的两条不变量：只报告调用时真正可加载的最长前缀；异步加载的失败块不晚于该请求被报告为接收结束的那一轮上报，而且即使失败也必须报告接收结束（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:458-476</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:572-577</code>）。</li>
+<li><strong>常见失分</strong>：把设计建议说成框架已实现的能力；只适配成功路径，不定义失败上报。</li>
+</ul>
+</details>
 <p>以上各组都能在 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>中找到具体讨论对象；不得把设计建议说成框架当前已实现的能力。</p>
+
 <h2 id="4-一道专家系统设计题">4. 一道专家系统设计题</h2>
 <p><strong>题目</strong>：为多租户推理服务设计共享 KV 缓存。示例模型每 8K 前缀约 1 GiB，保留 32,768 个不重叠前缀，两份副本；正常到达 200 请求/s，75% 请求需要远端恢复整份前缀。给定主机 DRAM、400 Gbit/s 网络和延迟目标，如何规划并验证？</p>
 <p>这些是教学输入，不是实测。具体计算见<a href="../04-storage/kv-cache-storage.html">存储预算</a>。</p>

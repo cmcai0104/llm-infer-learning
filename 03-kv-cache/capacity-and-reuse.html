@@ -209,7 +209,8 @@ KV_bytes = bytes_per_token × Σ(sequence_length_i)
 64 条长度均为 8192 的活跃序列 = 64 GiB 原始 KV
 </code></pre>
 <p>这些数字没有包含权重、临时激活、CUDA graph、引擎预留、分页浪费、对齐、量化 scales 和副本。</p>
-<p>若 GPU 可用 KV 预算是 40 GiB，最多可容纳 <code>40 × 8192 = 327680</code> 个此模型的 token 槽位；这不等价于固定支持 40 个任意长度请求。每个 decode 请求还会继续增长，需要预留或可控抢占。</p>
+<p>若 GPU 可用的 KV 预算是 40 GiB，最多可以容纳 <code>40 GiB ÷ 128 KiB = 327,680</code> 个此模型的 token 槽位（即 40 × 2<sup>30</sup> B ÷ 2<sup>17</sup> B）。这并不等于固定支持 40 个任意长度的请求：每个 decode 请求还会继续增长，需要预留空间，或者依靠可控的抢占。</p>
+
 <h3 id="mhagqamqamla">MHA、GQA、MQA、MLA</h3>
 <div class="table-scroll"><table>
 <thead>

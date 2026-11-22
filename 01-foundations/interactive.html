@@ -122,6 +122,18 @@
 
 <h2 id="kv-容量计算器">1. KV 容量计算器：一个请求到底占多少</h2>
 <p>公式：每 token KV = 2（K 和 V）× 层数 × KV head 数 × head dim × 每个元素字节数。它只适用于普通 MHA/GQA。选择 MLA 时改为：层数 × (latent + RoPE 维度) × 字节数，没有单独的 V，且每个 TP rank 各存一份。滑窗和混合状态模型见<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储</a>。</p>
+<p><strong>静态说明</strong>（不运行脚本也能读）：输入有八项：注意力类型、层数、KV head 数、head dim、数据类型、前缀 token 数、TP 并行度和 chunk 大小。输出有六项：每 token KV（整个模型、所有层）；整个前缀的 KV；chunk 数，并提示尾部是否对齐；每个逻辑 chunk 的字节数；每个 TP rank 持有的字节数；存储对象数（chunk × rank）与单个对象的大小。最后两项只在 KV head 能被 TP 均匀整除时给出；不能整除时，工具会提示 KV head 会被复制，容量不能简单除以 TP。选择 MLA 时，每个 rank 持有整份。字节用二进制单位（KiB、MiB、GiB）。默认值为 32 层、8 个 KV head、head dim 128、BF16、8,192 token、TP 4、chunk 256，对应的输出如下：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>输出项</th><th>默认值下</th><th>算式</th></tr></thead>
+<tbody>
+<tr><td>每 token KV</td><td>128 KiB</td><td>2 × 32 × 8 × 128 × 2 B = 131,072 B</td></tr>
+<tr><td>整个前缀 KV</td><td>1.00 GiB</td><td>131,072 B × 8,192</td></tr>
+<tr><td>chunk 数</td><td>32，正好对齐</td><td>8,192 ÷ 256</td></tr>
+<tr><td>每个逻辑 chunk</td><td>32.0 MiB</td><td>256 × 128 KiB</td></tr>
+<tr><td>每个 TP rank 持有</td><td>256 MiB</td><td>1 GiB ÷ 4，前提是 KV head 均匀切分、无复制</td></tr>
+<tr><td>存储对象数</td><td>128，单对象约 8.00 MiB</td><td>32 chunk × 4 rank；32 MiB ÷ 4</td></tr>
+</tbody></table></div>
+
 <div class="lab" id="lab-capacity">
 <div class="lab-inputs">
 <label>注意力类型 <select data-k="kind"><option value="0" selected>MHA / GQA / MQA</option><option value="1">MLA（缓存共享 latent）</option></select></label>
@@ -139,6 +151,8 @@
 
 <h2 id="加载还是重算">2. 加载还是重算：远端命中一定划算吗</h2>
 <p>把“从远端搬回来”的关键路径和“重新算一遍 Prefill”的时间放在一起比。串行模式把网络和 H2D 相加；理想流水取两者较大值，是乐观下界。</p>
+<p><strong>静态说明</strong>：输入有每 token KV（KiB）、命中 token 数、网络线速（Gbit/s）、网络有效利用率（%）、H2D 有效带宽（GiB/s）、固定开销（ms）和重算吞吐（token/s）。硬件预设只改写网络线速和 H2D 两项。输出依次是：要搬的数据量；网络有效带宽，等于线速 × 10<sup>9</sup> ÷ 8 ÷ 2<sup>30</sup> × 利用率，单位 GiB/s；网络耗时；H2D 耗时；串行加载时间，等于固定开销 + 网络 + H2D；理想流水加载时间，等于固定开销加两者中较大的一个；重算 Prefill 时间，等于命中 token ÷ 吞吐，这是线性估算，长序列时注意力项会更贵；最后给出结论。串行是完全不重叠时的值。理想流水是下界，它要求分块传输、网络与 H2D 不共享瓶颈、H2D 走独立 stream 和锁页内存，并且忽略首块填充和尾块排空。真实系统介于两者之间。默认值为 128 KiB、8,192 token、400 Gbit/s、利用率 65%、H2D 24 GiB/s、固定开销 3 ms、重算 20,000 token/s，对应的输出是：数据 1.00 GiB；网络有效带宽 30.27 GiB/s；网络 33.0 ms；H2D 41.7 ms；串行 77.7 ms；理想流水 44.7 ms；重算 409.6 ms；结论为“加载更快：串行也能省约 331.9 ms”。</p>
+
 <div class="lab" id="lab-breakeven">
 <div class="lab-inputs">
 <label>硬件预设（公开数据量级） <select data-preset><option value="">自定义</option><option value="200,24">200G 网卡 + PCIe Gen4</option><option value="400,24">400G 网卡 + PCIe Gen4</option><option value="400,48">400G 网卡 + PCIe Gen5</option><option value="800,48">2×400G 网卡 + PCIe Gen5</option></select></label>
@@ -157,6 +171,8 @@
 
 <h2 id="前缀命中折叠">3. 前缀命中折叠：查到很多，能用多少</h2>
 <p>每一行是一个 TP rank 的对象，每一列是一个 chunk。点击格子切换“有 / 缺”。普通 full attention 下，只有<strong>所有 rank 都完整的最长连续前缀</strong>可以跳过计算。</p>
+<p><strong>静态说明</strong>：输入有 TP rank 数（1–8）、chunk 数（1–12）和每个 chunk 的 token 数。点击格子可以切换“有/缺”。“随机缺失”按钮让每格以约 15% 的概率缺失，“全部填满”按钮把所有格恢复为有。输出有四项：对象命中率，即存在的对象数 ÷ 总对象数；可跳过的 chunk，即所有 rank 都完整的最长连续前缀；可跳过的 token，等于可跳过的 chunk 数 × 每个 chunk 的 token 数，并给出它占前缀的比例；搬了也用不上的对象，等于存在的对象数 − 可跳过的 chunk 数 × rank 数。这套口径针对普通 full attention 的前缀复用，不适用于滑窗和混合状态模型。默认是 4 个 rank、6 个 chunk、每个 chunk 256 token，全部为“有”，输出为：100%（24 / 24）、6 / 6、1,536 token（100%）、0 个，结论是整段前缀可用。只把 rank 2 的 chunk 1 设为缺失时，输出为：96%（23 / 24）、1 / 6、256 token（17%），有 19 个对象搬了也用不上。</p>
+
 <div class="lab" id="lab-fold">
 <div class="lab-inputs">
 <label>TP rank 数 <input type="number" data-k="ranks" value="4" min="1" max="8"></label>
@@ -172,11 +188,13 @@
 
 <h2 id="超时与租约">4. 超时与租约：这次读到的数据能不能用</h2>
 <p>对应<a href="design-atlas.html#d10--远端加载超时与租约到期">设计图 D10</a>。时间都从“拿到读租约”开始算。拖动滑块，看一次远端加载会走到哪条路径。</p>
+<p><strong>静态说明</strong>：输入有读租约时长、排队等待、传输耗时和调用方超时，单位都是 ms，都从拿到读租约的时刻开始计。输出三个时刻：传输完成（排队 + 传输）、租约到期和调用方超时，外加一条判定。判定按以下顺序进行。第一，如果超时早于完成：调用方先超时，改走重算，但底层任务仍在继续，目标 buffer 要隔离到完成或取消确认之后；如果完成时租约也已过期，结果同样必须丢弃。第二，如果完成晚于租约到期：数据虽然搬完了，也必须拒绝。其余情况判为成功；租约余量不到租约时长的 20% 时会给出警告。默认值为租约 5,000、排队 300、传输 200、超时 1,000，输出为：完成 500.0 ms，租约到期 5.00 s，超时 1.00 s，结论是成功，租约余量 4.50 s。把排队改为 6,000、超时改为 10,000 时，完成时刻是 6.20 s，租约已在 1.20 s 前过期，这次数据必须拒绝。</p>
+
 <div class="lab" id="lab-lease">
 <div class="lab-inputs">
 <label>读租约时长（ms） <input type="range" data-k="lease" value="5000" min="100" max="10000" step="100"><span data-show="lease"></span></label>
 <label>排队等待（ms） <input type="range" data-k="queue" value="300" min="0" max="8000" step="50"><span data-show="queue"></span></label>
-<label>传输耗时（ms） <input type="range" data-k="transfer" value="200" min="1" max="8000" step="10"><span data-show="transfer"></span></label>
+<label>传输耗时（ms） <input type="range" data-k="transfer" value="200" min="10" max="8000" step="10"><span data-show="transfer"></span></label>
 <label>调用方超时（ms） <input type="range" data-k="timeout" value="1000" min="50" max="10000" step="50"><span data-show="timeout"></span></label>
 </div>
 <div class="timeline" aria-hidden="true"></div>
@@ -186,6 +204,8 @@
 
 <h2 id="容量规划">5. 共享 KV 池容量规划：要多少机器</h2>
 <p>对应<a href="design-atlas.html#d12--共享-kv-层容量与流量规划">设计图 D12</a>。先算 payload，再看去掉一个故障域后是否仍然够用。</p>
+<p><strong>静态说明</strong>：输入有唯一前缀数、每个前缀的大小（GiB）、副本数、每台机器的内存（GiB）、可用于缓存池的比例、额外预留比例、机器数，以及最大故障域包含的机器数。输出依次是：逻辑 KV，等于前缀数 × 每个前缀的大小；副本后的 payload；每台可用于缓存的容量，等于每台内存 × 可用比例 × (1 − 预留比例)；当前总可用容量；最少需要的机器数（只按容量算，不考虑带宽与热点）；去掉一个故障域后的容量；以及三档结论之一。TiB 按 1,024 GiB 计。默认值为 32,768 个前缀、每个 1 GiB、2 副本、每台 512 GiB、可用 80%、预留 10%、128 台、故障域 8 台，对应的输出是：逻辑 KV 32.0 TiB；payload 64.0 TiB；每台 369 GiB（512 × 0.8 × 0.9 = 368.64）；总可用 46.1 TiB；最少 178 台；去掉故障域后 43.2 TiB；结论为“容量不够：还差约 17.9 TiB，至少需要 178 台”。机器数改为 160 台时，总可用 57.6 TiB，仍然不够；改为 180 台时，总可用 64.8 TiB，正常情况下够用，但 8 台退出后只剩 61.9 TiB，放不下全部副本。</p>
+
 <div class="lab" id="lab-plan">
 <div class="lab-inputs">
 <label>唯一前缀数 <input type="number" data-k="prefixes" value="32768" min="1"></label>
@@ -206,7 +226,7 @@
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#kv-容量计算器">1. KV 容量计算器</a><a class="level-2" href="#加载还是重算">2. 加载还是重算</a><a class="level-2" href="#前缀命中折叠">3. 前缀命中折叠</a><a class="level-2" href="#超时与租约">4. 超时与租约</a><a class="level-2" href="#容量规划">5. 容量规划</a><a class="level-2" href="#怎样维护这一页">怎样维护这一页</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#kv-容量计算器">1. KV 容量计算器：一个请求到底占多少</a><a class="level-2" href="#加载还是重算">2. 加载还是重算：远端命中一定划算吗</a><a class="level-2" href="#前缀命中折叠">3. 前缀命中折叠：查到很多，能用多少</a><a class="level-2" href="#超时与租约">4. 超时与租约：这次读到的数据能不能用</a><a class="level-2" href="#容量规划">5. 共享 KV 池容量规划：要多少机器</a><a class="level-2" href="#怎样维护这一页">怎样维护这一页</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

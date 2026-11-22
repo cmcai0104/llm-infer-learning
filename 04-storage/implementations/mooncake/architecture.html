@@ -118,83 +118,102 @@
 <div class="note"><p><strong>本篇定位</strong>：这里的图对应 Mooncake 的具体组件和接口。跨框架的通用流程图（请求运行、读写协议、超时与故障）集中在<a href="../../../01-foundations/design-atlas.html">设计图册</a>。</p></div>
 <p>本章 Mermaid 图由本地页面直接渲染。图中“教学模型”表示为了理解而抽象的行为；涉及具体 API 的部分以 <a href="internals.html">源码路线</a> 为准。</p>
 <h2 id="1-完整知识地图">1. 完整知识地图</h2>
-<figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
-    R[&quot;推理 Infra / KV Cache 存储&quot;]
-    R --&gt; A[&quot;计算与语义 P0&quot;]
-    R --&gt; B[&quot;缓存与存储 P0&quot;]
-    R --&gt; C[&quot;通信与硬件 P0/P1&quot;]
-    R --&gt; D[&quot;分布式正确性 P0/P1&quot;]
-    R --&gt; E[&quot;集成与调度 P0/P1&quot;]
-    R --&gt; F[&quot;评估与工程 P0&quot;]
-    R --&gt; G[&quot;Mooncake 进阶 P2&quot;]
-    A --&gt; A1[&quot;Attention / Prefill / Decode&quot;]
-    A --&gt; A2[&quot;MHA / GQA / MQA / MLA&quot;]
-    A --&gt; A3[&quot;分页 / 前缀依赖 / dtype / TP&quot;]
-    B --&gt; B1[&quot;HBM / DRAM / SSD / 远端池&quot;]
-    B --&gt; B2[&quot;内容标识 / namespace / chunk&quot;]
-    B --&gt; B3[&quot;准入 / 淘汰 / 预取 / 写回&quot;]
-    B --&gt; B4[&quot;容量 / 碎片 / 副本 / 热点&quot;]
-    C --&gt; C1[&quot;NUMA / PCIe / NVLink / HBM&quot;]
-    C --&gt; C2[&quot;TCP / RDMA / QP / CQ / MR&quot;]
-    C --&gt; C3[&quot;批处理 / 多网卡 / GDR / 完成语义&quot;]
-    D --&gt; D1[&quot;对象状态 / 租约 / pin / 幂等&quot;]
-    D --&gt; D2[&quot;部分失败 / fencing / HA / 恢复&quot;]
-    D --&gt; D3[&quot;隔离 / 配额 / 校验 / 生命周期&quot;]
-    E --&gt; E1[&quot;vLLM Connector / LMCache / HiCache&quot;]
-    E --&gt; E2[&quot;PD 分离 / cache-aware routing&quot;]
-    E --&gt; E3[&quot;SLO / 队列 / 准入 / 背压&quot;]
-    F --&gt; F1[&quot;TTFT / ITL / goodput / 分位数&quot;]
-    F --&gt; F2[&quot;负载模型 / 消融 / 故障注入&quot;]
-    F --&gt; F3[&quot;C++ 并发 / Python 绑定 / 监控&quot;]
-    G --&gt; G1[&quot;TENT / Store-RS / P2P Store&quot;]
-    G --&gt; G2[&quot;Conductor / EP / PG / Reshard / RL&quot;]
-</code></pre></details></figure><p>把图变成可执行知识表：</p>
+<p>这张地图按一份 KV 的一次写入和下一次读取来组织。每个方框是数据流上的一步，方框第二行是这一步涉及的知识点。顺着箭头读时，可以对每一步问三件事：由谁发起、什么时候算完成、失败时退回哪里。不在这条主线上的扩展组件放在图的底部。</p>
+<figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="按一次写入和读取组织的 Mooncake 知识地图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
+    subgraph WR[&quot;写：一份 KV 怎样变成可读对象&quot;]
+        W1[&quot;① 引擎算出 KV&lt;br/&gt;GPU 页 · MHA/GQA/MLA · dtype · TP 切分&quot;] --&gt; W2[&quot;② Connector 定 key 与布局&lt;br/&gt;内容身份 · chunk · rank 对象&quot;]
+        W2 --&gt; W3[&quot;③ PutStart：Master 查重、配额、分配副本&lt;br/&gt;对象数 · 元数据 · 锁&quot;]
+        W3 --&gt; W4[&quot;④ TE 写入各副本 segment&lt;br/&gt;注册内存 · RDMA/TCP · 多网卡 · NUMA&quot;]
+        W4 --&gt; W5[&quot;⑤ PutEnd：副本可读&lt;br/&gt;发布顺序，不是多对象事务&quot;]
+    end
+    subgraph KP[&quot;驻留：留谁、留多久&quot;]
+        K1[&quot;容量 · 副本与故障域 · 准入&lt;br/&gt;读租约 · pin · 高水位淘汰&quot;]
+    end
+    subgraph RD[&quot;读：下一次请求怎样用上它&quot;]
+        R1[&quot;⑥ 新请求查最长兼容前缀&lt;br/&gt;索引 · Conductor · 路由&quot;] --&gt; R2{&quot;⑦ 搬还是重算&lt;br/&gt;拉取比重算快？&quot;}
+        R2 --&gt;|&quot;搬&quot;| R3[&quot;⑧ GetReplicaList + 读租约&lt;br/&gt;副本选择&quot;]
+        R3 --&gt; R4[&quot;⑨ TE 读到 host 或 GPU&lt;br/&gt;完成状态 · 租约复核 · checksum&quot;]
+        R4 --&gt; R5[&quot;⑩ H2D 事件 · 各 rank 取最短连续前缀&lt;br/&gt;调度器放行&quot;]
+        R2 --&gt;|&quot;重算&quot;| R6[&quot;从未命中位置 prefill&quot;]
+    end
+    W5 --&gt; K1
+    K1 --&gt; R1
+    W4 -. &quot;传输失败 / 写者退出&quot; .-&gt; WF[&quot;PutRevoke 或超时清理&lt;br/&gt;读者始终看不到半成品&quot;]
+    R4 -. &quot;超时 / 校验失败 / 租约过期&quot; .-&gt; RF[&quot;隔离目标 buffer&lt;br/&gt;确认不再访问后回收&quot;]
+    RF --&gt; R6
+    R2 -. &quot;较快的路径仍超 SLO&quot; .-&gt; SL[&quot;§10：改派 · 限流 · 降级&quot;]
+    X[&quot;横贯各步：TTFT/ITL/goodput · 故障注入 · C++ 并发与锁 · 监控&quot;]
+    G[&quot;不在这条主线上的进阶组件：TENT · Store-RS · P2P Store · EP/PG&quot;]
+</code></pre></details></figure>
+<p>下表列出每一步最容易算错或做错的一件事，并指向本库已经算过的例子。数字沿用<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3 节</a>的模型：每 token 128 KiB，8K 前缀 1 GiB，TP=4，chunk 256，每个对象 8 MiB。</p>
+
 <div class="table-scroll"><table>
 <thead>
 <tr>
-<th>分支</th>
-<th>核心问题</th>
-<th>必须掌握的工程技能</th>
+<th>步骤</th>
+<th>谁做、何时算完成</th>
+<th>最容易算错或做错的事</th>
+<th>本库算例</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>计算</td>
-<td>哪些计算可省，哪些必须保留？</td>
-<td>根据模型实际 KV 张量计算容量，核对 prefix reuse 边界</td>
+<td>①② 生成 KV，定 key 与布局</td>
+<td>引擎在 prefill 后得到 GPU 页；Connector 按 chunk 和 rank 把页组织成对象，并算出 key</td>
+<td>忘记 K/V 要乘 2，或把 TP 切分后的量当成整模型的量；key 漏掉 LoRA、RoPE 等字段，造成静默的错误命中</td>
+<td>2 × 32 × 8 × 128 × 2 B = 128 KiB/token，一个 8K 前缀 128 个对象（<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3</a>）；契约示例见<a href="../../kv-cache-storage.html#1-先写清系统契约">存储详解 1</a></td>
 </tr>
 <tr>
-<td>存储</td>
-<td>哪些对象值得留，放在哪里？</td>
-<td>容量规划、分配器、变长对象、冷热分层、写放大分析</td>
+<td>③ PutStart</td>
+<td>Master 查重、检查配额、分配副本位置；返回 descriptor 时对象仍不可读</td>
+<td>只算字节、不算对象：32 TiB 是 4,194,304 个 8 MiB 对象，目录项按 512 B 预算约 2 GiB；chunk 缩小 8 倍，对象率也乘 8</td>
+<td><a href="../../kv-cache-storage.html#62-对象和元数据">存储详解 6.2</a>、<a href="../../kv-cache-storage.html#5-存储控制面与数据面">5</a></td>
 </tr>
 <tr>
-<td>通信</td>
-<td>数据何时真正能被 GPU 使用？</td>
-<td>注册内存、跨节点传输、CUDA event/stream、NUMA 定位</td>
+<td>④ TE 写入</td>
+<td>Client 经 TE 把字节直接写到各副本所在的 segment；多份副本先全部提交，再逐个确认</td>
+<td>把裸线速当成实际速度：1 GiB 在 400 Gbit/s 上的 21.47 ms 只是下界；两份副本并发提交，若共享本机出口，总时间不会减半</td>
+<td><a href="../../../05-transfer/transport-and-lifetime.html#4-1-line-rate-bounds">05 · 4.1</a>；<a href="internals.html#4-沿-clientput-阅读">内核页 4</a></td>
 </tr>
 <tr>
-<td>正确性</td>
-<td>如何保证读不到部分、过期或不兼容的 KV？</td>
-<td>状态机、租约、引用计数、版本化 namespace、失败回退</td>
+<td>⑤ PutEnd</td>
+<td>副本全部写完后，Client 通知 Master，副本变为可读</td>
+<td>把批量 put 当成事务：rank1 缺 chunk1 时，共同前缀只剩 chunk0</td>
+<td><a href="../../kv-cache-storage.html#3-不可变对象与完整发布">存储详解 3</a></td>
 </tr>
 <tr>
-<td>调度</td>
-<td>命中最多的节点一定最快吗？</td>
-<td>比较队列等待、计算、传输、后续 decode 预算</td>
+<td>驻留</td>
+<td>Master 按租约、pin 和高水位决定哪些对象有资格被回收</td>
+<td>把 segment 当成故障域；两副本存 32 TiB 需要 64 TiB，而 128 台 × 512 GiB 的 80% 只有 51.2 TiB</td>
+<td><a href="../../kv-cache-storage.html#61-容量">存储详解 6.1</a>；<a href="internals.html#35-一步步看对象的一生">对象的一生</a></td>
 </tr>
 <tr>
-<td>评估</td>
-<td>如何证明改动提升用户体验？</td>
-<td>可重复负载、冷/热对照、SLO goodput、尾延迟和质量校验</td>
+<td>⑥⑦ 查前缀，判断搬还是重算</td>
+<td>路由器或引擎查索引，按命中长度估算拉取时间与重算时间，走较快的一条；较快的路径仍赶不上 TTFT 截止时间时，交给 §10 改派、限流或降级</td>
+<td>把“命中”当成“划算”：同样 1 GiB，源节点成为热点时，拉取反而比重算慢；另一个错误是拉取略超截止时间就退回重算，而重算更慢</td>
+<td><a href="#6-请求运行图缓存复用与-pd">本页 6</a>；<a href="../../../05-transfer/transport-and-lifetime.html#5-load-or-recompute">05 · 5</a></td>
 </tr>
 <tr>
-<td>实现</td>
-<td>在哪里加功能、看测试？</td>
-<td>追踪调用链、RAII、锁粒度、异步任务所有权、错误传播</td>
+<td>⑧⑨ 取副本并读取</td>
+<td>Client 向 Master 取副本列表并获得读租约，经 TE 读到目标 buffer，读完后复核租约</td>
+<td>把“网络成功”当成“数据可用”：<code>get_into</code> 失败时，目标 buffer 可能已被部分写入</td>
+<td><a href="#5-get-与租约时序">本页 5</a>；<a href="../../../01-foundations/interactive.html#超时与租约">互动演示：超时与租约</a></td>
+</tr>
+<tr>
+<td>⑩ 设备就绪与放行</td>
+<td>H2D 完成事件触发、各 rank 对前缀长度取最小值、调度器把请求放进本轮批次</td>
+<td>用各 rank 的平均值代替最慢的 rank：只要一个 rank 掉到 12 GiB/s，整组理想流水就退到 107.2 ms 以上</td>
+<td><a href="../../../05-transfer/transport-and-lifetime.html#5-3-tp-group">05 · 5.3</a></td>
+</tr>
+<tr>
+<td>横向：评估与工程</td>
+<td>贯穿每一步</td>
+<td>只看命中率：命中率不能说明搬过来是否比重算更快</td>
+<td><a href="../../kv-cache-storage.html#7-判断复用是否值得">存储详解 7</a></td>
 </tr>
 </tbody>
 </table></div>
+
 <h2 id="2-生态职责图">2. 生态职责图</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
     U[&quot;请求 / API 网关&quot;] --&gt; R[&quot;上层 Router / Scheduler&quot;]
@@ -302,9 +321,10 @@
     R[&quot;新请求：tokenize + namespace&quot;] --&gt; H[&quot;查找最长兼容前缀&quot;]
     H --&gt; LOCAL{&quot;本地 KV 可用？&quot;}
     LOCAL --&gt;|&quot;是&quot;| READY[&quot;得到可用连续前缀&quot;]
-    LOCAL --&gt;|&quot;否/部分&quot;| COST{&quot;远端拉取比重算划算且满足 deadline？&quot;}
+    LOCAL --&gt;|&quot;否/部分&quot;| COST{&quot;远端拉取比重算快？&quot;}
     COST --&gt;|&quot;是&quot;| FETCH[&quot;预取远端 KV，检查完成与各 rank 一致&quot;]
     COST --&gt;|&quot;否&quot;| MISS[&quot;从未命中位置计算&quot;]
+    COST -. &quot;较快的路径仍超 SLO&quot; .-&gt; SLO[&quot;§10：改派 / 限流 / 降级&quot;]
     FETCH --&gt;|&quot;成功的连续前缀&quot;| READY
     FETCH --&gt;|&quot;失败或截止&quot;| MISS
     READY --&gt; PREFILL[&quot;只计算剩余 prompt&lt;br/&gt;可能保留末 token 用于 logits&quot;]
@@ -315,7 +335,24 @@
     MOVE --&gt; DEC
     PREFILL -. &quot;依准入策略异步缓存&quot; .-&gt; POOL[&quot;KV 缓存池&quot;]
     DEC --&gt; OUT[&quot;流式 token / 结束 / 释放引用&quot;]
-</code></pre></details></figure><p>这张图是通用运行模型，不规定某一 Connector 的实际回调顺序。直接 TE 与 Store 交接是不同路径，部署时只能使用框架和版本实际支持的协议。</p>
+</code></pre></details></figure>
+<p>这张图是通用运行模型，不规定某一 Connector 的实际回调顺序。直接 TE 与经 Store 交接是两条不同的路径，部署时只能使用框架和版本实际支持的协议。</p>
+<p>图中的 <code>COST</code> 节点要分两层判断。第一层决定走哪条路：只比较“把远端 KV 拉到 GPU 可消费”和“重算这段前缀”哪个更快。第二层检查所选的那条路能否赶上 TTFT 截止时间；赶不上时，退回更慢的重算无济于事，应交给 §10 改派、限流或降级。记命中长度为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>h</mi></math> token，重算速率为 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>R</mi><mtext>prefill</mtext></msub></math>，不可重叠的固定开销为 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>c</mi><mn>0</mn></msub></math>，网络段和 H2D 段分别用时 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>t</mi><mtext>net</mtext></msub></math>、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>t</mi><mtext>h2d</mtext></msub></math>。拉取时间夹在下面两个界之间：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>c</mi><mn>0</mn></msub><mo>+</mo><mi>max</mi><mo>(</mo><msub><mi>t</mi><mtext>net</mtext></msub><mo>,</mo><msub><mi>t</mi><mtext>h2d</mtext></msub><mo>)</mo><mo>&#8804;</mo><msub><mi>T</mi><mtext>fetch</mtext></msub><mo>&#8804;</mo><msub><mi>c</mi><mn>0</mn></msub><mo>+</mo><msub><mi>t</mi><mtext>net</mtext></msub><mo>+</mo><msub><mi>t</mi><mtext>h2d</mtext></msub></math>
+</div>
+<p>左边是理想流水下界，右边是完全串行上界。两层判断分别是：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>第一层（走哪条路）：拉取</mtext><mo>&#8660;</mo><msub><mi>T</mi><mtext>fetch</mtext></msub><mo>&lt;</mo><mfrac><mi>h</mi><msub><mi>R</mi><mtext>prefill</mtext></msub></mfrac></math>
+</div>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>第二层（是否需要 §10）：</mtext><msub><mi>T</mi><mtext>queue</mtext></msub><mo>+</mo><mi>min</mi><mo>(</mo><msub><mi>T</mi><mtext>fetch</mtext></msub><mo>,</mo><mfrac><mi>h</mi><msub><mi>R</mi><mtext>prefill</mtext></msub></mfrac><mo>)</mo><mo>+</mo><msub><mi>T</mi><mtext>rest</mtext></msub><mo>&#8804;</mo><msub><mi>D</mi><mtext>TTFT</mtext></msub></math>
+</div>
+<p>代入一组数，全部是教学假设：TP=1，KV 口径沿用<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3</a>，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>h</mi></math> = 8,192 token = 1 GiB。网络与 H2D 的有效速率都取 25 GB/s，各约 42.95 ms，与 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#71-传输下界示例">HiCache 页 7.1</a> 同一口径。<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>c</mi><mn>0</mn></msub></math> = 3 ms，与 <a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">05 · 5.1</a> 相同。重算按本库教学值 20,000 token/s，需要 409.6 ms。排队 100 ms，剩余 1,024 token 需要 51.2 ms，截止时间 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>D</mi><mtext>TTFT</mtext></msub></math> = 500 ms。即使按串行上界，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>fetch</mtext></msub></math> = 3 + 42.95 + 42.95 = 88.9 ms，也远小于 409.6 ms，第一层选择拉取。拉取路径的 TTFT = 100 + 88.9 + 51.2 = 240.1 ms，在 500 ms 以内，第二层通过。作为对照，重算路径为 100 + 409.6 + 51.2 = 560.8 ms。</p>
+<p>这组数字下，留给前缀阶段的时间是 500 − 100 − 51.2 = 348.8 ms，而重算的 409.6 ms 本身就超出了。所以只有 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>fetch</mtext></msub></math> ≤ 348.8 ms 时，才不需要 §10 介入。看一个中间区间的例子：拥塞使 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>fetch</mtext></msub></math> = 360 ms。第一层仍选择拉取（360 &lt; 409.6），拉取路径的 TTFT = 100 + 360 + 51.2 = 511.2 ms，比重算的 560.8 ms 快 49.6 ms，但超出 500 ms。正确的处理是保留拉取这条较快的路，并由 §10 改派、限流或降级；如果退回重算，TTFT 会变成更差的 560.8 ms，还要多花 0.4096 GPU·s。</p>
+<p>第一层判断会翻转的情况：源 segment 成为热点，网络有效速率掉到 2.5 GB/s，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>t</mi><mtext>net</mtext></msub></math> = 2<sup>30</sup> B ÷ (2.5 × 10<sup>9</sup> B/s) ≈ 429.5 ms。即使按理想流水，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>fetch</mtext></msub></math> 至少是 3 + 429.5 = 432.5 ms，已经比重算的 409.6 ms 慢，图中走“否”分支。此时较快的重算路径也要 560.8 ms，第二层同样不满足，仍要交给 §10 处理。</p>
+<p>还有一个容易忽略的后果：如果选择了拉取，却在等待中失败或到期，重算要从那一刻才开始。设等待预算为 τ，失败后的 TTFT = 100 + τ + 409.6 + 51.2 ms。要让它不超过 500 ms，需要 τ ≤ −60.8 ms，这不可能。也就是说，在这组数字下，一旦选择拉取，任何失败都会超出 SLO；等待预算只能控制损失有多大，挽回不了这一次。多 rank 时，上面每个量都要取最慢 rank 的值（<a href="../../../05-transfer/transport-and-lifetime.html#5-3-tp-group">05 · 5.3</a>）；分块流水与“要切多细才划算”的完整模型见 <a href="../../../05-transfer/transport-and-lifetime.html#5-load-or-recompute">05 · 5</a>。</p>
+
 <h2 id="7-lmcache-mp-数据流">7. LMCache MP 数据流</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
     V[&quot;vLLM Worker&lt;br/&gt;GPU KV block&quot;] &lt;--&gt;|&quot;GPU 数据交换；依传输模式&quot;| L1

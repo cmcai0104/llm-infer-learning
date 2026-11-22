@@ -187,7 +187,8 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <li>KV 量化的 scale、对齐与元数据，不仅是 dtype 字节数。</li>
 <li>Full/SWA 混合、跨层 KV 共享、MLA、Mamba 状态等特殊模型。</li>
 </ul>
-<p>对异构层，应按每层真实缓存状态求和。MLA 的 latent cache 不能直接代入普通 Hkv 公式；SWA 可只需窗口内状态，但实际回收与 prefix 复用规则仍由实现决定。依据：V5。</p>
+<p>对异构层，应按每层真实的缓存状态求和。MLA 的 latent cache 不能直接代入普通的 Hkv 公式；SWA 可以只保存窗口内的状态，但实际的回收与前缀复用规则仍由实现决定。MLA、滑窗和混合状态的逐项算例见<a href="../../model-variants.html">复杂模型与 KV 存储</a>。vLLM 怎样为不同注意力类型分组管理，官方文档的描述见 Hybrid KV Cache Manager 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V5</a>）。</p>
+
 <h2 id="4-vllm-的分页管理">4. vLLM 的分页管理</h2>
 <p>vLLM 用固定粒度的 block 管理 KV，让逻辑连续序列映射到物理非连续内存。</p>
 <p>核心对象可以从概念上分成：</p>
@@ -258,7 +259,8 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 </tbody>
 </table></div>
 <p>tokenizer 与 chat template 应固定，它们决定实际 token 序列。temperature/top-p 通常不改变已给定 token 前缀的 forward，因此不必机械地将所有采样参数放入 KV key；应区分计算相关配置与输出选择策略。</p>
-<p>哈希冲突处理、强 hash、命名空间和访问控制都重要，不能把普通 hash 当作权限系统。依据：V4。</p>
+<p>哈希冲突处理、强 hash、命名空间和访问控制都很重要，不能把普通 hash 当作权限系统。块 hash 的构造与淘汰顺序见<a href="../../block-manager.html">块管理器深入</a>；官方文档的描述见 Automatic Prefix Caching 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V4</a>）。</p>
+
 <h2 id="6-三个框架分别负责什么">6. 三个框架分别负责什么</h2>
 <h3 id="d11可组合的框架关系">D11：可组合的框架关系</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TD
@@ -308,7 +310,8 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 </tr>
 </tbody>
 </table></div>
-<p>依据：V6～V8、L1～L6、M1～M6、P3。</p>
+<p>本库中对应的深页：vLLM connector 接口见<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html#r10-外部-kv-connector语义与同步的接口">源码精读 R10</a>，LMCache 见<a href="../lmcache/internals.html">LMCache 架构与源码主线</a>，Mooncake Store 见<a href="../../../04-storage/implementations/mooncake/internals.html">Store 内核</a>。各组件的官方文档与论文见资料索引：<a href="../../../08-career/implementations/vllm/references.html#2-vllm">vLLM</a>（connector 接口 V6、PD 分离 V7、MooncakeStoreConnector V8）、<a href="../../../08-career/implementations/vllm/references.html#3-lmcache">LMCache</a>（L1–L6）、<a href="../../../08-career/implementations/vllm/references.html#4-mooncake">Mooncake</a>（M1–M6）、<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">Mooncake 论文</a>（P3）。</p>
+
 <h2 id="7-为什么需要-gpu-之外的缓存">7. 为什么需要 GPU 之外的缓存</h2>
 <p>HBM 很快但容量昂贵。当会话暂时不活跃、长文档之后还会被访问，或者同一前缀会流向其他实例时，把可复用 KV 留在 CPU/SSD/远端池中，可能比下次重新 Prefill 更划算。</p>
 <p>需要同时考虑三种成本：</p>
@@ -332,7 +335,7 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <p>本地 APC 与 LMCache 可能共同覆盖一个 prompt，但不能把二者命中率直接相加：外部缓存查询通常针对本地未覆盖部分，分母可能不同。</p>
 <h3 id="82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</h3>
 <p>历史进程内集成把较多缓存管理逻辑放在引擎进程中。官方部分页面已将其标记 deprecated，并引导使用 MP；MP 用独立服务管理缓存，可服务同节点多个引擎实例。</p>
-<p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对；不能把旧 <code>LMCacheConnectorV1</code> 配置与新的 <code>LMCacheMPConnector</code>/server 参数任意拼接。</p>
+
 <p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对；不能把旧 <code>LMCacheConnectorV1</code> 配置与新的 <code>LMCacheMPConnector</code>/server 参数任意拼接。</p>
 <p>按本项目两个新基线（vLLM <code>dadf740edf</code>、LMCache <code>bcafb031</code>）对照源码，旧路线已经接不上：</p>
 <ol>
@@ -369,18 +372,9 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 </code></pre></details></figure><p>控制消息传输与大块 KV 搬运不是一回事。不能仅因为使用 ZMQ/gRPC，就推断 GPU KV 必须作为普通 RPC 字节流复制。实际 GPU 数据路径可涉及 CUDA IPC、专用传输机制和 pinned memory，依版本/模式而定。</p>
 <p>MP 的 L1 通常是 CPU DRAM，官方也介绍 GDS 等变体；L2 的“外部/次级”名称不保证重启后持久。DRAM 池、临时 NVMe slab、持久文件系统具有不同恢复能力。</p>
 <h3 id="83-chunk-与-vllm-block">8.3 chunk 与 vLLM block</h3>
-<p>vLLM block 侧重设备执行分配；LMCache chunk 侧重缓存索引、传输和存储。二者不必一比一。</p>
-<p>用前面的 128 KiB/token 模型举例，忽略分片与开销：</p>
-<pre><code class="language-text">16-token block 的全层 KV 数据量约为 2 MiB
-256-token chunk 的全层 KV 数据量约为 32 MiB
-一个 chunk 可覆盖 16 个这种 block
-</code></pre>
-<p>这只是粒度例子，不是默认配置，也不表示全层 KV 必然连续放在一块物理内存中。混合模型可能有多个 KV groups，实际 chunk 需要满足几何对齐；MP 提供相应协商机制。依据：L7。</p>
-<ul>
-<li>chunk 太小：元数据、hash、RPC、锁和小 IO 比例增加。</li>
-<li>chunk 太大：短公共前缀难命中，搬运无用数据，首批可用时间可能更长。</li>
-<li>最佳粒度依赖模型、请求分布、存储介质、并发和对齐条件。</li>
-</ul>
+<p>vLLM block 是设备侧的分配单位，LMCache chunk 是缓存索引、传输和存储的单位，二者不必一一对应。用前面的 128 KiB/token 模型举例：当前基线的默认块大小为 64 token（未显式指定 <code>--block-size</code> 时，注意力后端可能会调整），LMCache 默认 chunk 为 256 token，忽略分片与开销。一个 block 的全层 KV 是 64 × 128 KiB = 8 MiB，一个 chunk 是 256 × 128 KiB = 32 MiB，一个 chunk 覆盖 4 个 block。LMCache MP connector 要求外部命中数是“每个 chunk 的块数 × 块大小”的整数倍（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:776-779</code>），所以本例的命中总是以 256 token 为单位。</p>
+<p>这并不表示全层 KV 一定连续放在一块物理内存中。混合模型可能有多个 KV group，chunk 需要满足各组的几何对齐；MP 启动时会协商出实际的 chunk 大小，可能向上调整。官方文档的描述见 Chunk-Size Negotiation（<a href="../../../08-career/implementations/vllm/references.html#3-lmcache">资料索引 L7</a>），源码层面的说明见<a href="../lmcache/internals.html#4-key-chunk-和-group">LMCache 内核 §4</a>。</p>
+<p>chunk 太小，元数据、hash、RPC、锁和小 I/O 的比例都会上升：同样 8K token，chunk 从 256 改成 64，对象数就从 32 个变成 128 个（还要再乘以 rank 数）。chunk 太大，短的公共前缀难以命中，尾部不满一个 chunk 的部分不能复用，搬运的无用数据会增多，首批数据可用的时间也可能变长。最佳粒度取决于模型、请求分布、存储介质、并发和对齐条件。</p>
 <h3 id="84-layerwise-与异步重叠">8.4 layerwise 与异步重叠</h3>
 <p>不必总等所有层 KV 都加载完才开始任何计算。适用实现可以先加载第 0 层、执行该层，并同时加载后续层；保存也可按层流水。</p>
 <h3 id="d13逐层加载与计算的依赖示意">D13：逐层加载与计算的依赖示意</h3>
@@ -393,7 +387,8 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
     L2 --&gt; C2[&quot;计算层2&quot;]
     C1 --&gt; C2
 </code></pre></details></figure><p>同层计算必须等待本层所需 KV；不同层的加载和计算才可能重叠。收益受共享 HBM/PCIe 带宽、计算时间和同步粒度限制，并非“异步就免费”。</p>
-<p>历史 layerwise 路径与 CUDA Graph 的兼容性有限制，例如某些 connector 要求 piecewise capture。MP 与历史实现应分别核对，不能把一套实现的 hook 行为当作另一套的保证。依据：L9、V13。</p>
+<p>历史 layerwise 路径与 CUDA Graph 的兼容性有限制，例如某些 connector 要求 piecewise capture。MP 与历史实现要分别核对，不能把一套实现的 hook 行为当作另一套的保证。在接口层面，逐层等待发生在 worker 侧每层 attention 计算之前调用的 <code>wait_for_layer_load()</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:381-393</code>）；某个 connector 是否真的按层加载，要看它怎样实现这个接口。历史路径的官方文档描述见 LMCache Layerwise Transfer（Legacy）与 vLLM LMCache Connector API（<a href="../../../08-career/implementations/vllm/references.html#3-lmcache">资料索引 L9</a>、<a href="../../../08-career/implementations/vllm/references.html#2-vllm">V13</a>）。</p>
+
 <h3 id="85-cacheblend为什么单独讨论">8.5 CacheBlend：为什么单独讨论</h3>
 <p>假设原来计算过文档 B；新请求变成 <code>[系统提示, 文档 A, 文档 B, 问题]</code>。B 前面的上下文发生了变化，它的深层 KV 通常不再与单独计算 B 时一致；仅修正 RoPE 位置也不能恢复缺失的上下文交互。</p>
 <p>CacheBlend 尝试复用非前缀片段，同时对部分 token 的 KV 做选择性重计算，并可重叠取回与计算。这属于带质量权衡的优化：</p>
@@ -403,72 +398,18 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <li>应对目标任务测量质量、TTFT、重算比例和失败案例。</li>
 <li>同一字符串单独 tokenize 与拼接后 tokenize 可能不同，必须确认实际 token 输入。</li>
 </ul>
-<p>普通精确前缀复用与 CacheBlend 应分别做实验。依据：L8、P4。</p>
-<h2 id="9-mooncake-transfer-engine">9. Mooncake Transfer Engine</h2>
-<p>Transfer Engine 是嵌入数据生产者/消费者进程的数据移动基础设施。核心概念：</p>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>概念</th>
-<th>作用</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Segment</td>
-<td>命名可访问的地址空间；不代表整个地址空间都已注册可传输</td>
-</tr>
-<tr>
-<td>Buffer 注册</td>
-<td>声明可传输的内存区域、地址与相关访问/设备信息</td>
-</tr>
-<tr>
-<td>BatchTransfer</td>
-<td>批量提交多个地址范围的异步 read/write</td>
-</tr>
-<tr>
-<td>Transport</td>
-<td>实际搬运路径，如适用环境中的 RDMA、TCP、NVLink 等</td>
-</tr>
-<tr>
-<td>元数据发现</td>
-<td>获取远端 segment、buffer、endpoint 等连接信息</td>
-</tr>
-</tbody>
-</table></div>
-<p>要重点理解：</p>
-<ul>
-<li><strong>RDMA</strong>：减少远端 CPU 参与数据拷贝，不消除网络传输和拥塞。</li>
-<li><strong>GPUDirect RDMA</strong>：适用配置下让 NIC 访问 GPU 内存，减少 CPU staging；依赖 GPU/NIC/驱动/拓扑支持。</li>
-<li><strong>零拷贝</strong>：通常指减少中间副本，不等于没有设备读写、传输或注册成本。</li>
-<li><strong>多 NIC</strong>：需要正确映射 GPU、NUMA 与 NIC；标称带宽不能直接相加当作应用吞吐。</li>
-<li><strong>异步完成</strong>：提交成功不是数据已到达且可消费；源内存必须保持有效直到约定完成。</li>
-</ul>
-<p>Transfer Engine 本身不负责理解“这个 token 前缀与某模型是否兼容”。这由引擎、connector 或上层缓存负责。依据：M1、M2。</p>
-<h2 id="10-mooncake-store">10. Mooncake Store</h2>
-<p>Store 在传输基础上管理命名对象、存储位置、容量和生命周期。对 KV 场景，上层通常用 token/模型相关身份构造对象 key；不要误以为 Store 会自动解析所有模型语义。</p>
-<h3 id="d14元数据面与数据面">D14：元数据面与数据面</h3>
-<figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
-    C[&quot;请求方 Client / Connector&quot;] --&gt;|&quot;查找、分配、提交、租约&quot;| M[&quot;Master / 元数据服务&quot;]
-    M --&gt;|&quot;对象位置、replica描述、读租约&quot;| C
-    C &lt;--&gt;|&quot;KV payload：Transfer Engine&quot;| A[&quot;存储 Client A：注册内存 / 适用存储&quot;]
-    C &lt;--&gt;|&quot;KV payload：Transfer Engine&quot;| B[&quot;存储 Client B：注册内存 / 适用存储&quot;]
-    A -.-&gt;|&quot;容量、对象和健康信息&quot;| M
-    B -.-&gt;|&quot;容量、对象和健康信息&quot;| M
-</code></pre></details></figure><p>大块 KV payload 不应绕行 Master。Master 提供位置和管理信息，客户端按描述直接访问数据。Transfer Engine 用于发现连接的元数据服务与 Store 对象 Master 也是不同职责，部署时不能混为一个配置项。依据：M3、M4。</p>
-<h3 id="写入与发布">写入与发布</h3>
-<p>概念上需要“预留位置 → 写入数据 → 完成确认 → 发布可读状态”。只发布 key、数据尚未完整落到可读位置，会导致部分对象被读取。</p>
-<p>Store 文档描述不可变对象及完整读语义；具体多副本策略和保证以版本为准。单对象成功不等于一个请求的所有层、rank 或多个 chunks 都已就绪，上层仍需检查完整集合。</p>
-<h3 id="读取与租约">读取与租约</h3>
-<p>Get 先获取对象位置和读保护，再执行数据读取。读取期间若对象被驱逐或其内存被重用，会出现读错数据的风险，因此需要 lease/pin 等机制。</p>
-<p>lease 是有期限的使用权，不是永久锁。官方文档说明租约过期导致读取失败时应防止返回潜在损坏数据。超时时间要匹配对象大小、排队和网络状态，不能照搬固定常数。</p>
-<h3 id="复制持久化与失败">复制、持久化与失败</h3>
-<ul>
-<li>多副本可提高可用性和分散热点，但增加保存带宽与容量；实际复制可能是 best effort。</li>
-<li>DRAM 存储节点宕机可能丢缓存；是否能恢复取决于剩余副本、元数据和持久介质。</li>
-<li>SSD/文件系统后端不自动保证任意崩溃情形下的完整恢复，仍需元数据与提交协议配合。</li>
-<li>KV 是可重算数据，但故障期间的重算可能压垮 Prefill，所以还需要 admission 和退避。</li>
-</ul>
+<p>普通的精确前缀复用和 CacheBlend 要分别做实验。CacheBlend 的官方文档与论文见资料索引（<a href="../../../08-career/implementations/vllm/references.html#3-lmcache">L8</a>、<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">P4</a>）。</p>
+
+<h2 id="9-mooncake-transfer-engine">9. Mooncake：本页只看接口边界</h2>
+<p>本页定位：Mooncake 的 Transfer Engine（TE）与 Store 在 04、05 主题里有专门的深页，这里只交代 vLLM 接入时需要知道的边界。TE 嵌在数据的生产者和消费者进程里，负责在已注册的内存之间搬运字节：先注册 buffer，再批量提交异步读写，然后按完成状态判断是否搬完。提交成功不等于数据已经到达，源内存要一直保持有效，直到约定的完成时刻。Store 在 TE 之上管理命名对象：Master 只给出位置、副本和读租约，大块 payload 由客户端经 TE 直接读写，不经过 Master；写入要经过“预留 → 写完 → 发布”三步才对读者可见；读租约是有期限的保护，租约到期后的读取结果不能当作成功使用。两者都不理解 token 前缀与模型是否兼容，这由引擎、connector 或 LMCache 负责。展开阅读：<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html#执行与资源生命周期">TE 的执行与资源生命周期</a>、<a href="../../../04-storage/implementations/mooncake/internals.html#35-一步步看对象的一生">Store 中一个对象的一生</a>、<a href="../../../04-storage/implementations/mooncake/internals.html#6-leasettlsoft-pinhard-pin">租约与 pin</a>、<a href="../../../04-storage/implementations/mooncake/internals.html#10-错误处理与-ha">错误处理与 HA</a>；官方文档见<a href="../../../08-career/implementations/vllm/references.html#4-mooncake">资料索引 M1–M4</a>。</p>
+<h2 id="10-mooncake-store">10. connector 的完成语义：vLLM 怎样知道 KV 可用、可释放</h2>
+
+<p>无论后端是 LMCache 还是 Mooncake Store，vLLM 都只通过 KV connector 接口知道三件事：外部能补多少 token，加载什么时候结束，源块什么时候可以释放。接口分在两侧：调度侧在调度器进程里记账，执行侧在 worker 里真正搬数据（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py</code>）。</p>
+<p><strong>命中是“承诺”，不是“完成”。</strong>调度侧的 <code>get_num_new_matched_tokens()</code> 返回两个值：一是外部可加载的 token 数（<code>None</code> 表示还没查完，调度器下一轮再问），二是是否异步加载。接口要求只报告“此刻确实能加载”的最长前缀（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:548-580</code>）。调度器据此分配块后，调用 <code>update_state_after_alloc()</code> 登记目标块（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:600-624</code>），但这时数据还没有到。</p>
+<p><strong>能否使用，由执行侧的完成事件决定。</strong>worker 在 forward 之前调用 <code>start_load_kv()</code> 发起加载，在每层 attention 计算之前调用 <code>wait_for_layer_load()</code> 等待本层数据就绪（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:365-393</code>）。异步加载走另一条路：请求停在 <code>WAITING_FOR_REMOTE_KVS</code>，直到 worker 在 <code>get_finished()</code> 里把它报为接收结束（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:430-446</code>）。失败也必须报为接收结束，失败块的 ID 由 <code>get_block_ids_with_load_errors()</code> 在同一轮或更早上报（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:458-476</code>）。调度器据此把进度截到第一个失败块，后续处理见<a href="../../../02-runtime/implementations/vllm/architecture.html#7-外部缓存如何加入运行链路">vLLM 设计图 §7</a>。</p>
+<p><strong>能否释放，由保存侧的完成事件决定。</strong>请求结束时，调度器在归还块之前恰好调用一次 <code>request_finished()</code>。connector 返回 True，表示还在异步保存或发送，块要等该请求出现在 <code>get_finished()</code> 的发送集合中才归还（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:675-694</code>）。<code>wait_for_save()</code> 的约定是：异步保存必须保住源块，直到完成被上报；否则就要在返回前等保存完成（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:418-428</code>）。</p>
+<p>用一个数字说明为什么这三步不能合并：8K 前缀为 1 GiB，网络有效带宽 20 GiB/s，H2D 25 GiB/s。查询回执只是一次控制面往返，而数据真正可读还要再等约 50 + 40 = 90 ms（串行、无重叠，口径同<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#7-专家应审查的资源预算">联合链路 §7</a>）。把“查询命中”当成“数据就绪”，就会在这 90 ms 里读到还没写完的块。</p>
+
 <h2 id="11-集成路线怎么选">11. 集成路线怎么选</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -533,7 +474,8 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 </code></pre></details></figure><p>P2P、push/pull、Store 中转的具体握手不同，最后两步也可能与 Decode 并行；图强调的是所有权而非固定顺序。首 token 由哪端返回、是否传递采样结果、哪些尾部 token 需重算，由 connector/服务实现决定。</p>
 <p>除了 KV，还要对齐 prompt token IDs、位置、模型/adapter、层/head/rank、KV dtype/layout、已计算长度，以及实现要求的输出/采样状态。</p>
 <p>P 和 D 的 TP 数不同，常常需要 reshard/重排或特定支持，不能直接把指针发过去。用同模型名字和相同 dtype 不足以证明字节兼容。</p>
-<p>PD 不保证提升原始吞吐：增加了 KV 传输和协调成本。应比较在相同资源、工作负载和 TTFT/TPOT 目标下的 Goodput，并计入缓存与网络成本。依据：V7、P2、P3。</p>
+<p>PD 分离不保证提升原始吞吐，因为它增加了 KV 传输和协调的成本。应在相同资源、工作负载和 TTFT/TPOT 目标下比较 Goodput，并把缓存与网络成本算进去。交接协议与失败语义的展开见<a href="../../../05-transfer/pd-handoff.html">PD 分离中的 KV 交接</a>；官方文档与论文见资料索引 <a href="../../../08-career/implementations/vllm/references.html#2-vllm">V7</a>、<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">P2、P3</a>。</p>
+
 <h2 id="13-取回缓存还是重新计算">13. 取回缓存还是重新计算</h2>
 <p>定义：</p>
 <pre><code class="language-text">T_recompute：在当前负载下重算可复用前缀的增量时间
@@ -718,7 +660,7 @@ T_load - T_overlap &lt; T_recompute
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-首先区分四种缓存">1. 首先区分四种“缓存”</a><a class="level-2" href="#2-kv-cache-的数学含义">2. KV Cache 的数学含义</a><a class="level-2" href="#3-如何算容量">3. 如何算容量</a><a class="level-3" href="#计算例子">计算例子</a><a class="level-3" href="#从逻辑容量到物理容量">从逻辑容量到物理容量</a><a class="level-2" href="#4-vllm-的分页管理">4. vLLM 的分页管理</a><a class="level-3" href="#d10本地-block-的概念生命周期">D10：本地 block 的概念生命周期</a><a class="level-2" href="#5-prefix-cache-的正确性条件">5. Prefix Cache 的正确性条件</a><a class="level-2" href="#6-三个框架分别负责什么">6. 三个框架分别负责什么</a><a class="level-3" href="#d11可组合的框架关系">D11：可组合的框架关系</a><a class="level-2" href="#7-为什么需要-gpu-之外的缓存">7. 为什么需要 GPU 之外的缓存</a><a class="level-2" href="#8-lmcache从引擎语义到分层存储">8. LMCache：从引擎语义到分层存储</a><a class="level-3" href="#81-基本链路">8.1 基本链路</a><a class="level-3" href="#82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</a><a class="level-3" href="#d12lmcache-mp-架构">D12：LMCache MP 架构</a><a class="level-3" href="#83-chunk-与-vllm-block">8.3 chunk 与 vLLM block</a><a class="level-3" href="#84-layerwise-与异步重叠">8.4 layerwise 与异步重叠</a><a class="level-3" href="#d13逐层加载与计算的依赖示意">D13：逐层加载与计算的依赖示意</a><a class="level-3" href="#85-cacheblend为什么单独讨论">8.5 CacheBlend：为什么单独讨论</a><a class="level-2" href="#9-mooncake-transfer-engine">9. Mooncake Transfer Engine</a><a class="level-2" href="#10-mooncake-store">10. Mooncake Store</a><a class="level-3" href="#d14元数据面与数据面">D14：元数据面与数据面</a><a class="level-3" href="#写入与发布">写入与发布</a><a class="level-3" href="#读取与租约">读取与租约</a><a class="level-3" href="#复制持久化与失败">复制、持久化与失败</a><a class="level-2" href="#11-集成路线怎么选">11. 集成路线怎么选</a><a class="level-2" href="#12-pd-分离中的-kv-交接">12. PD 分离中的 KV 交接</a><a class="level-3" href="#d15prefill-到-decode-的安全交接">D15：Prefill 到 Decode 的安全交接</a><a class="level-2" href="#13-取回缓存还是重新计算">13. 取回缓存还是重新计算</a><a class="level-2" href="#14-缓存路由与调度">14. 缓存路由与调度</a><a class="level-2" href="#15-正确性与故障清单">15. 正确性与故障清单</a><a class="level-2" href="#16-专项需要观察的指标">16. 专项需要观察的指标</a><a class="level-2" href="#17-推荐的源码追踪问题">17. 推荐的源码追踪问题</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-首先区分四种缓存">1. 首先区分四种“缓存”</a><a class="level-2" href="#2-kv-cache-的数学含义">2. KV Cache 的数学含义</a><a class="level-2" href="#3-如何算容量">3. 如何算容量</a><a class="level-3" href="#计算例子">计算例子</a><a class="level-3" href="#从逻辑容量到物理容量">从逻辑容量到物理容量</a><a class="level-2" href="#4-vllm-的分页管理">4. vLLM 的分页管理</a><a class="level-3" href="#d10本地-block-的概念生命周期">D10：本地 block 的概念生命周期</a><a class="level-2" href="#5-prefix-cache-的正确性条件">5. Prefix Cache 的正确性条件</a><a class="level-2" href="#6-三个框架分别负责什么">6. 三个框架分别负责什么</a><a class="level-3" href="#d11可组合的框架关系">D11：可组合的框架关系</a><a class="level-2" href="#7-为什么需要-gpu-之外的缓存">7. 为什么需要 GPU 之外的缓存</a><a class="level-2" href="#8-lmcache从引擎语义到分层存储">8. LMCache：从引擎语义到分层存储</a><a class="level-3" href="#81-基本链路">8.1 基本链路</a><a class="level-3" href="#82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</a><a class="level-3" href="#d12lmcache-mp-架构">D12：LMCache MP 架构</a><a class="level-3" href="#83-chunk-与-vllm-block">8.3 chunk 与 vLLM block</a><a class="level-3" href="#84-layerwise-与异步重叠">8.4 layerwise 与异步重叠</a><a class="level-3" href="#d13逐层加载与计算的依赖示意">D13：逐层加载与计算的依赖示意</a><a class="level-3" href="#85-cacheblend为什么单独讨论">8.5 CacheBlend：为什么单独讨论</a><a class="level-2" href="#9-mooncake-transfer-engine">9. Mooncake：本页只看接口边界</a><a class="level-2" href="#10-mooncake-store">10. connector 的完成语义：vLLM 怎样知道 KV 可用、可释放</a><a class="level-2" href="#11-集成路线怎么选">11. 集成路线怎么选</a><a class="level-2" href="#12-pd-分离中的-kv-交接">12. PD 分离中的 KV 交接</a><a class="level-3" href="#d15prefill-到-decode-的安全交接">D15：Prefill 到 Decode 的安全交接</a><a class="level-2" href="#13-取回缓存还是重新计算">13. 取回缓存还是重新计算</a><a class="level-2" href="#14-缓存路由与调度">14. 缓存路由与调度</a><a class="level-2" href="#15-正确性与故障清单">15. 正确性与故障清单</a><a class="level-2" href="#16-专项需要观察的指标">16. 专项需要观察的指标</a><a class="level-2" href="#17-推荐的源码追踪问题">17. 推荐的源码追踪问题</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -429,23 +429,39 @@
     participant W as Connector执行侧
     participant X as LMCache或其他后端
     participant G as GPU执行
-    S-&gt;&gt;C: 查找本地未覆盖的可复用token
+    S-&gt;&gt;C: get_num_new_matched_tokens（本地命中按块对齐后的长度）
     C-&gt;&gt;X: 查询兼容的缓存对象
     X--&gt;&gt;C: 命中范围或未命中
-    C--&gt;&gt;S: 候选复用长度与加载状态
-    S-&gt;&gt;K: 预留目标blocks
-    S-&gt;&gt;W: 下发加载元数据
+    C--&gt;&gt;S: 外部可加载token数与是否异步（None表示稍后再查）
+    Note over S,C: 返回0即miss，不进入后续步骤
+    S-&gt;&gt;K: allocate_slots 预留目标blocks（异步时暂不登记进前缀缓存）
+    S-&gt;&gt;C: update_state_after_alloc 登记block ID
+    S-&gt;&gt;W: 随调度输出下发加载元数据
     W-&gt;&gt;X: 取回KV
     X--&gt;&gt;W: 数据传输与完成通知
-    W--&gt;&gt;S: 加载完成或失败
-    alt 加载成功
-        S-&gt;&gt;G: 允许执行依赖该KV的计算
-    else miss或加载失败
-        S-&gt;&gt;S: 撤销无效复用状态
-        S-&gt;&gt;G: 按支持的路径重算或终止请求
+    W--&gt;&gt;S: finished_recving 与失败块集合（同一轮或更早）
+    alt 全部块加载成功
+        S-&gt;&gt;K: 把已加载块登记进前缀缓存
+        S-&gt;&gt;S: 请求回到WAITING（被抢占过则为PREEMPTED）
+        S-&gt;&gt;G: 下轮只算未覆盖部分
+    else 部分或全部块加载失败
+        S-&gt;&gt;S: num_computed_tokens 截到第一个失败块
+        S-&gt;&gt;S: fail（默认）以FINISHED_ERROR结束并返回错误输出，recompute 留待下轮从截断点重算
     end
     Note over W,G: layerwise实现可按层等待；并非全部传输都阻塞整个引擎
-</code></pre></details></figure><p>调度侧回答“哪些 token 可以复用、目标 blocks 在哪里”，执行侧完成实际搬运和同步。<strong>lookup 命中不是 GPU 数据 ready</strong>。异步加载时，其他请求可能继续运行。准确接口见 V6。</p>
+</code></pre></details></figure>
+<p>调度侧回答“哪些 token 可以复用、目标 blocks 在哪里”，执行侧完成实际的搬运和同步。<strong>lookup 命中并不代表 GPU 上的数据已经 ready</strong>：异步加载期间，请求处于 <code>WAITING_FOR_REMOTE_KVS</code>，本轮不安排计算，其他请求照常运行。下面按当前基线（vLLM <code>dadf740edf</code>）的源码，把图中每一步落实到调度器的状态变化上，重点说明 alt 分支里的“撤销复用”到底撤销了什么。各接口的逐个解释见<a href="request-walkthrough.html#r10-外部-kv-connector语义与同步的接口">源码精读 R10</a>。</p>
+
+<p><strong>查询阶段（第 1–4 步）有三种结果。</strong>调度器先算出本地前缀命中，按块对齐后交给 connector 的 <code>get_num_new_matched_tokens()</code>（<code>vllm/v1/core/sched/scheduler.py:1133-1153</code>）。返回 <code>None</code> 表示 connector 还没查完，这个请求本轮跳过，下一轮再问（<code>vllm/v1/core/sched/scheduler.py:1157-1162</code>）；LMCache MP 在查询结果就绪前都返回 <code>None</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:763-771</code>）。返回 0 就是 miss，调度器按普通请求处理，后面的预留和加载都不会发生，所以 miss 不需要“撤销”。返回正数时，第二个返回值说明是否异步加载。</p>
+<p><strong>预留阶段（第 5–6 步）先记账，再搬数据。</strong>调度器把本地命中和外部命中之和记为进度，即 <code>num_computed_tokens</code> = 本地 + 外部（<code>vllm/v1/core/sched/scheduler.py:1227-1230</code>），并为外部 token 分配块。异步加载时传入 <code>delay_cache_blocks=True</code>，这些块暂时不登记进前缀缓存，别的请求查不到它们（<code>vllm/v1/core/sched/scheduler.py:1472-1489</code>）。如果块不够，<code>allocate_slots()</code> 返回 <code>None</code>，调度器停止本轮放行（<code>vllm/v1/core/sched/scheduler.py:1491-1498</code>）。此时还没有调用 <code>update_state_after_alloc()</code>，调度器这边没有需要撤销的状态，下一轮重新查询；connector 那边已提交的查询怎样处理，由各实现决定，本页未核。分配成功后才登记 block ID（<code>vllm/v1/core/sched/scheduler.py:1519-1523</code>），异步请求随即进入 <code>WAITING_FOR_REMOTE_KVS</code>。源码注释写明，这时的进度只是预先记下，接收结束前不会被使用，加载出错时会被重新设置（<code>vllm/v1/core/sched/scheduler.py:1551-1577</code>）。</p>
+<p><strong>完成阶段（第 10 步）：成功和失败走同一个出口。</strong>按接口约定，异步加载即使失败，worker 也必须把请求报为接收结束，失败块集合要在同一轮或更早上报（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:458-476</code>）。调度器处理一轮输出时，先处理失败，再处理接收结束（<code>vllm/v1/core/sched/scheduler.py:2285-2299</code>、<code>vllm/v1/core/sched/scheduler.py:2598-2600</code>）。</p>
+<p><strong>alt 分支里的“撤销无效复用状态”，具体是三件事。</strong></p>
+<ol>
+<li><strong>改计数。</strong>调度器在请求已持有的块中找出第一个失败块，把 <code>num_computed_tokens</code> 截到这个块的起点，即“失败块索引 × 块大小”（<code>vllm/v1/core/sched/scheduler.py:3719-3767</code>）。例如块大小为 64、第一个失败块的索引为 6 时，进度从预记的 768 截为 384。按块上报失败只支持单个 KV cache group；多 group 模型必须按请求上报失败，进度直接归零（<code>vllm/v1/core/sched/scheduler.py:3785-3818</code>）。</li>
+<li><strong>处理已预留的块。</strong>处理方式取决于 <code>kv_load_failure_policy</code>，默认为 <code>fail</code>（<code>vllm/config/kv_transfer.py:117-120</code>）。<code>fail</code> 时，请求以 <code>FINISHED_ERROR</code> 结束（<code>vllm/v1/core/sched/scheduler.py:2575-2596</code>），块在同一次处理到接收结束时归还（<code>vllm/v1/core/sched/scheduler.py:3665-3675</code>）；开启异步调度时，还要等步序栅栏（<code>vllm/v1/core/sched/scheduler.py:3164-3180</code>）。<code>recompute</code> 时块不归还：下一轮提升请求时，只把截断点之前的块登记进前缀缓存，截断点为 0 时则释放全部块（<code>vllm/v1/core/sched/scheduler.py:3571-3592</code>）。之后请求回到 <code>WAITING</code>（此前被抢占过的请求则回到 <code>PREEMPTED</code>，<code>vllm/v1/core/sched/scheduler.py:3626-3629</code>），从截断点继续 Prefill（<code>vllm/v1/core/sched/scheduler.py:3614-3629</code>）。</li>
+<li><strong>防止重算与迟到的写入争用同一块。</strong>在异步路径上，重算只会发生在请求被提升之后，而提升要求请求已经出现在接收结束集合里（<code>vllm/v1/core/sched/scheduler.py:3617-3624</code>），也就是 connector 已经宣布这次加载结束。同步加载不进入 <code>WAITING_FOR_REMOTE_KVS</code>，而是在本轮 forward 中边加载边计算。它的失败在本轮输出里上报，调度器先丢弃这一轮的结果（<code>vllm/v1/core/sched/scheduler.py:2322-2324</code>），再按策略分支：<code>recompute</code> 下，请求留在运行队列，下一轮从截断点重算（<code>vllm/v1/core/sched/scheduler.py:3877-3880</code>）；默认的 <code>fail</code> 下，请求同样在本轮以 <code>FINISHED_ERROR</code> 结束（<code>vllm/v1/core/sched/scheduler.py:2575-2596</code>）。前缀缓存淘汰只针对同步加载。原因在于分配方式不同：异步加载分配块时延迟登记（<code>delay_cache_blocks=True</code>），块还不在前缀缓存里；同步加载分配时不延迟，块在分配时就已登记进前缀缓存（<code>vllm/v1/core/kv_cache_manager.py:633-645</code>）。所以在 <code>fail</code> 策略下，调度器要把同步加载的失败块及其后续块从前缀缓存中淘汰，避免别的请求命中坏数据；<code>recompute</code> 下不淘汰，这些块留待重算原地覆写，并继续供共享它们的请求使用（<code>vllm/v1/core/sched/scheduler.py:3822-3857</code>）。调度器自己不计时；“宣布结束”是否等于物理写入已经停止，要看 connector 的实现。</li>
+</ol>
+<p>在 LMCache MP 下，一条请求从命中、截断到报错或重算的完整时间线（含数字与 LMCache 侧行号），以及加载期间取消的情形，见<a href="request-walkthrough.html#fail-load-timeline">源码精读：失败时间线 A</a> 与<a href="request-walkthrough.html#fail-cancel-timeline">时间线 B</a>，这里不再重复。</p>
 <h2 id="8-多卡部署">8. 多卡部署</h2>
 <h3 id="d08两个稠密模型副本每副本-tp2-的示意">D08：两个稠密模型副本，每副本 TP=2 的示意</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB

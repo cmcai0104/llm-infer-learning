@@ -198,9 +198,10 @@
 <p>LMCache 可以用 Mooncake Store 后端。应画清所选路径，避免双重管理和错误配置。</p>
 <h2 id="三系统性能与工程判断">三、系统、性能与工程判断</h2>
 <h3 id="25-当前-sglang-能同时开-hicache-与-lmcache-吗">25. 当前 SGLang 能同时开 HiCache 与 LMCache 吗？</h3>
-<p>本手册对应工作区明确互斥。</p>
-<p>当前 LMCache 集成还限制投机解码、Attention DP、DCP&gt;1、streaming session、PD 等组合。答案应附版本范围，以实际校验代码为准，而非把它说成永久限制。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/arg_groups/kv_cache_hook.py">校验源码</a></p>
+<p>不能。按 SGLang 当前基线 <code>8f44124e60</code> 的参数校验，同时设置 <code>--enable-lmcache</code> 和 <code>--enable-hierarchical-cache</code> 时，启动阶段会直接报错，提示两者 mutually exclusive（<code>python/sglang/srt/arg_groups/kv_cache_hook.py:532-537</code>）。</p>
+<p>同一段校验还要求开启 radix cache，并拒绝以下组合：<code>--enable-unified-cache-external-linker</code>、投机解码、Attention DP、<code>--dcp-size</code> &gt; 1、streaming session、<code>--hicache-host-memory-mode=buffer_only</code>，以及 PD 分离（只支持 Prefill 与 Decode 在同一实例上）（<code>python/sglang/srt/arg_groups/kv_cache_hook.py:538-573</code>）。此外，LMCache 也不能与 <code>--enable-prefill-weight-versions</code>、<code>--enable-unified-memory</code> 同时使用（<code>python/sglang/srt/arg_groups/kv_cache_hook.py:458-462</code>、<code>python/sglang/srt/arg_groups/kv_cache_hook.py:679-683</code>）。其中投机解码、Attention DP、DCP、streaming session 和 PD 这几项以 <code>NotImplementedError</code> 报出，表示“尚未实现”，不是设计上的永久限制。回答时应注明版本，并以校验代码为准。</p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/arg_groups/kv_cache_hook.py#L532-L573">校验源码（固定到 8f44124e60）</a></p>
+
 <h3 id="26-命中率提高ttft-为什么变差">26. 命中率提高，TTFT 为什么变差？</h3>
 <p>远端查询、排队、传输、H2D、布局转换和同步可能超过省下的计算；也可能存在无效预取、队头阻塞或争用。</p>
 <p>分层统计命中来源、少算 token、传输字节和关键路径时间。缓存收益不应只用命中率衡量。</p>

@@ -233,6 +233,8 @@
 <li>拷贝真正完成后才发布到 L1，之前对读者不可见。</li>
 <li>只能保存引擎声明已经算完的有效 token 范围。尾部不满一个 chunk 的部分、Decode 阶段新增 KV 什么时候写回，取决于具体路径和策略。</li>
 </ul>
+<p><strong>冷请求的代价</strong>（教学数字，口径同<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#7-专家应审查的资源预算">联合链路 §7</a>：8K token 前缀 1 GiB，网络有效带宽 20 GiB/s，GPU 与主机之间 25 GiB/s）。冷请求在关键路径上多付出的只是一次查找；是否还要多等一轮调度，取决于查找回执能否在同一轮内返回，本页未核。主要成本在关键路径之外，但并不免费。GPU→L1 拷贝 1 GiB，约占用 40 ms 的 PCIe 时间和拷贝引擎，并可能与同一张卡上的其他传输争用。L1 被占用 1 GiB，直到这份数据被淘汰。配置了 L2 时，StoreController 还要再写出 1 GiB，按 20 GiB/s 约占用 50 ms 网络时间，多副本时乘以副本数。如果这类前缀平均每保存 10 次才被复用 1 次，那么每次命中背后就是 10 GiB 的 D2H 和 10 GiB 的 L2 写入。复用率低的场景需要准入控制，只保存预计会被复用的前缀。</p>
+
 
 <h2 id="5-热请求查找预取回填-gpu">5. 热请求：查找、预取、回填 GPU</h2>
 <p>缓存里有数据时：查找触发预取，数据从 L2 先搬进 L1，再在 RETRIEVE 时拷贝到 GPU，最后引擎只计算没覆盖的部分。</p>
@@ -262,6 +264,19 @@
   W-&gt;&gt;W: 等待数据依赖后执行剩余计算
   M-&gt;&gt;L: 读完成后释放；清理未使用的尾锁</code></pre></details></figure>
 <p>要分清三个时刻：<strong>lookup 回执</strong>（只是登记）、<strong>预取完成</strong>（数据已在 L1 且被保护）、<strong>GPU 可读</strong>（拷贝事件完成）。有多个 server 时，学习版本取大家共同可用的前缀，而不是“最快那个 server 的最长结果”。</p>
+<p><strong>热请求的阶段预算</strong>（口径同上；另假设 prompt 共 8,448 token，前 8,192 token 全部在 L2、不在 L1，Prefill 按 20,000 token/s 计；以下全部是推导，不是实测）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>阶段</th><th>谁执行</th><th>算式</th><th>时间</th></tr></thead>
+<tbody>
+<tr><td>LOOKUP、状态查询等控制面往返</td><td>调度器 adapter ↔ LookupModule</td><td>固定开销（查找、提交、事件同步合计）</td><td>3 ms</td></tr>
+<tr><td>L2 → L1 预取</td><td>PrefetchController 经 L2 adapter</td><td>1 GiB ÷ 20 GiB/s</td><td>50 ms</td></tr>
+<tr><td>L1 → GPU 回填</td><td>MP server 响应 RETRIEVE</td><td>1 GiB ÷ 25 GiB/s</td><td>40 ms</td></tr>
+<tr><td>剩余 Prefill</td><td>引擎</td><td>256 ÷ 20,000 token/s</td><td>12.8 ms</td></tr>
+<tr><td>合计（不含调度轮次的等待）</td><td></td><td>3 + 50 + 40 + 12.8</td><td>105.8 ms</td></tr>
+<tr><td>对照：整段重算</td><td>引擎</td><td>8,448 ÷ 20,000 token/s</td><td>422.4 ms</td></tr>
+</tbody></table></div>
+<p>热请求赢在用约 93 ms 的搬运，替掉了约 410 ms 的计算（8,192 ÷ 20,000 token/s = 409.6 ms）。在这条路径上，两段搬运是先后发生的。预取没完成时，调度器向 connector 要命中数只会拿到 <code>None</code>，请求本轮跳过（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:769-771</code>、<code>vllm/v1/core/sched/scheduler.py:1157-1162</code>）。预取完成后，调度器才分配块、发起 RETRIEVE，请求停在 <code>WAITING_FOR_REMOTE_KVS</code> 里等回填结束。所以这两段要按串行相加，而且每个“下一轮才能看到”的边界，还可能各多等一轮调度。联合链路 §7.2 的独立算例把重算设为 70 ms，用来说明串行的 93 ms 与理想流水的 53 ms 怎样跨过盈亏线；这里用的是本库通用的 20,000 token/s 重算教学值，重算远比搬运慢。两处结论不同，原因在于重算假设不同。</p>
+
 
 <h2 id="6-l1-对象的状态变化">6. L1 对象的状态变化</h2>
 <p>下图展示一个 L1 对象从无到有、被读、被回收的过程。官方文档使用的名字是 <code>None → write_locked → ready → read_locked</code>，<code>ready</code> 的对象可被标为可淘汰；图里的 Staging 对应 <code>write_locked</code>，Resident 对应 <code>ready</code>：</p>

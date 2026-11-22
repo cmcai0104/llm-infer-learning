@@ -127,6 +127,8 @@
 <li>实验或复盘：45–60 分钟。</li>
 </ul>
 <p>每天结束时，用五分钟记录“今天解释清楚的问题、仍未确认的假设、下一步验证方法”。源码阅读以问题为单位，不要求从头读完大文件。</p>
+<p>下面各表“资料”一列直接链接到现行主题页的具体小节。早期版本曾用 01–09 的教材编号指代这些页面，这套编号现在不再使用。</p>
+
 <h2 id="2-第一周打通单机请求链路">2. 第一周：打通单机请求链路</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -141,47 +143,48 @@
 <tr>
 <td>D1</td>
 <td>Transformer、因果 Attention、Prefill/Decode</td>
-<td>01、04、05</td>
+<td><a href="../../../01-foundations/concepts.html#2-prefill-与-decode-为什么要分开看">公共概念 §2</a>、<a href="../../../01-foundations/compute-and-memory.html#1-attention-与自回归生成">计算与显存 §1–2</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#1-kv-cache-保存什么">SGLang KV §1</a></td>
 <td>画出生成 3 个 token 的计算过程，解释为什么需要 KV</td>
 </tr>
 <tr>
 <td>D2</td>
 <td>准备环境，启动小模型，调用普通与流式 API</td>
-<td>07 实验一</td>
+<td><a href="../../../07-practice/implementations/sglang/labs.html#3-实验一基线api-与前缀命中">实验一</a></td>
 <td>保存环境、版本、启动命令与完整响应</td>
 </tr>
 <tr>
 <td>D3</td>
 <td>TTFT、ITL、TPOT、吞吐、Goodput</td>
-<td>04、07 实验一</td>
+<td><a href="../../../01-foundations/compute-and-memory.html#4-指标与测量边界">计算与显存 §4</a>、<a href="../../../07-practice/implementations/sglang/labs.html#3-实验一基线api-与前缀命中">实验一</a></td>
 <td>跑一组基准，明确各指标的统计边界</td>
 </tr>
 <tr>
 <td>D4</td>
 <td>HTTP、Tokenizer、Scheduler、Detokenizer</td>
-<td>03</td>
+<td><a href="../../../02-runtime/implementations/sglang/runtime.html#1-职责划分">SGLang 运行时 §1–3</a></td>
 <td>画进程图，区分 IPC 与进程内调用</td>
 </tr>
 <tr>
 <td>D5</td>
 <td>Req、ScheduleBatch、ForwardBatch</td>
-<td>03 源码路线</td>
+<td><a href="../../../02-runtime/implementations/sglang/runtime.html#4-三类运行时对象">SGLang 运行时 §4</a>、<a href="../../../02-runtime/implementations/sglang/runtime.html#9-源码阅读路线">§9 源码路线</a></td>
 <td>解释三类对象分别服务哪个阶段</td>
 </tr>
 <tr>
 <td>D6</td>
 <td>ModelRunner、模型层、Attention backend</td>
-<td>03、04</td>
+<td><a href="../../../02-runtime/implementations/sglang/runtime.html#3-一次请求的运行时序">SGLang 运行时 §3</a>、<a href="../../../01-foundations/compute-and-memory.html#9-gpu-执行优化">计算与显存 §9</a></td>
 <td>跟踪一次 Prefill 和一次 Decode forward</td>
 </tr>
 <tr>
 <td>D7</td>
 <td>第一周复盘</td>
-<td>08 题 1–6</td>
+<td><a href="questions.html#一推理与执行基础">SGLang 面试题 1–6</a></td>
 <td>不看资料讲一次请求，完成 KV 容量计算</td>
 </tr>
 </tbody>
 </table></div>
+
 <h3 id="第一周验收">第一周验收</h3>
 <ul>
 <li>用 5–10 分钟解释从 Prompt 到输出 token 的路径。</li>
@@ -204,47 +207,48 @@
 <tr>
 <td>D8</td>
 <td>Continuous batching、调度预算</td>
-<td>04</td>
+<td><a href="../../../01-foundations/compute-and-memory.html#6-continuous-batching">计算与显存 §6</a></td>
 <td>手工调度 4 个不同长度请求</td>
 </tr>
 <tr>
 <td>D9</td>
 <td>Chunked prefill</td>
-<td>04、07 实验二</td>
+<td><a href="../../../01-foundations/compute-and-memory.html#7-chunked-prefill">计算与显存 §7</a>、<a href="../../../07-practice/implementations/sglang/labs.html#4-实验二调度与执行优化">实验二</a></td>
 <td>对比 chunk 大小与 TTFT/ITL/吞吐</td>
 </tr>
 <tr>
 <td>D10</td>
 <td>CPU/GPU overlap、CUDA Graph</td>
-<td>03、04、07 实验二</td>
+<td><a href="../../../02-runtime/implementations/sglang/runtime.html#5-正常与重叠调度">SGLang 运行时 §5</a>、<a href="../../../01-foundations/compute-and-memory.html#9-gpu-执行优化">计算与显存 §9</a>、<a href="../../../07-practice/implementations/sglang/labs.html#4-实验二调度与执行优化">实验二</a></td>
 <td>对照正常和重叠循环，列出同步依赖</td>
 </tr>
 <tr>
 <td>D11</td>
 <td>KV pool、allocator、地址映射</td>
-<td>05</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#3-地址映射与物理分页">SGLang KV §3</a></td>
 <td>画 request → token slot → tensor 映射</td>
 </tr>
 <tr>
 <td>D12</td>
 <td>Radix 匹配、插入、拆分</td>
-<td>05</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">SGLang KV §5</a></td>
 <td>模拟 3 个公共前缀请求</td>
 </tr>
 <tr>
 <td>D13</td>
 <td>引用计数、淘汰、回退、取消</td>
-<td>05</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#6-生命周期与引用保护">SGLang KV §6</a></td>
 <td>解释活跃状态与可回收缓存的区别</td>
 </tr>
 <tr>
 <td>D14</td>
 <td>Unified Cache、Full/SWA/Mamba</td>
-<td>03、05</td>
+<td><a href="../../../02-runtime/implementations/sglang/runtime.html#7-unified-cache-的结构">SGLang 运行时 §7</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#9-unified-cache-的多组件语义">SGLang KV §9</a></td>
 <td>复盘前缀命中实验与多组件有效性</td>
 </tr>
 </tbody>
 </table></div>
+
 <h3 id="手工调度练习">手工调度练习</h3>
 <p>设有 4 个请求：</p>
 <div class="table-scroll"><table>
@@ -312,47 +316,48 @@
 <tr>
 <td>D15</td>
 <td>GPU、Host、外部存储层次</td>
-<td>06</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#1-hicache-的常规层次">HiCache §1</a></td>
 <td>画查找、预取、加载、回写图</td>
 </tr>
 <tr>
 <td>D16</td>
 <td>写策略、预取策略、页面与布局</td>
-<td>05、06、07 实验三</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#2-hicache-策略">HiCache §2–3</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#3-地址映射与物理分页">SGLang KV §3</a>、<a href="../../../07-practice/implementations/sglang/labs.html#5-实验三hicache-gpu-与-host-命中">实验三</a></td>
 <td>解释高命中率却更慢的原因</td>
 </tr>
 <tr>
 <td>D17</td>
 <td>Mooncake Transfer Engine</td>
-<td>06、09 官方资料</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#4-mooncaketransfer-engine-与-store">HiCache §4</a>、<a href="assessment.html#2-推荐顺序">官方资料推荐顺序</a></td>
 <td>解释注册内存、Segment、批量传输与完成</td>
 </tr>
 <tr>
 <td>D18</td>
 <td>Mooncake Store</td>
-<td>06、07 实验四</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#4-mooncaketransfer-engine-与-store">HiCache §4</a>、<a href="../../../07-practice/implementations/sglang/labs.html#6-实验四mooncake-store-外部复用">实验四</a></td>
 <td>画控制/数据平面，完成外部复用实验</td>
 </tr>
 <tr>
 <td>D19</td>
 <td>LMCache MP 与 connector</td>
-<td>06、07 实验五</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#5-lmcache缓存中间件与独立服务">HiCache §5</a>、<a href="../../../07-practice/implementations/sglang/labs.html#7-实验五lmcache-独立服务">实验五</a></td>
 <td>验证独立服务及推理进程重启后的复用</td>
 </tr>
 <tr>
 <td>D20</td>
 <td>框架对比与兼容限制</td>
-<td>06</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#6-三种组件如何选型">HiCache §6</a>、<a href="../../../06-serving/framework-comparison.html">框架对比</a></td>
 <td>写一页选型说明，列明当前版本限制</td>
 </tr>
 <tr>
 <td>D21</td>
 <td>综合缓存实验</td>
-<td>07</td>
+<td><a href="../../../07-practice/implementations/sglang/labs.html#10-结果表模板">实验结果表模板</a></td>
 <td>汇总冷缓存、GPU、CPU、外部命中结果</td>
 </tr>
 </tbody>
 </table></div>
+
 <h3 id="第三周验收">第三周验收</h3>
 <ul>
 <li>能清楚区分 Mooncake TE 与 Store。</li>
@@ -375,47 +380,48 @@
 <tr>
 <td>D22</td>
 <td>TP/DP/PP/EP/CP，GQA/MLA/MoE</td>
-<td>04、05</td>
+<td><a href="../../../01-foundations/compute-and-memory.html#11-分布式并行">计算与显存 §11–12</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#8-gqamlaswa-与-ssm">SGLang KV §8</a></td>
 <td>解释计算、权重与 KV 的实际分布</td>
 </tr>
 <tr>
 <td>D23</td>
 <td>PD 分离</td>
-<td>06、07 实验六</td>
+<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#8-pd-分离">HiCache §8</a>、<a href="../../../07-practice/implementations/sglang/labs.html#8-实验六1p1d-功能与性能">实验六</a></td>
 <td>完成 1P1D 或握手与带宽推演</td>
 </tr>
 <tr>
 <td>D24</td>
 <td>量化、投机解码、结构化输出</td>
-<td>04</td>
+<td><a href="../../../01-foundations/compute-and-memory.html#10-量化与投机解码">计算与显存 §10</a></td>
 <td>分别写出收益来源、额外成本与正确性条件</td>
 </tr>
 <tr>
 <td>D25</td>
 <td>PyTorch Profiler、Nsight Systems</td>
-<td>07 实验七</td>
+<td><a href="../../../07-practice/implementations/sglang/labs.html#9-实验七分析-trace-并写报告">实验七</a></td>
 <td>分析 trace，找出主要瓶颈和一个验证实验</td>
 </tr>
 <tr>
 <td>D26</td>
 <td>长上下文 RAG / Agent 服务设计</td>
-<td>08 系统设计</td>
+<td><a href="questions.html#四系统设计题的完整回答顺序">系统设计题的回答顺序</a></td>
 <td>完成容量、路由、缓存、SLO 与失败恢复方案</td>
 </tr>
 <tr>
 <td>D27</td>
 <td>模拟面试</td>
-<td>08</td>
+<td><a href="questions.html">SGLang 面试题</a></td>
 <td>回答 36 题，为薄弱项补源码证据</td>
 </tr>
 <tr>
 <td>D28</td>
 <td>最终验收</td>
-<td>09</td>
+<td><a href="assessment.html#6-最终交付物">最终交付物</a></td>
 <td>交付实验报告、架构图、源码笔记、项目讲述稿</td>
 </tr>
 </tbody>
 </table></div>
+
 <h2 id="6-不同硬件条件下的执行方案">6. 不同硬件条件下的执行方案</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -459,7 +465,8 @@
 <h2 id="7-时间不足时的取舍">7. 时间不足时的取舍</h2>
 <p>保留所有 P0：请求链路、指标、调度、KV、Radix、HiCache、Mooncake/LMCache 边界。</p>
 <p>可以压缩 P2：不在首月深入全部多模态模型、全部 kernel 后端和 Diffusion。把一组缓存或调度实验做扎实，比同时启动很多服务却无法解释结果更有价值。</p>
-<p>最终验收与报告模板见 <a href="assessment.html">09</a>。</p>
+<p>最终验收与报告模板见<a href="assessment.html">参考资料与最终验收</a>。</p>
+
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

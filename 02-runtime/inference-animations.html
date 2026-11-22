@@ -250,9 +250,12 @@
 <tr><td>输入张量</td><td>[6, 4096]</td><td>[1, 4096]</td></tr>
 <tr><td>注意力 scores</td><td>[32, 6, 6]，因果掩码</td><td>[32, 1, 7]，读全部历史 KV</td></tr>
 <tr><td>每个权重被复用</td><td>6 次（每个 token 一次）</td><td>1 次</td></tr>
-<tr><td>主要瓶颈</td><td>算力</td><td>显存带宽（读权重 + 读 KV）</td></tr>
+<tr><td>通常的瓶颈（条件见表下）</td><td>token 数足够多时是算力；本例只有 6 个 token，其实也受带宽限制</td><td>小 batch 时是显存带宽（读权重 + 读 KV）</td></tr>
 <tr><td>KV Cache</td><td>一次写入 6 个位置</td><td>每步追加 1 个位置</td></tr>
 </tbody></table></div>
+
+<p>“通常的瓶颈”一行是常见观察，不是定律，它成立的条件可以用算术强度来判断。线性层每读 1 字节 BF16 权重，做的运算次数约等于本次前向的 token 数；H100 的平衡点约为 989 TFLOPS ÷ 3.35 TB/s ≈ 295 FLOP/byte。所以一次前向的 token 数（Prefill 时是 prompt 长度，Decode 时是 batch 大小）远小于约 300 时，受带宽限制；远大于约 300 时，受算力限制。本例的 Prefill 只有 6 个 token，同样在等权重读取；常见的几千 token prompt 才明显受算力限制。Decode 的注意力部分，每个请求只读自己的 KV，每字节约做 4 次运算（本模型 GQA 每组 4 个查询头），加大 batch 也摊不薄；上下文变长时，它会成为主要的读取量。代入数字与条件的完整推导见<a href="../01-foundations/compute-and-memory.html#3-roofline-与资源模型">计算与显存 §3</a>，口径与<a href="../01-foundations/concepts.html#2-prefill-与-decode-为什么要分开看">公共概念 §2</a>一致。</p>
+
 <p>所以提高 Decode 效率的核心是让更多请求一起算，把“读一遍权重”的成本分摊掉——这就引出了第 2 个演示。原理推导见 <a href="../06-serving/gpu-kernel-basics.html#2-roofline判断是算得慢还是读得慢">GPU 与 kernel 基础</a>。</p>
 
 <h2 id="2-连续批处理每一轮怎样组-batch">2. 连续批处理：每一轮怎样组 batch</h2>
@@ -331,7 +334,7 @@
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#一轮调度怎样变成批次元数据">0. 一轮调度怎样变成批次元数据</a><a class="level-2" href="#1-一次推理中张量怎样变化">1. 一次推理中张量怎样变化</a><a class="level-2" href="#2-连续批处理每一轮怎样组-batch">2. 连续批处理：每一轮怎样组 batch</a><a class="level-2" href="#3-pagedattention块表与物理块">3. PagedAttention：块表与物理块</a><a class="level-2" href="#4-继续深入">4. 继续深入</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#一轮调度怎样变成批次元数据">0. 一轮调度怎样变成一次前向的批次元数据</a><a class="level-2" href="#1-一次推理中张量怎样变化">1. 一次推理中张量怎样变化</a><a class="level-2" href="#2-连续批处理每一轮怎样组-batch">2. 连续批处理：每一轮怎样组 batch</a><a class="level-2" href="#3-pagedattention块表与物理块">3. PagedAttention：块表与物理块</a><a class="level-2" href="#4-继续深入">4. 继续深入</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

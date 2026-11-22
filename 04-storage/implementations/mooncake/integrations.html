@@ -321,14 +321,21 @@
 <p>HiCache 将前缀树与多级缓存结合。节点管理相应前缀，热数据在 GPU/host，更冷的数据可以存入 Mooncake。</p>
 <h3 id="预取策略">预取策略</h3>
 <ul>
-<li><code>best_effort</code>：当 GPU 已可执行 prefill 时尽量不再等待，优先延迟。</li>
-<li><code>wait_complete</code>：等待预取完成，有利于复用但会增加慢存储带来的等待。</li>
-<li><code>timeout</code>：在时间预算内等待，平衡命中收益与 TTFT。</li>
+<li><code>best_effort</code>：任何一次准入检查都允许立即终止预取，已经到手多少就用多少，优先保 TTFT。</li>
+<li><code>wait_complete</code>：不因时间终止，一直等到预取结束；后端一慢，延迟就直接加到 TTFT 上，没有上界。</li>
+<li><code>timeout</code>（默认值）：按申请的 token 数给一笔时间预算，到期即终止，已经读完的部分照常结算。</li>
 </ul>
-<p>当前设计文档给出按 token 数调整超时的形式：</p>
-<pre><code class="language-text">timeout = base + per_ki_token × tokens_to_fetch / 1024
-</code></pre>
-<p>实际参数要根据对象大小、网络排队与 SLO 调整；不能只增加等待时间追求更高命中率。</p>
+<p>三者在 SGLang 新基线里共用一个判定函数（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2855-2871</code>），默认值见 <code>python/sglang/srt/arg_groups/fields/memory.py:184-190</code>。计时起点、到期结算等细节见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#22-预取该等多久三种停止策略">HiCache 页 2.2 节</a>。长度低于 <code>prefetch_threshold</code>（默认 256 token）的前缀，根本不会发起 L3 查询。</p>
+
+<p>Mooncake 的 HiCache 设计文档把超时写成连续式 <code>timeout = base + per_ki_token × tokens / 1024</code>（<code>docs/source/design/hicache-design.md:56-64</code>）。SGLang 新基线的源码则按整页取整计算（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2820-2832</code>，每页系数见 <code>python/sglang/srt/mem_cache/unified_cache/storage_attachment.py:306-308</code>）。两个参数与准入门槛都从 <code>--hicache-storage-backend-extra-config</code> 读取，默认 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>b</mi><mtext>base</mtext></msub></math> = 1 s、<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>c</mi><mtext>per-ki</mtext></msub></math> = 0.25 s / 1024 token、<code>prefetch_threshold</code> = 256（<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:572-576</code>）：</p>
+
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>timeout</mtext></msub><mo>=</mo><msub><mi>b</mi><mtext>base</mtext></msub><mo>+</mo><mrow><mo>&#x230A;</mo><mfrac><msub><mi>n</mi><mtext>requested</mtext></msub><mi>P</mi></mfrac><mo>&#x230B;</mo></mrow><mo>&#x00D7;</mo><mfrac><mi>P</mi><mn>1024</mn></mfrac><mo>&#x00D7;</mo><msub><mi>c</mi><mtext>per-ki</mtext></msub></math>
+</div>
+
+<p>其中 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>P</mi></math> 是 <code>page_size</code>。公式里各项的含义、取整的后果以及 4,096 token 的另一组数，HiCache 页 2.2 节已经算过。这里沿用同一口径（<code>page_size</code> = 64，每页 0.015625 s），只代入一次 05 主题的 <a href="../../../05-transfer/transport-and-lifetime.html#2-1-s0-bytes">S0 场景</a>：32,768 token 是 512 页，预算为 1 + 512 × 0.015625 = 9.000 s。S0 每个 rank 要读 1.25 GiB。在 <a href="../../../05-transfer/transport-and-lifetime.html#4-1-line-rate-bounds">05 · 4.1</a> 的两种拓扑下，网络下界分别是 26.844 ms（每个 rank 有独立的 400 Gbit/s 路径）和 214.748 ms（8 个 rank 共享一条链路），预算约为它们的 335 倍和 42 倍。</p>
+<p>这笔预算只看 token 数，不看每 token 多少字节。S0 每 token 327,680 B，是<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3</a> 里 8B 模型（131,072 B）的 2.5 倍，但同样 32,768 token 拿到的仍是 9 s。每 token 的 KV 越大，这条线相对于实际搬运时间就越紧。因此默认值的作用是在后端异常时止损，而不是按收益算出的最优等待时间。要不要调整，取决于“省下的 prefill 时间”与“没被隐藏的传输时间加上多等的时间”的比较，成本模型见 <a href="../../../05-transfer/transport-and-lifetime.html#5-load-or-recompute">05 · 5</a>。实际参数要按对象大小、网络排队和 SLO 调整，不能只靠加长等待时间追求更高命中率。</p>
+
 <h3 id="写回策略">写回策略</h3>
 <p><code>write_through</code>、<code>write_through_selective</code>、<code>write_back</code> 控制是否每次写、达到热度再写、或淘汰时写回。异步写回减少前台等待，但不能让已提交任务引用的内存先被释放。</p>
 <h3 id="多-rank-同步">多 rank 同步</h3>

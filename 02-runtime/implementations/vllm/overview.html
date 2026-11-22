@@ -276,88 +276,20 @@
 <p>能手推一个同时有 Prefill 和 Decode 的小调度例子；能画逻辑 token 到物理 block 的映射；能解释抢占、取消、异步保存时为什么不能立即复用内存；能把一次 TTFT 变慢拆成可观测阶段。</p>
 <p>一句项目介绍可以这样说：“我主要从 vLLM 的请求执行链路理解调度与 KV 管理，再跟踪 Connector 的加载和完成契约。重点验证的是减少了多少实际 Prefill，以及是否引入额外等待或错误回收。”接下来要用自己的源码记录或实验支撑。</p>
 <h2 id="专题深读资料">专题深读资料</h2>
-<p>下面保留原有教材导航，表内编号用于对应原教材。按主题学习使用<a href="../../../08-career/study-plan.html">统一计划</a>；需要持续深入 vLLM 时再使用<a href="../../../08-career/implementations/vllm/study-plan.html">专项计划</a>。</p>
-<h3 id="四本深读教材">四本深读教材</h3>
+<p>本页讲的是“请求怎样变成 GPU 执行”这条主线。沿这条主线继续深入时，按想弄清的问题选下一页：</p>
 <div class="table-scroll"><table>
-<thead>
-<tr>
-<th>教材</th>
-<th>可以直接学到什么</th>
-<th>对应计划</th>
-</tr>
-</thead>
+<thead><tr><th>想弄清的问题</th><th>去哪一页</th></tr></thead>
 <tbody>
-<tr>
-<td><a href="../../../01-foundations/attention-and-inference.html">07 推理基础</a></td>
-<td>Transformer shape、Prefill/Decode、KV、显存、Roofline、指标及计算题</td>
-<td>D01～D04</td>
-</tr>
-<tr>
-<td><a href="request-walkthrough.html">08 vLLM 源码精读</a></td>
-<td>入口、请求状态、EngineCore、Scheduler、KV、packed inputs、MRV2、采样、connector</td>
-<td>D05～D12</td>
-</tr>
-<tr>
-<td><a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">09 性能与分布式</a></td>
-<td>Benchmark、profiling、FlashAttention、kernel、编译、并行、PD、量化和服务工程</td>
-<td>D13～D24</td>
-</tr>
-<tr>
-<td><a href="../../../07-practice/implementations/vllm/walkthrough.html">10 实践与参考答案</a></td>
-<td>CPU 实验、GPU 安装/使用/压测步骤、源码作业、计算题和月末报告</td>
-<td>全程配套</td>
-</tr>
-</tbody>
-</table></div>
-<p>CPU 教学脚本：<a href="../../../07-practice/cpu/inference_lab.py">inference_lab.py</a>，含 Attention/KV 等价、链式前缀 hash、调度、容量四个实验。它不依赖 vLLM 或 PyTorch，不替代真实 GPU benchmark。</p>
-<h3 id="配套资料导航">配套资料导航</h3>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>文档</th>
-<th>内容</th>
-<th>推荐用法</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><a href="../../../08-career/implementations/vllm/study-plan.html">01 学习大纲与计划</a></td>
-<td>28 天逐日任务、阅读章节、月内选修、岗位分支和验收标准</td>
-<td>每天执行</td>
-</tr>
-<tr>
-<td><a href="architecture.html">02 知识地图与设计图</a></td>
-<td>核心知识地图、V1 架构、启动流程、请求时序、状态机、调度与部署图</td>
-<td>建立整体认识，读源码时对照</td>
-</tr>
-<tr>
-<td><a href="../../../08-career/implementations/vllm/questions.html">03 面试问题与参考回答</a></td>
-<td>原理、定量分析、引擎、GPU、分布式、缓存、系统设计与排障</td>
-<td>先独立回答，再看参考答案</td>
-</tr>
-<tr>
-<td><a href="../../../03-kv-cache/implementations/vllm/integration.html">04 KV Cache：vLLM、LMCache、Mooncake</a></td>
-<td>内存模型、复用正确性、多级缓存、传输、PD 分离、框架对比、故障处理</td>
-<td>重点专题，建议精读</td>
-</tr>
-<tr>
-<td><a href="../../../07-practice/implementations/vllm/experiments.html">05 实验与项目</a></td>
-<td>基线、调度、缓存、PD、故障实验与结果模板</td>
-<td>将知识转成可展示的项目</td>
-</tr>
-<tr>
-<td><a href="../../../08-career/implementations/vllm/references.html">06 官方资料与版本说明</a></td>
-<td>同版本本地官方资料、论文、源码定位与版本记录</td>
-<td>核对实现和兼容性</td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="单项目的三条深读路径">单项目的三条深读路径</h3>
-<ul>
-<li><strong>vLLM 专项路径</strong>：基础计算 → 请求源码 → 性能与分布式，穿插实践作业，再用缓存专题和问答复习；整体学习仍按全库统一计划。</li>
-<li><strong>面试路径</strong>：基础教材的计算 → 源码链路 → 性能取舍 → 问答 → 项目报告。</li>
-<li><strong>KV Cache 专项路径</strong>：基础教材 F4～F6 → 源码教材 R6/R10 → KV 专题 → 实践 L6 → 实验 E4～E9。</li>
-</ul>
+<tr><td>一轮调度怎样变成批次元数据、块表和 slot mapping</td><td><a href="../../inference-animations.html#一轮调度怎样变成批次元数据">推理过程动态图解 §0</a></td></tr>
+<tr><td>一条请求在源码里经过哪些类，资源何时分配与归还</td><td><a href="request-walkthrough.html">源码精读：跟踪一条请求</a></td></tr>
+<tr><td>组件、启动、请求时序和状态机的整体图</td><td><a href="architecture.html">知识地图与设计图</a></td></tr>
+<tr><td>BlockPool、前缀 hash 与淘汰顺序</td><td><a href="../../../03-kv-cache/block-manager.html">块管理器深入</a></td></tr>
+<tr><td>外部 KV 怎样经 connector 接入，加载失败怎样退化</td><td><a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM 外部 KV 接入</a></td></tr>
+<tr><td>性能分析、并行与服务工程</td><td><a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM 性能与分布式</a></td></tr>
+<tr><td>动手运行与源码作业的参考答案</td><td><a href="../../../07-practice/implementations/vllm/walkthrough.html">运行步骤与参考答案</a>；CPU 教学脚本 <a href="../../../07-practice/cpu/inference_lab.py">inference_lab.py</a>（不依赖 vLLM 或 PyTorch，不能替代 GPU 测量）</td></tr>
+</tbody></table></div>
+<p>按天安排学习用<a href="../../../08-career/study-plan.html">统一 28 天计划</a>，只深入 vLLM 时用<a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项计划</a>；面试题、实验和资料索引都从专项计划进入。</p>
+
 <h2 id="学完需要能够做什么">学完需要能够做什么</h2>
 <ol>
 <li>画出一条请求从 API 到 GPU、再返回客户端的执行过程。</li>
@@ -368,24 +300,12 @@
 <li>解释缓存何时可复用、何时可释放，以及读取失败后如何安全回退。</li>
 <li>完成至少一份包含基线、假设、实验、收益边界和正确性验证的报告。</li>
 </ol>
-<h2 id="使用约定">使用约定</h2>
-<ul>
-<li>内容以 <strong>vLLM V1 的架构概念</strong>为主。图中的箭头表示职责与数据依赖，不保证等同于任一版本的逐行调用关系。</li>
-<li>Mermaid 图由本地页面直接渲染，图定义保存在当前 HTML 中，可直接编辑。</li>
-<li><code>P0</code>：必须掌握；<code>P1</code>：进阶必学；<code>P2</code>：按岗位选学。</li>
-<li>面试题属于常见考察主题整理，不代表任何公司的真实题库或出现频率统计。</li>
-<li>“参考回答”包含前提与边界。性能问题通常没有脱离硬件、模型、负载和 SLO 的固定答案。</li>
-<li>CPU 教学实验可以在本机运行；GPU/分布式实验中的数值示例是计算示例或待验证的假设，不能当作实测收益。</li>
-</ul>
 <h2 id="资料边界">资料边界</h2>
-<p>首次整理日期：2026-10-23。源码教材的核对基准已更新为 <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>（2026-11-15），并已在这个提交上重新定位入口、引擎、调度、KV、runner 和 connector 的关键符号。切换提交后需重新确认实现。</p>
-<p>与上一基准相比，对阅读路线影响最大的变化是 Model Runner V1 已被删除。V1 引擎中唯一的 GPU runner 现在是 MRV2，08 只沿这一条路径讲解。LMCache/Mooncake 部分依据所列官方资料，未在本机验证所有版本组合。</p>
-<p>在线 <code>stable</code>、<code>latest</code> 和 LMCache 开发文档会更新。尤其是 LMCache 的进程内模式与 MP 模式、vLLM connector 接口、Mooncake 后端能力，不能跨版本混用配置。参考文档中的性能数字也不能直接当作自己的收益预期。</p>
-
+<p>本页首次整理于 2026-10-23。源码事实按 vLLM <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>（2026-11-15）核对，入口、引擎、调度、KV、runner 和 connector 的关键符号都已在这个提交上重新定位；切换提交后需要重新确认。与上一基线相比，对阅读路线影响最大的变化是 Model Runner V1 已被删除，V1 引擎只走 MRV2。图中箭头表示职责与数据依赖，不等同于逐行调用；GPU 与分布式部分的数字是推导或待验证的假设，不是实测。LMCache、Mooncake 部分依据所列官方资料，没有在本机验证所有版本组合。在线 <code>stable</code>、<code>latest</code> 文档会更新，不能跨版本混用配置。</p>
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-从一个实际问题开始">1. 从一个实际问题开始</a><a class="level-2" href="#2-先理解五个主要角色">2. 先理解五个主要角色</a><a class="level-2" href="#3-四个常见优化分别解决什么">3. 四个常见优化分别解决什么</a><a class="level-3" href="#pagedattention让-kv-不必占一整块连续显存">PagedAttention：让 KV 不必占一整块连续显存</a><a class="level-3" href="#prefix-caching以前算过的前缀尽量不重算">Prefix caching：以前算过的前缀尽量不重算</a><a class="level-3" href="#chunked-prefill别让一个长输入长时间挡住其他请求">Chunked Prefill：别让一个长输入长时间挡住其他请求</a><a class="level-3" href="#flashattention减少-attention-中间结果的显存访问">FlashAttention：减少 attention 中间结果的显存访问</a><a class="level-2" href="#4-一次外部缓存命中怎样接回执行">4. 一次外部缓存命中怎样接回执行</a><a class="level-2" href="#5-什么时候重点优化-vllm-本身">5. 什么时候重点优化 vLLM 本身</a><a class="level-2" href="#6-源码怎么读">6. 源码怎么读</a><a class="level-2" href="#7-面试里怎样算掌握了">7. 面试里怎样算“掌握了”</a><a class="level-2" href="#专题深读资料">专题深读资料</a><a class="level-3" href="#四本深读教材">四本深读教材</a><a class="level-3" href="#配套资料导航">配套资料导航</a><a class="level-3" href="#单项目的三条深读路径">单项目的三条深读路径</a><a class="level-2" href="#学完需要能够做什么">学完需要能够做什么</a><a class="level-2" href="#使用约定">使用约定</a><a class="level-2" href="#资料边界">资料边界</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-从一个实际问题开始">1. 从一个实际问题开始</a><a class="level-2" href="#2-先理解五个主要角色">2. 先理解五个主要角色</a><a class="level-2" href="#3-四个常见优化分别解决什么">3. 四个常见优化分别解决什么</a><a class="level-3" href="#pagedattention让-kv-不必占一整块连续显存">PagedAttention：让 KV 不必占一整块连续显存</a><a class="level-3" href="#prefix-caching以前算过的前缀尽量不重算">Prefix caching：以前算过的前缀尽量不重算</a><a class="level-3" href="#chunked-prefill别让一个长输入长时间挡住其他请求">Chunked Prefill：别让一个长输入长时间挡住其他请求</a><a class="level-3" href="#flashattention减少-attention-中间结果的显存访问">FlashAttention：减少 attention 中间结果的显存访问</a><a class="level-2" href="#4-一次外部缓存命中怎样接回执行">4. 一次外部缓存命中怎样接回执行</a><a class="level-2" href="#5-什么时候重点优化-vllm-本身">5. 什么时候重点优化 vLLM 本身</a><a class="level-2" href="#6-源码怎么读">6. 源码怎么读</a><a class="level-2" href="#7-面试里怎样算掌握了">7. 面试里怎样算“掌握了”</a><a class="level-2" href="#专题深读资料">专题深读资料</a><a class="level-2" href="#学完需要能够做什么">学完需要能够做什么</a><a class="level-2" href="#资料边界">资料边界</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

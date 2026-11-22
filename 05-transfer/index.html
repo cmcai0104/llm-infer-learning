@@ -123,72 +123,41 @@
 </code></pre>
 <p>有些系统和硬件可以省掉其中的 staging 或复制；也可能增加序列化、压缩、布局转换。不要先写“零拷贝”，先标出每一步谁发起、用哪个设备、等什么完成。</p>
 <h2 id="2-三条需要分别核对的完成边界">2. 三条需要分别核对的完成边界</h2>
+<p>本页定位：一次远端读取从定位到 GPU 可用要经过五个时刻；每个时刻由谁产生信号、信号出现在哪个返回值里，<a href="transport-and-lifetime.html#1-2-five-moments">远端 KV 的搬运与就绪 1.2 节</a>已经逐一讲清。这里只留下进入下一步之前必须核对的三条边界。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>边界</th>
-<th>需要证明什么</th>
+<th>由谁给出</th>
+<th>核对什么才能进入下一步</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>传输完成</td>
-<td>该操作的字节移动成功，具体本地/远端完成语义见传输 API</td>
+<td>传输层的完成状态。以 Mooncake TE 为例，是 <code>getTransferStatus</code> / <code>getBatchTransferStatus</code> 查到全部 slice 成功（见 <a href="implementations/mooncake/transfer-engine.html#深入一次-batch-传输在-te-内部怎么走">TE 的一次 batch 传输</a>）</td>
+<td>完成只覆盖这次操作声明的地址范围；提交函数返回成功，只表示任务被接受</td>
 </tr>
 <tr>
 <td>对象可读</td>
-<td>上层确认所有必要部分完整，并发布对象状态</td>
+<td>存储协议的发布事件。以 Mooncake Store 为例，是 <code>PutEnd</code> 之后副本变为可读（见<a href="../04-storage/implementations/mooncake/internals.html#35-一步步看对象的一生">对象的一生</a>）</td>
+<td>所有必要片段齐全；多 rank 前缀要求每个 rank 的对象都已发布</td>
 </tr>
 <tr>
 <td>消费安全</td>
-<td>目标布局和设备依赖满足，消费者可读取，资源仍受保护</td>
+<td>设备事件加上调度器</td>
+<td>H2D 完成事件已触发，各 rank 对连续前缀长度已达成一致，读租约等保护仍然有效，并且调度器已把请求放进本轮批次</td>
 </tr>
 </tbody>
 </table></div>
-<p>本地提交返回成功不代表三条边界全部满足。超时也可能只是“没有拿到完成结果”：原任务仍可能在途，不能立即释放或复用源/目标内存。</p>
+<p>本地提交成功，不代表三条边界都已满足。超时也可能只表示“没有拿到完成结果”：原任务仍可能在途，不能立即释放或复用源内存和目标内存。</p>
 <h2 id="3-必须掌握的共同基础">3. 必须掌握的共同基础</h2>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>机制</th>
-<th>白话解释</th>
-<th>主要代价</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>注册内存</td>
-<td>为设备访问建立映射和权限</td>
-<td>注册成本、锁页限制、注册与对象寿命</td>
-</tr>
-<tr>
-<td>TCP</td>
-<td>使用 socket/网络栈传数据，适合建立功能基线</td>
-<td>复制、系统调用、CPU 与协议处理成本因路径而异</td>
-</tr>
-<tr>
-<td>RDMA</td>
-<td>在授权内存区上执行设备数据访问</td>
-<td>连接、注册、队列、完成处理和拓扑仍需管理</td>
-</tr>
-<tr>
-<td>GDR</td>
-<td>在支持条件下由网卡直接访问 GPU 内存</td>
-<td>硬件、驱动、PCIe 拓扑和设备同步限制</td>
-</tr>
-<tr>
-<td>批量与切片</td>
-<td>合并提交开销，或并行搬运大对象</td>
-<td>队列深度、切片粒度、部分失败与尾部等待</td>
-</tr>
-<tr>
-<td>NUMA 与多网卡</td>
-<td>选择更接近数据的 CPU/内存/网卡路径</td>
-<td>跨 NUMA、共享 PCIe 和上联瓶颈</td>
-</tr>
-</tbody>
-</table></div>
-<p>锁页、注册和对象所有权是不同概念。拥有一个合法指针也不能证明背后的 tensor 或内存块不会被其他线程、进程或设备提前释放。</p>
+<p>本页定位：注册内存、QP/CQ、GPUDirect RDMA 的机制见 <a href="implementations/mooncake/transfer-engine.html#rdma-需要理解的名词">TE 实现页的 RDMA 名词</a>，另有<a href="implementations/mooncake/transfer-engine.html#多网卡与-numa">多网卡与 NUMA</a>和<a href="implementations/mooncake/transfer-engine.html#零拷贝的四个层次">零拷贝的四个层次</a>两节。这里只留一个把它们串起来的判据：一次传输的时间可以粗分成“每次操作的固定开销”和“按字节计的搬运时间”，TCP 与 RDMA、批量与切片的差别大多落在前一项。在两者完全不重叠的教学假设下（<a href="transport-and-lifetime.html#4-2-effective-bandwidth">4.2 节</a>）：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>T</mi><mo>=</mo><mi>n</mi><mi>&#945;</mi><mo>+</mo><mfrac><mi>D</mi><mi>v</mi></mfrac></math>
+</div>
+<p>代入一次。1 GiB 走 400 Gbit/s 裸线速，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math> ≈ 46.566 GiB/s，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>D</mi><mo>/</mo><mi>v</mi></math> ≈ 21.47 ms。<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math> 取 20 μs，这是教学设定，与 <a href="transport-and-lifetime.html#3-2-control-plane-rate">3.2 节</a>的每对象控制开销同值。切成 128 个 8 MiB 对象时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mi>&#945;</mi></math> = 2.56 ms，总时间 24.03 ms，全程有效吞吐约 41.6 GiB/s，是线速的 89%。切成 8,192 个 128 KiB 对象时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mi>&#945;</mi></math> = 163.84 ms，总时间 185.31 ms，有效吞吐只剩约 5.40 GiB/s，约为线速的 12%。字节没变，时间却是原来的 7.7 倍。判据是把对象大小和 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup><mo>=</mo><mi>&#945;</mi><mi>v</mi></math> 比较，本例 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup></math> = 20 μs × 50 × 10<sup>9</sup> B/s = 10<sup>6</sup> B。对象比它小得多时，应先设法减少 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math>（合并对象、批量提交）或降低每次的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math>，而不是先升级链路。批量提交只摊薄每次调用的开销，不消除每个对象自身的处理（<a href="transport-and-lifetime.html#3-2-control-plane-rate">3.2 节</a>）。</p>
+<p>锁页、注册和对象所有权是三个不同的概念。注册只让网卡能访问一块内存，不会延长这块内存背后对象的寿命；持有一个合法指针，也不能证明背后的 tensor 或内存块不会被其他线程、进程或设备提前释放。</p>
 <h2 id="4-先算下界再解释差距">4. 先算下界，再解释差距</h2>
 <p><code>理想传输时间 = 字节数 / 链路字节速率</code>。例如 1 GiB 在 400 Gbit/s 链路上的理想下界约 21.47 ms，还没有算协议、排队、源/目标内存、拷贝和同步。</p>
 <p>端到端吞吐受最窄环节限制。串行阶段耗时相加；能重叠的阶段要按实际时间线估计关键路径，不能先假设全部重叠，也不能用峰值网络带宽代替实际 KV 加载速度。</p>

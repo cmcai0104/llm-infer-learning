@@ -165,3 +165,8 @@ dialog::backdrop { background: rgb(20 38 58 / .45); }
 .anim-e2e .st-label { width: 8.5em; font-weight: 600; }
 @media (max-width: 560px) { .anim-e2e .st-label { width: 100%; } }
 
+
+/* narrow viewports: let wide inline formulas scroll instead of overflowing */
+@media (max-width: 800px) {
+  article math { max-width: 100%; overflow-x: auto; vertical-align: bottom; }
+}

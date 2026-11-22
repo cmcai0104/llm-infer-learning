@@ -115,10 +115,11 @@
 </nav></aside>
 <main id="content"><div class="breadcrumbs">01 基础与设计图 · 专注 KV Cache 存储</div>
 <article><h1 id="推理基础调度gpu-优化与分布式">计算与显存：调度、GPU 优化与分布式基础</h1>
-<div class="note"><p><strong>本篇定位：速查参考，选读</strong></p><p>把调度、批处理、GPU 优化、量化、并行、MoE 和排查顺序压缩成一篇总览，适合复习时快速过一遍。</p><p>每个话题只讲要点；深入内容分别在<a href="../02-runtime/index.html">运行时</a>、<a href="../06-serving/gpu-kernel-basics.html">GPU 基础</a>和<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">性能与分布式</a>。</p></div>
+<div class="note"><p><strong>本篇定位</strong>：把调度、批处理、GPU 执行、量化、并行、MoE 和排查顺序放在同一组数字上讲一遍。这组数字是：H100 SXM（显存带宽约 3.35 TB/s，BF16 稠密算力约 989 TFLOPS，厂商规格），8B 级模型（BF16 权重约 16 GB），每 token 的 KV 为 128 KiB。每节代入一次。深入内容分别在<a href="../02-runtime/index.html">运行时</a>、<a href="../06-serving/gpu-kernel-basics.html">GPU 基础</a>和<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">性能与分布式</a>。所有数字都是推导，不是实测。</p></div>
+
 <p><a href="index.html">返回基础主题</a> · <a href="../03-kv-cache/index.html">KV Cache 主题</a> · <a href="../07-practice/index.html">实验主题</a></p>
 <h2 id="1-attention-与自回归生成">1. Attention 与自回归生成</h2>
-<p>标准 Attention 的基本形式：</p>
+<p>每一层先把输入隐状态 <var>X</var> 投影成查询 Q、键 K 和值 V：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <mi>Q</mi>
@@ -150,6 +151,7 @@
   </msub>
 </math>
 </div>
+<p>然后每个位置的查询与它能看到的所有键做点积，按 softmax 得到的权重把值加起来：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <mi>O</mi>
@@ -177,25 +179,11 @@
   <mi>V</mi>
 </math>
 </div>
-<p>其中因果 mask <var>M</var> 阻止当前位置读取未来位置。各层还包含位置编码、归一化、残差、MLP 等计算。</p>
-<p>生成过程：</p>
-<ol>
-<li>对 Prompt 做 Prefill，计算各层状态和末位置的 logits。</li>
-<li>按采样规则选择首个输出 token。</li>
-<li>将新 token 输入下一次前向，读取已有 KV，产生下一个 token。</li>
-<li>达到 EOS、停止条件、长度预算或取消条件后结束。</li>
-</ol>
-<p>RoPE 让位置参与 Q/K 的变换；缓存兼容性不仅取决于文字，还取决于位置与模型配置。</p>
+<p>其中 <var>d</var> 是每个头的维度。因果 mask <var>M</var> 把“未来”位置的分数置为负无穷，所以第 i 个位置只能读到位置 0…i。以本库一直使用的 8B 级 GQA 模型为例：隐藏维度 4096、32 层、32 个查询头、8 个 KV 头、<var>d</var> = 128。一个 6 token 的 prompt 在一层里得到形状为 [6, 32, 128] 的 Q，K、V 各为 [6, 8, 128]；每个查询头的分数矩阵是 [6, 6]，要除以 √128 ≈ 11.31。每个 token 每层要保存的 K、V 是 2 × 8 × 128 × 2 B = 4 KiB，32 层合计 128 KiB。本库所有容量算例中的 128 KiB/token 就是这样来的。形状的逐步变化见<a href="../02-runtime/inference-animations.html#1-一次推理中张量怎样变化">推理过程动态图解 §1</a>。</p>
+<p>生成过程按下面的顺序推进。Prefill 一次处理整个 prompt：每层算出所有位置的 K、V 并写进 KV Cache，只在最后一个位置算 logits，然后采样出首个输出 token。之后每一步 Decode 只把上一步的新 token 送进模型。这个 token 的查询会读取缓存中的全部历史 K、V，产生下一个 token，同时把自己的 K、V 追加进缓存。遇到 EOS、停止条件、长度上限或取消时，请求结束。位置编码 RoPE 在点积之前按位置旋转 Q 和 K，所以同一段文字放在不同位置，缓存下来的 K 也不同。缓存能否复用，不只取决于文字，还取决于位置和模型配置。</p>
 <h2 id="2-prefill-与-decode-的性能差异">2. Prefill 与 Decode 的性能差异</h2>
-<p>Prefill 一次处理多个输入 token，线性层容易形成较大的矩阵乘法。Decode 每个活跃请求通常只新增一个 token，需要读取权重与历史 KV。</p>
-<ul>
-<li>Prefill 经常有较高算术强度，但长上下文 Attention、通信、小 batch 也可能成为瓶颈。</li>
-<li>小 batch Decode 常受权重读取带宽限制。</li>
-<li>大 batch 和长上下文会提高计算量与 KV 流量，瓶颈可能转移。</li>
-<li>多卡部署还要考虑通信和 rank 间等待。</li>
-</ul>
-<p>“Prefill 一定算力受限、Decode 一定带宽受限”只是粗略直觉，不能作为实测结论。</p>
-<p>对 Dense 模型，线性层计算量可用：</p>
+<p>两种阶段的差别，来自“一次读进来的权重被多少个 token 使用”。Prefill 一次处理整段输入，线性层是 [N, 4096] 乘 [4096, …] 这样的大矩阵乘法，每个权重被 N 个 token 复用。Decode 时每个活跃请求每步只新增一个 token，整份权重读一遍只服务 batch 里的那几个 token，此外还要读每个请求自己的历史 KV。因此小 batch 的 Decode 常受显存带宽限制，长 prompt 的 Prefill 常受算力限制。但这只是常见观察。长上下文的 Attention、多卡通信、很小的 batch，都会让 Prefill 偏离算力受限；batch 增大、上下文变长，又会让 Decode 的瓶颈在“读权重”和“读 KV”之间移动。下一节用 Roofline 把这个判断变成可以代入的数。</p>
+<p>对 Dense 模型，线性层的计算量可以估为：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <msub>
@@ -213,9 +201,17 @@
   </msub>
 </math>
 </div>
-<p>这里 <var>P</var> 是参与这些线性层计算的参数量。该近似没有完整包含 Attention 的序列长度相关开销，也不能直接套用到所有 MoE 模型。</p>
+<p>其中 <var>P</var> 是参与这些线性层计算的参数量，<var>N</var><sub>tokens</sub> 是本次前向处理的 token 数，系数 2 表示每个参数做一次乘法和一次加法。代入 8B 模型（教学上取 <var>P</var> ≈ 8×10<sup>9</sup>），分别看一次 8,192 token 的 Prefill 和一步单 token 的 Decode：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>F</mi><mtext>Prefill, 8192</mtext></msub><mo>≈</mo><mn>2</mn><mo>×</mo><mn>8</mn><mo>×</mo><msup><mn>10</mn><mn>9</mn></msup><mo>×</mo><mn>8192</mn><mo>≈</mo><mn>1.31</mn><mo>×</mo><msup><mn>10</mn><mn>14</mn></msup><mtext>&#160;FLOP</mtext></math>
+</div>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>F</mi><mtext>Decode, 1</mtext></msub><mo>≈</mo><mn>2</mn><mo>×</mo><mn>8</mn><mo>×</mo><msup><mn>10</mn><mn>9</mn></msup><mo>×</mo><mn>1</mn><mo>=</mo><mn>1.6</mn><mo>×</mo><msup><mn>10</mn><mn>10</mn></msup><mtext>&#160;FLOP</mtext></math>
+</div>
+<p>按 H100 SXM 的 BF16 稠密峰值约 989 TFLOPS，前者至少需要 1.31×10<sup>14</sup> ÷ 989×10<sup>12</sup> ≈ 133 ms。后者只要约 16 µs，但同一步还要把约 16 GB 权重读一遍，按 3.35 TB/s 需要约 4.8 ms，比计算时间长约 300 倍。本库常用的“重算 20,000 token/s”教学值，在这个估算下相当于约 32% 的峰值利用率（2 × 8×10<sup>9</sup> × 20,000 ÷ 989×10<sup>12</sup> ≈ 0.32）。</p>
+<p>这个近似没有包含随序列长度增长的 Attention 计算。每个新 token 都要对长度为 <var>S</var> 的历史做 QK<sup>⊤</sup> 和 PV，每层约需 4 × 查询头数 × <var>d</var> × <var>S</var> 次浮点运算。上下文为 8K 时，整个模型约为 4 × 32 × 32 × 128 × 8192 ≈ 4.29×10<sup>9</sup> FLOP，约为线性层 1.6×10<sup>10</sup> 的 27%。一次 8K Prefill 的因果 Attention 合计约 2 × 32 × 32 × 128 × 8192<sup>2</sup> ≈ 1.76×10<sup>13</sup> FLOP，相当于线性层的 13%，也就是说总计算量比只算线性层多约 13%。上下文越长，这一项占比越高。对 MoE 模型，<var>P</var> 要换成每 token 实际激活的参数量，还要另算路由与通信。</p>
 <h2 id="3-roofline-与资源模型">3. Roofline 与资源模型</h2>
-<p>算术强度：</p>
+<p>判断一个计算受算力限制还是受带宽限制，先数它的算术强度 <var>I</var>：每从显存读写 1 字节，做多少次浮点运算。</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <mi>I</mi>
@@ -226,7 +222,7 @@
   </mfrac>
 </math>
 </div>
-<p>粗略上界：</p>
+<p>机器能达到的性能，不会超过两个上限中较小的那个：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <mtext>可达性能</mtext>
@@ -241,14 +237,24 @@
   <mo stretchy="false">)</mo>
 </math>
 </div>
-<p>使用时要注意：</p>
-<ol>
-<li>理论 HBM 带宽不是所有访问模式的可达带宽。</li>
-<li>小矩阵可能无法充分使用 Tensor Core。</li>
-<li>Kernel launch、同步、CPU 调度不直接包含在简单 Roofline 中。</li>
-<li>通信与数据拷贝可能处于关键路径。</li>
-<li>GPU 利用率不是“算力利用率”的同义词。</li>
-</ol>
+<p>两个上限相等的位置叫平衡点。H100 SXM 的平衡点约为 989 TFLOPS ÷ 3.35 TB/s ≈ 295 FLOP/byte：<var>I</var> 低于它，是计算在等数据；高于它，是数据在等计算。下面用同一台 H100、同一个 8B 模型，把这条线代入四次。</p>
+<p><strong>Decode，batch = 1，短上下文。</strong>batch 为 <var>B</var> 时，线性层的计算量是 2<var>PB</var>，读的字节主要是一遍 BF16 权重，共 2<var>P</var> 字节，所以：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>I</mi><mo>≈</mo><mfrac><mrow><mn>2</mn><mo>×</mo><mi>P</mi><mo>×</mo><mi>B</mi></mrow><mrow><mn>2</mn><mi>P</mi><mtext>&#160;字节</mtext></mrow></mfrac><mo>=</mo><mi>B</mi><mtext>&#160;FLOP/byte</mtext></math>
+</div>
+<p><var>B</var> = 1 时 <var>I</var> ≈ 1，代入上界：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>可达性能</mtext><mo>≤</mo><mo>min</mo><mo stretchy="false">(</mo><mn>989</mn><mo>,</mo><mn>1</mn><mo>×</mo><mn>3.35</mn><mo stretchy="false">)</mo><mtext>&#160;TFLOP/s</mtext><mo>=</mo><mn>3.35</mn><mtext>&#160;TFLOP/s</mtext><mo>,</mo><mspace width="1em"/><mi>t</mi><mo>≥</mo><mfrac><mrow><mn>1.6</mn><mo>×</mo><msup><mn>10</mn><mn>10</mn></msup><mtext>&#160;FLOP</mtext></mrow><mrow><mn>3.35</mn><mo>×</mo><msup><mn>10</mn><mn>12</mn></msup><mtext>&#160;FLOP/s</mtext></mrow></mfrac><mo>≈</mo><mn>4.8</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>这正是“读一遍 16 GB 权重”的时间，算力几乎全部闲着。</p>
+<p><strong>Decode，batch = 64，短上下文。</strong><var>I</var> ≈ 64，上界变成 min(989, 64 × 3.35) ≈ 214 TFLOP/s。计算量变成原来的 64 倍，这一步的时间仍约 4.8 ms。同样一步，产出从 1 个 token 变成 64 个，这就是连续批处理能提高吞吐的原因。要越过平衡点，batch 需要达到约 295，现实中往往先遇到 KV 容量上限。</p>
+<p><strong>Decode，batch = 64，每个请求 8K 上下文。</strong>每个请求每步还要读自己的 1 GiB ≈ 1.074 GB KV。注意力部分每读 1 字节 KV 只做约 4 次运算：上一节的 4.29×10<sup>9</sup> FLOP ÷ 1.074×10<sup>9</sup> B，正好等于 GQA 中共享一组 KV 的查询头数 32 ÷ 8。这部分不能靠加大 batch 摊薄，因为每个请求的 KV 只被它自己读。整步的下界为：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>t</mi><mo>≥</mo><mfrac><mrow><mn>16</mn><mtext>&#160;GB</mtext><mo>+</mo><mn>64</mn><mo>×</mo><mn>1.074</mn><mtext>&#160;GB</mtext></mrow><mrow><mn>3.35</mn><mtext>&#160;TB/s</mtext></mrow></mfrac><mo>≈</mo><mfrac><mrow><mn>84.7</mn><mtext>&#160;GB</mtext></mrow><mrow><mn>3.35</mn><mtext>&#160;TB/s</mtext></mrow></mfrac><mo>≈</mo><mn>25.3</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>吞吐从短上下文的 64 ÷ 4.8 ms ≈ 13,400 token/s，降到 64 ÷ 25.3 ms ≈ 2,530 token/s。KV 的字节数直接决定长上下文 Decode 的速度。GQA、MLA、KV 量化之所以能提速，都是因为减少了这部分字节。</p>
+<p><strong>Prefill，一次 8K prompt。</strong>计算量为线性层 1.31×10<sup>14</sup> 加注意力 1.76×10<sup>13</sup>，合计约 1.49×10<sup>14</sup> FLOP；读写的字节主要是一遍 16 GB 权重，加上写入的 1.07 GB KV。<var>I</var> ≈ 1.49×10<sup>14</sup> ÷ 1.71×10<sup>10</sup> ≈ 8,700，远高于 295，属于算力受限，下界约为 1.49×10<sup>14</sup> ÷ 989×10<sup>12</sup> ≈ 150 ms。</p>
+<p>这条上界只回答“最好能多快”。实际距离它有多远，取决于几件 Roofline 不包含的事：理论 HBM 带宽并非每种访问模式都能达到；小矩阵填不满 Tensor Core；kernel launch、同步和 CPU 调度会在 GPU 上留下空洞；跨卡通信和 H2D 拷贝可能处在关键路径上。监控里的“GPU 利用率”只表示有 kernel 在跑，不等于算力利用率。完整推导见<a href="../06-serving/gpu-kernel-basics.html#2-roofline判断是算得慢还是读得慢">GPU 与 kernel 基础 §2</a>。</p>
 <h2 id="4-指标与测量边界">4. 指标与测量边界</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -291,7 +297,7 @@
 </tr>
 </tbody>
 </table></div>
-<p>对 (N&gt;1) 的单请求：</p>
+<p>对于输出 <var>N</var> &gt; 1 个 token 的单个请求：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi mathvariant="normal">TPOT</mi>
   <mo>=</mo>
@@ -344,16 +350,19 @@
   </msub>
 </math>
 </div>
-<p>实际存在重叠，不能把所有 trace 区间简单相加。</p>
-<p>推荐报告 p50/p95/p99 TTFT、ITL，以及错误率、拒绝率和 Goodput。SLO 的定义必须固定，例如每请求 TTFT 与 TPOT 均达标，或对流式 ITL 使用额外约束。</p>
+<p>代入一个例子（教学假设）：8,192 token 的 prompt，前 4,096 token 在远端缓存中命中，共 0.5 GiB。排队 100 ms，分词等输入处理 5 ms。远端加载按网络有效带宽 20 GiB/s、H2D 25 GiB/s 串行计算，加上 3 ms 固定开销，共 25 + 20 + 3 = 48 ms，并假设这部分完全没有被其他工作隐藏。剩余 4,096 token 按 20,000 token/s 重算，需要 204.8 ms。采样与返回 2 ms：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>TTFT</mtext></msub><mo>≈</mo><mn>100</mn><mo>+</mo><mn>5</mn><mo>+</mo><mn>48</mn><mo>+</mo><mn>204.8</mn><mo>+</mo><mn>2</mn><mo>=</mo><mn>359.8</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>不用缓存时，同一请求约为 100 + 5 + 409.6 + 2 = 516.6 ms。这里的 204.8 ms 偏乐观：后半段 token 还要对前 4,096 个 token 做注意力，按 20,000 token/s 线性估算没有计入这一项，见<a href="../03-kv-cache/capacity-and-reuse.html#6-前缀命中到底省了什么">前缀命中到底省了什么</a>。实际系统中各段会重叠，例如加载与其他请求的计算并行进行，所以不能把 trace 上的所有区间简单相加。上式是“没有任何重叠”时的关键路径。</p>
+<p>如果该请求再输出 257 个 token，并按教学假设让 Decode 与其他请求的 Prefill 混跑、每步约 25 ms，则 E2E ≈ 359.8 + 256 × 25 = 6,759.8 ms。反过来代入 TPOT 公式：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi mathvariant="normal">TPOT</mi><mo>=</mo><mfrac><mrow><mn>6759.8</mn><mtext>&#160;ms</mtext><mo>−</mo><mn>359.8</mn><mtext>&#160;ms</mtext></mrow><mrow><mn>257</mn><mo>−</mo><mn>1</mn></mrow></mfrac><mo>=</mo><mfrac><mrow><mn>6400</mn><mtext>&#160;ms</mtext></mrow><mn>256</mn></mfrac><mo>=</mo><mn>25</mn><mtext>&#160;ms</mtext></math>
+</div>
+<p>报告时给出 p50/p95/p99 的 TTFT 和 ITL，以及错误率、拒绝率和 Goodput。SLO 的定义要事先固定，例如“每个请求的 TTFT 与 TPOT 都达标才算满足”，流式场景再对 ITL 加约束。否则同一组数据可以算出不同的 Goodput。</p>
 <h2 id="5-到达率并发与排队">5. 到达率、并发与排队</h2>
-<ul>
-<li>固定并发测试适合观察稳态吞吐与资源效率。</li>
-<li>固定到达率测试适合观察服务容量和排队增长。</li>
-<li>同时设置到达率和并发上限时，客户端可能被并发上限反压，实际 offered rate 低于目标。</li>
-<li>突发流量、长度长尾和热点变化往往比平均输入更能暴露问题。</li>
-</ul>
-<p>在稳定系统与一致统计边界下，Little 定律：</p>
+<p>压测有两种控制方式，回答的问题不同。固定并发是始终保持 C 个请求在途，适合看稳态吞吐和资源效率。固定到达率是每秒发出 λ 个请求，不管前面的是否结束，这样才能看出服务容量和排队增长。两者同时设置时，客户端可能被并发上限反压，实际发出的速率会低于目标，报告里要写明实际的 offered rate。问题往往不出在平均输入长度上，突发流量、长度长尾和热点变化更容易把问题暴露出来。</p>
+<p>在系统稳定、统计边界一致的前提下，Little 定律给出系统中的请求数：</p>
 <div class="math block">
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
   <mi>N</mi>
@@ -362,19 +371,14 @@
   <mi>W</mi>
 </math>
 </div>
-<p>其中 <var>N</var> 是平均在系统中的请求数，<var>λ</var> 是有效到达率，<var>W</var> 是平均停留时间。这是容量思考工具，不是无条件适用的显存计算公式。</p>
+<p>其中 <var>N</var> 是平均在系统中的请求数，<var>λ</var> 是有效到达率，<var>W</var> 是平均停留时间。代入 §4 的请求：<var>λ</var> = 4 req/s，<var>W</var> ≈ 6.76 s。其中排队的 100 ms 约占 1.5%，这段时间不占 KV，可以忽略：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>N</mi><mo>=</mo><mn>4</mn><mtext>&#160;req/s</mtext><mo>×</mo><mn>6.76</mn><mtext>&#160;s</mtext><mo>≈</mo><mn>27</mn></math>
+</div>
+<p>每个在途请求平均持有 8,192 个 prompt token 加约一半输出（128 token）的 KV，即 8,320 × 128 KiB ≈ 1.016 GiB，合计约 27.5 GiB，在 40 GiB 的 KV 预算之内。到达率升到 6 req/s 时，<var>N</var> ≈ 40.6，KV 需求约 41.2 GiB，超过预算。这时新请求开始排队或触发抢占，停留时间 <var>W</var> 变长，<var>N</var> 又继续增大，形成排队失控的正反馈。同一组数还要核对算力：每秒有 4 × 4,096 = 16,384 个未命中 token 需要 Prefill，已占 20,000 token/s 教学值的约 82%，再加上 Decode，一张卡已经很紧张。Little 定律只是做容量估算的工具，它不检查算力，也不是无条件适用的显存公式。</p>
 <h2 id="6-continuous-batching">6. Continuous batching</h2>
-<p>静态 batch 常需等待整体结束；不同输出长度会造成空闲。Continuous batching 在迭代边界加入新请求、移除完成请求，提高资源利用。</p>
-<p>调度要考虑：</p>
-<ol>
-<li>当前 Prefill token 预算。</li>
-<li>活跃请求数。</li>
-<li>当前与未来增长所需 KV。</li>
-<li>已有缓存的复用收益。</li>
-<li>队列等待与公平性。</li>
-<li>Prefill 对 Decode 的干扰。</li>
-</ol>
-<p>缓存友好策略可以提高复用，但若无限优先处理热点前缀，也可能造成长尾请求饥饿。应明确公平性与 SLO 约束。</p>
+<p>静态 batch 要等整批请求都结束才能换下一批；输出长度不一时，先结束的请求会留下空位。Continuous batching（连续批处理）在每一轮迭代的边界上，把已完成的请求移出、把新请求放进来，活跃集合一直在变。调度器每一轮要同时权衡：本轮还剩多少 Prefill token 预算，活跃请求数上限，当前和未来增长所需的 KV，已有缓存能省多少计算，排队等待与公平性，以及 Prefill 对正在 Decode 的请求造成的延迟干扰。§3 已经说明，Decode 一步的时间主要是读权重和读 KV，batch 从 1 增大到 64 时，这一步几乎不会变长。所以只要 KV 容量和单步延迟目标还没到上限，多放请求进来就能白白提高吞吐。一轮怎样组成 batch 的逐步演示见<a href="../02-runtime/inference-animations.html#2-连续批处理每一轮怎样组-batch">推理过程动态图解 §2</a>。</p>
+<p>缓存友好的策略会优先放行能命中前缀的请求，以提高复用。但如果无限优先热点前缀，冷请求可能一直排不上，形成长尾饥饿。所以要写明公平性约束和 SLO，例如只在前 N 个等待请求的窗口内按命中情况重排。vLLM 的 <code>cache_aware_admission_window</code> 默认为 0，即不重排（<code>vllm/config/scheduler.py:247-250</code>）。</p>
 <h2 id="7-chunked-prefill">7. Chunked prefill</h2>
 <p>把长 Prompt 分成多个块，控制单次 Prefill 的执行时间：</p>
 <pre><code class="language-text">不分块：
@@ -384,39 +388,32 @@ GPU： [很长的 Prefill....................][Decode][Decode]
 GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 </code></pre>
 <p>真实实现也可能采用混合批次。分块不会自动减少需要处理的 Prompt 内容，主要改变调度粒度和干扰。</p>
+<p>chunk（每轮 Prefill 预算）大小的取舍，可以用一组数看清。教学假设如下：32 个 8K 上下文的请求正在 Decode，每步读 16 GB 权重和 32 GiB ≈ 34.4 GB KV，约 15.0 ms；此时来了一个 8,192 token 的 prompt；每轮 token 预算中留 32 个给 Decode；Prefill 按 20,000 token/s 计；单步时间粗略按“Decode 读取时间 + 本轮 Prefill 计算时间”相加。这是偏保守的上界，也没有计入后面的 chunk 对前面 chunk 做注意力的开销。</p>
 <div class="table-scroll"><table>
-<thead>
-<tr>
-<th>Chunk 更小</th>
-<th>Chunk 更大</th>
-</tr>
-</thead>
+<thead><tr><th>每轮 token 预算</th><th>512</th><th>4,096</th></tr></thead>
 <tbody>
-<tr>
-<td>降低一次占用 GPU 的时间</td>
-<td>更大的矩阵，计算效率可能更好</td>
-</tr>
-<tr>
-<td>更多调度与 kernel 开销</td>
-<td>可能增加 Decode 的 ITL</td>
-</tr>
-<tr>
-<td>有利于细粒度交错</td>
-<td>可能有更高临时内存需求</td>
-</tr>
-</tbody>
-</table></div>
+<tr><td>每轮给这个 prompt 的 token</td><td>512 − 32 = 480</td><td>4,096 − 32 = 4,064</td></tr>
+<tr><td>Prefill 需要的轮数</td><td>⌈8,192 ÷ 480⌉ = 18</td><td>⌈8,192 ÷ 4,064⌉ = 3</td></tr>
+<tr><td>带 Prefill 的一步（其他用户的 ITL）</td><td>15.0 + 24.0 = 39.0 ms</td><td>15.0 + 203.2 = 218.2 ms</td></tr>
+<tr><td>这个 prompt 的 Prefill 总时长</td><td>17 × 39.0 + (15.0 + 1.6) ≈ 680 ms</td><td>2 × 218.2 + (15.0 + 3.2) ≈ 455 ms</td></tr>
+</tbody></table></div>
+<p>预算越小，正在 Decode 的用户每步越短（39 ms 对比 218 ms），长 prompt 自己的首 token 反而越晚（680 ms 对比 455 ms），因为轮数变多后，每一轮都要把 15 ms 的 Decode 读取再做一遍。真实系统里，小 chunk 还会降低矩阵乘法效率，增加调度和 kernel 开销；大 chunk 则需要更多临时内存。所以 chunk 大小是在 TTFT 和 ITL 之间做取舍，并不是越小越好。</p>
+
 <p>实验应使用长输入和活跃 Decode 混合负载，不能只跑单个长 Prompt。</p>
 <h2 id="8-准入回退与取消">8. 准入、回退与取消</h2>
-<p>请求能否运行，不只看“当前空闲显存”：</p>
-<ul>
-<li>是否存在可淘汰的空闲前缀。</li>
-<li>是否有锁定或传输中的 KV。</li>
-<li>Decode 继续增长需要多少空间。</li>
-<li>回退请求要重算，还是可以从其他层恢复。</li>
-<li>取消后 GPU、网络与存储任务是否仍在运行。</li>
-</ul>
-<p>取消不是简单删除一个队列对象。必须保证仍在执行的异步操作不会访问已经回收的内存。</p>
+<p>这一节回答三个问题：新请求凭什么被放进来，显存不够时由谁让出资源，用户离开后资源什么时候真正回来。三件事都由调度器在每一轮里决定，但内存真正能复用的时刻，常常由其他组件的完成事件决定。下面的源码位置以 vLLM 当前基线 <code>dadf740edf</code> 为准。</p>
+<p><strong>准入</strong>不只看此刻的空闲显存，调度器还要知道三件事。第一，有没有可以淘汰的空闲前缀块：引用数为 0、只为将来命中而保留的块可以回收，正被请求引用或正在传输的块不行。第二，正在 Decode 的请求还会继续长多少。第三，新请求的 prompt 能否整体放下。vLLM 默认 <code>scheduler_reserve_full_isl=True</code>，放行新请求前检查整段输入能否放下，而不只检查首个 Prefill 分块（chunk）（<code>vllm/config/scheduler.py:226-230</code>）。<code>watermark</code> 默认为 0.0，即放行时不额外保留空闲块（<code>vllm/config/scheduler.py:232-237</code>）。按这两个参数的说明推断，它们都不为尚未生成的输出预留空间（未逐行核对 <code>allocate_slots()</code> 的实现），输出增长靠下面的回退兜底。</p>
+<p><strong>回退</strong>（抢占）发生在运行中的请求要不到新块时。vLLM 的做法是：某个请求分配块失败时，从 running 队列里挑一个请求让出资源，默认的 FCFS 策略挑最后加入的，优先级策略挑优先级最低的（<code>vllm/v1/core/sched/scheduler.py:886-912</code>）。被抢占的请求释放全部块，进度 <code>num_computed_tokens</code> 归零，并被放回等待队列队首，下次放行时重新 Prefill（<code>vllm/v1/core/sched/scheduler.py:1814-1858</code>）。进度归零不等于全部重算：它释放的完整块如果还留在本地前缀缓存里、没被别的请求淘汰，重新放行时仍可能命中。外部缓存则看具体的 connector。LMCache MP connector 对处于 <code>PREEMPTED</code> 状态的请求直接返回 0 命中（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:759-761</code>），所以在这个组合下，被抢占的请求不会从 LMCache 取回 KV。</p>
+<p><strong>一个算例</strong>（教学假设，期间没有请求结束）：KV 预算 40 GiB，块大小 64 token，每块 64 × 128 KiB = 8 MiB，共 40 GiB ÷ 8 MiB = 5,120 块。已有 36 个请求在 Decode，每个约 8K 上下文，共占 36 × 128 = 4,608 块，剩 512 块。新到一个 8,192 token 的 prompt，需要 128 块，整段放得下，于是被放行，剩 384 块。之后 37 个请求每步各长 1 个 token，平均每步消耗 37 ÷ 64 ≈ 0.58 块，384 块约在 384 × 64 ÷ 37 ≈ 664 步后用完。每步大约读 16 GB 权重和 37 GiB ≈ 39.7 GB KV，按 3.35 TB/s 约 16.6 ms，所以放行后约 664 × 16.6 ms ≈ 11 s 开始抢占。若被抢占的请求已有 8,192 + 600 个 token，它会让出 ⌈8,792 ÷ 64⌉ = 138 块（约 1.08 GiB）。如果本地前缀块也已被淘汰，它再次被放行时最多要重算 8,792 个 token，按 20,000 token/s 约 0.44 s，这 0.44 s 还会挤占其他请求的 GPU 时间。把 <code>watermark</code> 设为 0.01，放行时就要多留 1%，即约 51 块，相当于少放行一些，换取更少的抢占。</p>
+<p><strong>取消</strong>只表示“用户不再需要结果”。用户断开后，API 层通知 EngineCore，EngineCore 调用调度器的 <code>finish_requests(…, FINISHED_ABORTED)</code>（<code>vllm/v1/engine/core.py:598-603</code>）。调度器把请求从各队列中移除，并在释放之前调用一次 connector 的 <code>request_finished()</code>（<code>vllm/v1/core/sched/scheduler.py:3047-3115</code>、<code>vllm/v1/core/sched/scheduler.py:3117-3149</code>）。块什么时候回到块池，取决于还有谁在访问它们：</p>
+<ol>
+<li>取消到达后，请求立刻不再被调度，客户端收到结束。</li>
+<li>如果没有任何在途操作，也没有开启异步调度，块当场归还。</li>
+<li>如果开启了异步调度或流水并行，GPU 上可能还有一步正在写这些块，要等最后一个调度过它的那一步处理完才归还（<code>vllm/v1/core/sched/scheduler.py:3164-3180</code>）。</li>
+<li>如果 connector 正在把这个请求的 KV 异步保存出去，或者外部 KV 正在加载进来，块要等 worker 上报对应的保存结束或接收结束才归还。调度器自己不计时：这个上报不来，块就一直被占着。</li>
+</ol>
+<p>量级：假设取消发生在一次 1 GiB 远端加载开始后的 10 ms。网络有效带宽 20 GiB/s 需要 50 ms，H2D 25 GiB/s 需要 40 ms，串行共 90 ms，所以这 1 GiB（128 块）至少还要被占约 80 ms，再加上调度器处理那一轮输出的时间。超时也是同样的道理：调用方超时只是不再等待，目标块必须先隔离，等完成或取消确认后才能复用；迟到的回调靠代际编号识别并丢弃，见<a href="design-atlas.html#d10--远端加载超时与租约到期">设计图册 D10</a>。vLLM 中加载失败和加载期间取消这两条失败时间线（带源码行号）见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-load-timeline">源码精读：失败时间线 A</a> 与<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-cancel-timeline">时间线 B</a>。</p>
+<p><strong>失败怎样退化</strong>：可重算的前缀出错时，正确的退法是缩短复用范围，而不是让请求整体失败或吞下坏数据，也就是从第一个失效位置截断，之后的 token 交给本地 Prefill。vLLM 外部加载失败时，默认 <code>kv_load_failure_policy=fail</code>，请求以错误结束；改为 <code>recompute</code> 才会从截断点重算（<code>vllm/config/kv_transfer.py:117-120</code>）。调度器怎样截断进度，见<a href="../02-runtime/implementations/vllm/architecture.html#7-外部缓存如何加入运行链路">vLLM 设计图 §7</a>。活跃 Decode 的状态丢失（例如持有它的 GPU 故障）不是普通的 cache miss：对于已经流式返回给用户的 token，要么连同 prompt 一起重放再接着算，要么终止请求。另一类退化发生在整体层面：缓存大面积失效时，原本靠命中省掉的 Prefill 会一起回来，需要限速和准入，否则重算会压垮 Prefill 能力，见<a href="design-atlas.html#d2--计算缓存与共享存储部署">设计图册 D2</a>。</p>
 <h2 id="9-gpu-执行优化">9. GPU 执行优化</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -459,23 +456,9 @@ GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 <p>Kernel 学习路线：shape 与布局 → 数据流量 → launch → 向量化/分块 → 融合 → 数值验证 → 端到端验证。</p>
 <h2 id="10-量化与投机解码">10. 量化与投机解码</h2>
 <h3 id="101-量化">10.1 量化</h3>
-<ul>
-<li>权重量化减少权重容量与读取流量。</li>
-<li>激活量化改变算子路径和数值范围。</li>
-<li>KV 量化减少缓存容量与读取字节。</li>
-<li>实际收益取决于硬件、kernel、反量化成本和 batch。</li>
-</ul>
-<p>验证至少包括任务质量、logprob 或合理的数值检查、显存、吞吐和尾延迟。压缩倍率不等于速度倍率。</p>
+<p>量化作用在哪类数据上，主要就省哪一份成本。权重量化减少权重容量和每步要读的字节：8B 模型从 BF16 的约 16 GB 降到 FP8 的约 8 GB，小 batch Decode 每步读权重的下界从约 4.8 ms 降到约 2.4 ms。激活量化会改变算子路径和数值范围。KV 量化减少缓存容量和读取字节：每 token 从 128 KiB 降到约 64 KiB，但 scale 等元数据会多占一点空间，量化格式也成为缓存兼容性的一部分，见<a href="../03-kv-cache/model-variants.html#6-kv-量化省一半也多一层格式">KV 量化</a>。实际收益还取决于硬件有没有对应的 kernel、反量化成本以及 batch 大小，压缩倍率不等于速度倍率。验证至少要包括任务质量、logprob 或合理的数值检查、显存、吞吐和尾延迟。</p>
 <h3 id="102-投机解码">10.2 投机解码</h3>
-<p>Draft 产生候选，目标模型批量验证，争取一次目标执行产生多个有效 token。</p>
-<p>收益取决于：</p>
-<ul>
-<li>候选接受率。</li>
-<li>Draft 的计算与权重成本。</li>
-<li>验证的 batch 与 kernel 效率。</li>
-<li>额外 KV、通信、调度开销。</li>
-</ul>
-<p>只有正确实现验证与采样校正规则的算法才能保证目标分布。高接受率也不一定意味着端到端加速。</p>
+<p>投机解码先让一个便宜的 draft 猜出若干候选 token，再由目标模型一次前向批量验证，争取一次目标执行产生多个有效 token。它可能划算，正是因为 §3 的结论：小 batch Decode 一步受带宽限制，多验证几个 token 几乎不增加这一步的时间。收益取决于候选接受率，draft 自身的计算与权重读取，验证步的 batch 与 kernel 效率，以及额外的 KV、通信和调度开销。并发升高后，GPU 本来就接近算力受限，多验证的 token 不再“免费”，收益随之变小。只有正确实现了验证与采样校正规则的算法，才能保证输出分布与目标模型一致；接受率高也不一定意味着端到端加速。逐步演示见<a href="../02-runtime/advanced-animations.html#3-投机解码先猜再验证">进阶动态图解 §3</a>。</p>
 <h2 id="11-分布式并行">11. 分布式并行</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -519,26 +502,10 @@ GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 </tr>
 </tbody>
 </table></div>
-<p>SGLang 中的 Attention DP 与“复制整个模型的服务副本”不是同一个概念，需要按实际 group 和模型层布局理解。</p>
-<p>扩展性分析顺序：</p>
-<ol>
-<li>单卡是否能容纳模型与必要状态。</li>
-<li>单请求延迟是否满足要求。</li>
-<li>每层通信频率和数据量。</li>
-<li>GPU/NIC/NUMA 拓扑与跨节点比例。</li>
-<li>扩大并行后是否减少单卡计算却增加等待。</li>
-<li>同等 GPU 预算下，增加副本是否更有效。</li>
-</ol>
+<p>SGLang 中的 Attention DP 与“复制整个模型的服务副本”不是同一个概念，要按实际的通信组和模型层布局来理解。</p>
+<p>判断要不要扩大并行，按依赖顺序逐个问下去。先看单卡能否放下模型和必要状态：8B 模型的 BF16 权重是 16 GB，单张 80 GB 的卡放得下，剩下的空间才给 KV。再看单请求延迟是否达标。然后估算每层通信的频率和数据量，以及 GPU、NIC、NUMA 拓扑和跨节点的比例。最后比较两种用法：扩大 TP 减少了单卡计算，但可能增加 collective 等待；同样的 GPU 预算用来增加副本，有时整体吞吐更高。</p>
 <h2 id="12-moe">12. MoE</h2>
-<p>MoE 的激活参数少，降低的是每 token 的部分计算量；以下成本仍存在：</p>
-<ul>
-<li>专家权重的总体驻留与分布。</li>
-<li>Token 路由和专家负载偏斜。</li>
-<li>跨 GPU dispatch/combine。</li>
-<li>All-to-All 与拓扑影响。</li>
-<li>较小专家 batch 导致的 GEMM 效率问题。</li>
-</ul>
-<p>面试时要同时解释激活参数、总参数、专家并行、路由负载和通信。</p>
+<p>MoE 的每个 token 只激活少数专家，减少的是每个 token 的部分计算量，下面这些成本依然存在：全部专家权重都要驻留并分布到各张卡上；token 路由会让专家负载不均；跨 GPU 的 dispatch/combine 依赖 All-to-All，受拓扑影响；分到每个专家的 batch 变小，GEMM 效率下降。所以分析 MoE 时，要同时说清激活参数、总参数、专家并行、路由负载和通信；只看激活参数，会低估显存与通信开销。KV 的大小由注意力层决定，与专家数无关，见<a href="../03-kv-cache/model-variants.html#5-moe专家不改变-kv">MoE：专家不改变 KV</a>。逐步演示见<a href="../02-runtime/advanced-animations.html#2-专家并行token-怎样找到专家">进阶动态图解 §2</a>。</p>
 <h2 id="13-生产系统能力">13. 生产系统能力</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -583,15 +550,7 @@ GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 </tbody>
 </table></div>
 <h2 id="14-常用排查顺序">14. 常用排查顺序</h2>
-<ol>
-<li>固定版本、输入和负载，复现问题。</li>
-<li>检查请求是否充足、是否被客户端限流。</li>
-<li>分解 TTFT、ITL 与队列时间。</li>
-<li>看 CPU、GPU、拷贝、通信是否在等待。</li>
-<li>检查缓存命中来自哪一层，以及实际节省多少计算。</li>
-<li>只改变一个主要变量。</li>
-<li>比较端到端指标与正确性。</li>
-</ol>
+<p>排查性能问题时，顺序比工具更重要。先固定版本、输入和负载，让问题能够复现。再确认请求量是否充足、是否被客户端限流（见 §5 的 offered rate）。接着把 TTFT、ITL 和排队时间分开（见 §4）。然后看 CPU、GPU、拷贝和通信之间谁在等谁，§3 的上界告诉你“最好能多快”。如果开了缓存，还要检查命中来自哪一层、实际少算了多少 token。每次只改变一个主要变量，最后同时比较端到端指标和输出正确性。</p>
 <p>具体实践见 <a href="../07-practice/implementations/sglang/labs.html#9-%E5%AE%9E%E9%AA%8C%E4%B8%83%E5%88%86%E6%9E%90-trace-%E5%B9%B6%E5%86%99%E6%8A%A5%E5%91%8A">实验七</a>。</p>
 </article>
 <footer><a href="../index.html">返回总目录</a>

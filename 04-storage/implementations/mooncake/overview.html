@@ -218,13 +218,31 @@
 <p>“用户已经不要这个请求”与“NIC 已停止访问这块 buffer”是两个状态。超时后马上 free/reuse 是典型的偶现数据损坏来源。</p>
 <h2 id="6-副本放置与容量怎么理解">6. 副本、放置与容量怎么理解</h2>
 <p>两份副本可以提高可用性或分散读取，但前提是实际成功创建，并放在符合目标的故障域中。同一台机器上的两个 segment 不是跨机器冗余。</p>
-<p>规划内存要把以下项目加起来：</p>
-<pre><code class="language-text">Store 贡献的共享 segment
-+ Client 本地 staging / transfer buffer
-+ LMCache 或 HiCache 主机缓存
-+ 元数据、分配器、对齐碎片、在途任务、系统预留
-</code></pre>
-<p>不能每层都配“32 GiB”，然后认为整机只消耗 32 GiB。副本会额外占用容量和写带宽；缓存池容量也不等于 GPU 活跃请求容量。</p>
+<p>规划一台主机的内存时，要把下面几项分别算出再相加，而且每一项都要先问清楚：这个配置值是按进程、按 rank 还是按整机生效。下面做一次加总。场景是一台 512 GiB 主机，跑一个 TP=8 的 SGLang 实例；HiCache 以 Mooncake 作 L3，并走默认的非 <code>standalone_storage</code> 路径，即每个 rank 嵌入一个 Mooncake Client。KV 形状沿用 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#32-host-内存预算">HiCache 页 3.4 节</a>的 80 层 GQA 例子。标为“教学假设”的值不是推荐值。</p>
+
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>配置值的作用范围</th>
+<th>本例取值</th>
+<th>整机占用</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>系统、引擎进程与运行时预留</td><td>整机</td><td>教学假设</td><td>48 GiB</td></tr>
+<tr><td>HiCache host 池</td><td>每个 rank 一个池；<code>--hicache-size</code> 按 10<sup>9</sup> 字节、按 rank 换算</td><td><code>--hicache-ratio 2</code>，每 rank 30.52 GiB</td><td>8 × 30.52 = 244.16 GiB</td></tr>
+<tr><td>Mooncake Client 本地 buffer（<code>local_buffer_size</code>）</td><td>每个 rank 原样生效，不按 TP 均分</td><td>1 GiB（教学假设；SGLang 与 Mooncake 的默认值都是 16 MiB）</td><td>8 GiB</td></tr>
+<tr><td>Store 贡献的共享 segment（<code>global_segment_size</code>）</td><td>SGLang 的 <code>MooncakeStore</code> 封装层先按 tp × pp 均分，再把每一份传给各 rank 的 <code>store.setup</code>。只有本机承载全部 tp × pp 个 rank 时，整机合计才等于配置值；直接调用 Mooncake 的 <code>setup</code> 时，这个值按每个 Client 原样生效</td><td>待求 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math>（本例 tp × pp = 8，全部在本机）</td><td><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math></td></tr>
+<tr><td>分配器对齐、碎片、在途任务</td><td>随 segment 增长</td><td>教学假设 5%</td><td>0.05 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math></td></tr>
+<tr><td>合计</td><td></td><td></td><td>300.16 GiB + 1.05 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math> ≤ 512 GiB</td></tr>
+</tbody>
+</table></div>
+<p>解得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math> ≤ 211.84 ÷ 1.05 ≈ 201.75 GiB。取 <code>global_segment_size</code> = 200 GiB，每个 rank 分到 25 GiB，整机余量约 1.84 GiB。Store Master 的元数据占用在 Master 所在的主机上。如果 Master 与引擎同机，还要按<a href="../../kv-cache-storage.html#62-对象和元数据">存储详解 6.2 节</a>的对象数另加：4,194,304 个对象、每项 512 B 时约 2 GiB。</p>
+
+<p>“每层都配 32 GiB”的问题在于：三个“32”乘的倍数和用的单位都不一样。仍是上面这台机器、这个本机承载全部 8 个 rank 的 SGLang 实例，假设写 <code>--hicache-size 32</code>、<code>local_buffer_size</code> = 32 GiB、<code>global_segment_size</code> = 32 GiB。第一个按 10<sup>9</sup> 字节、按 rank 生效，每 rank 29.80 GiB，整机 8 × 29.80 = 238.4 GiB。第二个按 rank 原样生效，整机 8 × 32 = 256 GiB。第三个由 SGLang 封装层在 8 个 rank 间均分，整机只有 32 GiB。加上 48 GiB 预留，合计 574.4 GiB，超过 512 GiB。结果要么是启动时分配或注册失败，要么是被换页拖慢；而真正给其他实例共享的池只有 32 GiB，在四项里最小。</p>
+<p>副本会额外占用容量和写带宽；缓存池容量也不等于 GPU 上活跃请求的容量。</p>
+
 <h2 id="7-te-与-rdma-要理解到哪里">7. TE 与 RDMA 要理解到哪里</h2>
 <p>TE 通常需要知道源/目标内存区域、长度、方向和访问描述，提交传输后通过状态确认完成。Store 负责对象身份，TE 不替上层判断 token 前缀是否相同。</p>
 <p>RDMA 让适用路径能在较少远端 CPU 数据搬运参与下访问远端注册内存。理解它至少要知道：</p>
@@ -237,12 +255,15 @@
 </ul>
 <p>零拷贝必须说清省掉哪次拷贝。减少 Python bytes 拷贝、减少 host staging、绕过远端 CPU、GDR 是不同层次；都不意味着网络、内存总线或同步成本消失。</p>
 <h2 id="8-存储方向怎样诊断性能">8. 存储方向怎样诊断性能</h2>
+<p>诊断的起点，是把一次读写拆成“每次操作的固定开销”和“按字节计的搬运时间”两部分。在两者不重叠的教学假设下（<a href="../../../05-transfer/transport-and-lifetime.html#4-2-effective-bandwidth">05 · 4.2</a>），<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi><mo>=</mo><mi>n</mi><mi>&#945;</mi><mo>+</mo><mi>D</mi><mo>/</mo><mi>v</mi></math>。两项相等时的对象大小 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup><mo>=</mo><mi>&#945;</mi><mi>v</mi></math> 是一条分界：比它小的对象，时间主要花在固定开销上。代入 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math> = 20 μs（教学设定，与 <a href="../../../05-transfer/transport-and-lifetime.html#3-2-control-plane-rate">05 · 3.2</a> 相同），<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math> 取 400 Gbit/s 裸线速，即 50 GB/s：<math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup></math> = 20 × 10<sup>−6</sup> s × 50 × 10<sup>9</sup> B/s = 1,000,000 B ≈ 0.95 MiB。128 KiB 对象的字节时间约 2.62 μs，固定开销占 20 ÷ 22.62 ≈ 88%；8 MiB 对象的字节时间约 167.8 μs，固定开销只占约 10.6%。</p>
+<p>下表“判据与一次代入”一列给出判断方向的起点。其中的阈值是教学阈值，要按自己平台的基线校准，不是标准值。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>现象</th>
 <th>可能原因</th>
 <th>先看什么</th>
+<th>判据与一次代入</th>
 </tr>
 </thead>
 <tbody>
@@ -250,30 +271,41 @@
 <td>大对象快，小对象慢</td>
 <td>固定开销、RPC、锁、任务数量</td>
 <td>objects/s、元数据 CPU、批量粒度</td>
+<td>用两种对象大小各测一次，拟合出 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math> 与 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math>。如果对象小于 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup></math>，并且对象变小时 objects/s 基本不变、字节吞吐同比下降，就是固定开销主导。上例中 128 KiB 对象的全程有效吞吐只有 131,072 B ÷ 22.62 μs ≈ 5.8 GB/s，约为线速的 12%，这并不说明链路慢</td>
+</tr>
+<tr>
+<td>Master 或元数据服务饱和</td>
+<td>对象率过高、锁竞争、淘汰扫描</td>
+<td>Master RPC 延迟分位数、每秒对象级操作数、元数据线程 CPU</td>
+<td>对象级操作率超过实测上限的约 70% 时，排队开始明显（教学阈值）。如果延迟尖峰与存储池用量越过淘汰高水位同时出现（默认 90%，每轮约腾出 5%），先查淘汰。对象率算例见<a href="../../kv-cache-storage.html#5-存储控制面与数据面">存储详解 5 节</a>：32,000 次/s 对 50,000 次/s 的上限</td>
 </tr>
 <tr>
 <td>NIC 没满却很慢</td>
 <td>H2D、重排、同步、注册、单线程瓶颈</td>
-<td>分段延迟与 CPU/GPU trace</td>
+<td>分段延迟（<a href="../../../05-transfer/transport-and-lifetime.html#7-1-six-timestamps">05 · 7.1</a>）与 CPU/GPU trace</td>
+<td>先算网络段占端到端的比例。例：1 GiB 读取全程 120 ms，网卡计数显示字节只在约 43 ms 内流动（约 25 GB/s），网络段约占 36%。其余 77 ms 花在网卡之外，先查 H2D、同步与布局转换</td>
 </tr>
 <tr>
-<td>多 NIC 没线性提升</td>
+<td>多 NIC 没有线性提升</td>
 <td>NUMA、PCIe、内存带宽、热点、任务分配</td>
-<td>拓扑、各 NIC 流量和队列</td>
+<td>拓扑、各 NIC 的流量和队列</td>
+<td>扩展效率 = 双卡吞吐 ÷ (2 × 单卡吞吐)。例：单卡 40 GB/s、双卡 52 GB/s，效率 65%。如果两张卡流量严重不均（例如 45 对 7 GB/s），查任务分配与选路；如果两张卡均衡但都偏低，查共享通路。例如两张 400 Gbit/s 网卡共挂一条 PCIe 5.0 x16 时，2 × 50 GB/s 的需求已经超过这条链路约 63 GB/s 的单向理论带宽</td>
 </tr>
 <tr>
 <td>命中多但 P99 差</td>
 <td>预取等待、排队、热点、共享总线争用</td>
-<td>尾延迟与在途量</td>
+<td>加载时间分位数、按源 segment 分组的读字节、在途量</td>
+<td>如果加载时间的 P99/P50 比值明显放大（例如 P50 45 ms、P99 400 ms），把读字节按源 segment 分组。少数 segment 承担了大部分读字节，就是热点，用复制或分流处理；各 segment 均匀但在途量高，就是整体排队或共享总线争用</td>
 </tr>
 <tr>
 <td>重启后缓存消失</td>
-<td>数据持有者退出、无可用副本、仅存 DRAM</td>
-<td>哪个进程贡献 segment、实际副本状态</td>
+<td>数据持有者退出、无可用副本、只存在 DRAM</td>
+<td>哪个进程贡献了 segment、实际副本状态</td>
+<td>先看重启的进程有没有贡献 segment（<code>global_segment_size</code> &gt; 0）。例：8 台主机均匀贡献、单副本，重启一个嵌入式 Client 进程，约丢失 1/8 = 12.5% 的对象；按前缀计算损失更大，见<a href="../../kv-cache-storage.html#9-故障矩阵与验收">存储详解 9 节</a>的期望前缀算例</td>
 </tr>
 </tbody>
 </table></div>
-<p>先分别测 TE、Store、引擎端到端，再寻找差异。不要用裸 RDMA 带宽直接推断 TTFT。</p>
+<p>先分别测 TE、Store 和引擎端到端，再找三者之间的差异。不要用裸 RDMA 带宽直接推断 TTFT。可执行的测量步骤见 <a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake 实验</a>。</p>
 <h2 id="9-源码路线与进阶边界">9. 源码路线与进阶边界</h2>
 <p>路径相对于 Mooncake 上游源码根目录：</p>
 <div class="table-scroll"><table>

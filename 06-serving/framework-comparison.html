@@ -117,34 +117,45 @@
 <main id="content"><div class="breadcrumbs">06 Serving 与性能 · 专注 KV Cache 存储</div>
 <article><h1 id="page-title">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</h1>
 <p><a href="index.html">Serving 与性能</a> · <a href="component-selection.html">组件选型</a> · <a href="../02-runtime/inference-animations.html">推理过程动态图解</a> · <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a></p>
-<p>这一页做两组对比：<strong>vLLM 和 SGLang</strong> 是同一层的推理引擎，比较它们怎样调度、怎样管理 GPU 上的 KV、怎样执行；<strong>LMCache 和 Mooncake</strong> 不在同一层，比较它们在 KV 的管理、存储和传输上各负责什么、怎样组合。对比基于资料使用的源码版本（vLLM <code>f3871c3</code>、SGLang <code>30dc2f9</code>、LMCache <code>ff9185d</code>、Mooncake <code>7a34af83</code>），两边都在快速演进，新版本要重新核对。</p>
-<p><strong>先说结论</strong>：vLLM 和 SGLang 的核心思路越来越接近（连续批处理、分页 KV、前缀缓存、重叠调度都有），差别主要在前缀索引的数据结构、调度时是否考虑缓存、以及生态和扩展方式。LMCache 和 Mooncake 不是二选一：LMCache 懂“KV 是什么”，Mooncake 擅长“把字节可靠高速地存到集群里”，常见做法是把 Mooncake Store 作为 LMCache 的后端。</p>
+<p>这一页做两组对比。<strong>vLLM 和 SGLang</strong> 是同一层的推理引擎，比较它们怎样调度、怎样管理 GPU 上的 KV、怎样执行。<strong>LMCache 和 Mooncake</strong> 不在同一层，比较它们在 KV 的管理、存储和传输上各负责什么、怎样组合。对比基于以下源码版本：vLLM <code>dadf740edf</code>、SGLang <code>8f44124e60</code>、LMCache <code>bcafb031</code>、Mooncake <code>7a34af83</code>。四个项目都在快速演进，换版本后要重新核对；本页与旧版本行为不同的地方，在相应位置用“旧版本……”注明。</p>
+
+<p><strong>先说结论</strong>：vLLM 和 SGLang 的核心机制越来越接近，连续批处理、分页 KV、前缀缓存、CPU 与 GPU 重叠都已默认开启。差别主要在前缀索引的数据结构、调度时以多大力度考虑缓存，以及扩展方式：SGLang 提供多种按缓存排序的策略，默认仍是 fcfs；vLLM 新基线也加入了可选的缓存感知准入窗口，默认关闭。LMCache 和 Mooncake 不是二选一：LMCache 理解“KV 是什么”，新基线中它只以独立服务进程（MP server）的形态运行；Mooncake 擅长“把字节可靠高速地存到集群里”。常见做法是把 Mooncake Store 作为 LMCache 的 L2 后端。</p>
+
 
 <h2 id="1-vllm-与-sglang调度与执行">1. vLLM 与 SGLang：调度与执行</h2>
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>vLLM（V1 引擎）</th><th>SGLang</th><th>怎样理解差别</th></tr></thead>
 <tbody>
-<tr><td>进程结构</td><td>API 服务进程 + EngineCore 进程（调度和执行），多卡时再有 worker 进程</td><td>TokenizerManager → Scheduler → 模型 worker → DetokenizerManager，多个进程通过 IPC 串起来</td><td>都把 CPU 上的分词、调度和 GPU 执行拆开，减少互相阻塞</td></tr>
-<tr><td>每轮选谁</td><td>统一 token 预算：先满足正在运行的请求，剩余预算给等待队列；长 Prefill 自动切块</td><td>可选调度策略：考虑缓存的（如最长前缀匹配 lpm）和不考虑缓存的（如 fcfs）；同样支持 chunked prefill</td><td>SGLang 可以优先调度能命中更长前缀的请求，提高复用；代价是可能牺牲先来先服务的公平性</td></tr>
-<tr><td>显存不够时</td><td>抢占：释放被抢占请求的 KV 块，之后重算</td><td>同样有撤回（retract）请求和按缓存情况决定的准入</td><td>都靠“重算”换回显存，抢占越多浪费越多</td></tr>
-<tr><td>CPU 与 GPU 重叠</td><td>可开启异步调度，让下一轮的调度和本轮 GPU 计算重叠</td><td>重叠调度器：CPU 准备下一轮时 GPU 在算本轮（有关闭开关）</td><td>Decode 每轮很短时，CPU 调度开销可能占到不小比例，重叠能明显提高 GPU 利用率</td></tr>
-<tr><td>图优化</td><td>torch.compile + CUDA Graph（分段和完整两种）</td><td>CUDA Graph，也支持 torch.compile</td><td>都是为减少小 kernel 的启动开销，主要帮 Decode</td></tr>
-<tr><td>结构化输出 / 前端</td><td>支持结构化输出后端</td><td>起源于“结构化生成语言”，前端 DSL 和受约束解码是传统强项</td><td>多轮、分支、受约束生成多的场景，SGLang 的前缀复用更容易发挥</td></tr>
-<tr><td>分布式与 PD</td><td>TP/PP/DP/EP；PD 分离通过 KV Connector（NIXL、LMCache、Mooncake 等）</td><td>TP/PP/DP/EP、DP attention；PD 分离内置，传输后端可选 Mooncake、NIXL 等</td><td>vLLM 走统一的 Connector 接口扩展；SGLang 把更多能力做成内置选项</td></tr>
+<tr><td>进程结构</td><td>API 服务进程 + EngineCore 进程（<code>EngineCoreProc</code>，负责调度和执行）；多卡时由 <code>MultiprocExecutor</code> 再起 worker 进程，GPU 执行在 <code>vllm/v1/worker/gpu/model_runner.py</code></td><td>TokenizerManager（主进程）→ Scheduler 进程（每个 TP rank 一个，进程内直接持有 <code>TpModelWorker</code>，模型执行不另起进程）→ DetokenizerManager 进程，进程之间用 IPC 串起来</td><td>都把 CPU 上的分词、调度和 GPU 执行拆开，减少互相阻塞</td></tr>
+<tr><td>每轮选谁</td><td>统一 token 预算：先满足 RUNNING 队列，剩余预算给 WAITING 队列；chunked prefill 默认开启，长 prompt 按剩余预算切块。等待队列默认 fcfs，可选 priority；另有可选的缓存感知准入窗口 <code>cache_aware_admission_window</code>，默认 0 即关闭。开启后只在 fcfs 策略且开启前缀缓存时生效，并且只在 KV 用量不低于 <code>cache_aware_admission_threshold</code>（默认 0.5）时，重排窗口内尚未开始计算的等待请求</td><td>默认 fcfs。可选考虑缓存的 lpm、dfs-weight、hrrn、shortest-prefill-first，也可选不考虑缓存的 lof、random、routing-key，以及 priority；lpm 和 hrrn 在等待队列超过 128 条时临时退回 fcfs，以控制匹配开销。同样支持 chunked prefill</td><td>两边都把“先算谁”与“缓存会不会被挤掉”联系起来：SGLang 对整条队列排序，vLLM 只在窗口内、缓存过半时重排。代价都是牺牲一部分先来先服务的公平性，见 1.1 的例子</td></tr>
+<tr><td>显存不够时</td><td>抢占：释放被抢占请求的块，把 <code>num_computed_tokens</code> 清零后放回等待队列队首。已登记 hash 的块回到空闲队列尾部，在被复用前恢复时仍可能命中前缀缓存，少算一部分</td><td>撤回（retract）请求；准入时按缓存情况与保守系数 <code>schedule_conservativeness</code> 决定接纳多少</td><td>都靠重算换回显存，抢占越多浪费越多</td></tr>
+<tr><td>CPU 与 GPU 重叠</td><td>异步调度默认开启；pooling 模型或执行后端不支持等情形下自动关闭</td><td>重叠调度器默认开启（<code>--disable-overlap-schedule</code> 关闭）：CPU 准备下一轮时，GPU 在算本轮</td><td>Decode 每轮很短时，CPU 调度开销可能占到不小的比例，重叠能明显提高 GPU 利用率</td></tr>
+<tr><td>图优化</td><td>torch.compile + CUDA Graph，默认模式 <code>FULL_AND_PIECEWISE</code>：decode 批用完整图，prefill 和混合批用分段图</td><td>decode 默认使用 CUDA Graph；torch.compile 是实验特性，默认关闭</td><td>都是为了减少小 kernel 的启动开销，主要帮助 Decode</td></tr>
+<tr><td>结构化输出 / 前端</td><td>结构化输出后端：auto、xgrammar、guidance、outlines、lm-format-enforcer</td><td>起源于“结构化生成语言”，前端 DSL 和受约束解码是传统强项；语法后端有 xgrammar、outlines、llguidance</td><td>多轮、分支、受约束生成多的场景，SGLang 的前缀复用更容易发挥</td></tr>
+<tr><td>分布式与 PD</td><td>TP/PP/DP/EP；PD 分离通过 KV Connector 实现，例如 <code>NixlConnector</code>、<code>MooncakeConnector</code>、<code>LMCacheMPConnector</code></td><td>TP/PP/DP/EP 与 attention DP（新基线用 <code>attn_dp_size</code> 表达，旧写法 <code>--enable-dp-attention</code> 仍会被解析，源码注释标为待移除）；PD 分离内置，传输后端默认 mooncake，可选 nixl、mori 等</td><td>vLLM 通过统一的 Connector 接口扩展；SGLang 把更多能力做成内置选项</td></tr>
+</tbody></table></div>
+<h3 id="11-调度顺序例子">1.1 先算谁，会改变谁被挤掉</h3>
+<p>用一个可手算的例子说明 lpm 与 fcfs 的差别。<strong>教学设定</strong>：每轮 prefill 预算 8,192 token，忽略 decode 占用；系统提示 S 共 7,168 token，已在树里但没有被运行中的请求锁住。等待队列按到达顺序为：A（8,192 token，无命中）、B（S + 1,024 token 私有内容）、C（S + 另外 1,024 token）。</p>
+<ul>
+<li><strong>fcfs</strong>：第 1 轮全部给 A（8,192），A 的 prefill 在第 1 轮完成；B、C 在第 2 轮各算 1,024 token。</li>
+<li><strong>lpm</strong>：B、C 匹配 7,168 token，排在 A 前面。第 1 轮 B、C 各算 1,024 token，A 用剩下的 6,144 token 算第一块；第 2 轮 A 算完剩余的 2,048 token。</li>
+</ul>
+<p>结果是 B、C 的首 token 提前一轮，A 推后一轮。显存紧张时差别更大：在 fcfs 下，A 新分配的 8,192 token 可能先把未加锁的 S 淘汰掉，B、C 准入时只能各自重算完整的 8,192 token，多算 2 × 7,168 = 14,336 token。lpm 避免了这种情况。vLLM 的 <code>cache_aware_admission_window</code> 针对的也是这个问题，源码说明写的是“让冷请求不去淘汰常驻请求还要用的块”。旧版本 vLLM（<code>f3871c3cbf</code>）没有这个窗口，等待队列严格按 fcfs 或 priority 准入。</p>
+<p>依据：<code>vllm/v1/engine/core.py:1328-1329</code>、<code>vllm/v1/executor/multiproc_executor.py:149</code>、<code>vllm/v1/executor/multiproc_executor.py:742</code>、<code>vllm/v1/core/sched/scheduler.py:717-720</code>、<code>vllm/v1/core/sched/scheduler.py:767-769</code>、<code>vllm/v1/core/sched/scheduler.py:1029</code>、<code>vllm/v1/core/sched/scheduler.py:1814-1857</code>、<code>vllm/config/scheduler.py:160-166</code>、<code>vllm/config/scheduler.py:195-201</code>、<code>vllm/config/scheduler.py:247-268</code>、<code>vllm/config/vllm.py:1629-1656</code>、<code>vllm/config/compilation.py:700-725</code>、<code>vllm/config/structured_outputs.py:13-15</code>、<code>vllm/config/parallel.py:166-216</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:194-216</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-252</code>；<code>python/sglang/srt/managers/tokenizer_manager.py:509</code>、<code>python/sglang/srt/managers/scheduler.py:505</code>、<code>python/sglang/srt/managers/scheduler.py:1102-1104</code>、<code>python/sglang/srt/managers/detokenizer_manager.py:75</code>、<code>python/sglang/srt/managers/scheduler.py:2167-2203</code>、<code>python/sglang/srt/arg_groups/fields/schedule.py:58-61</code>、<code>python/sglang/srt/arg_groups/fields/schedule.py:92-108</code>、<code>python/sglang/srt/arg_groups/fields/schedule.py:149-152</code>、<code>python/sglang/srt/arg_groups/fields/schedule.py:203-209</code>、<code>python/sglang/srt/managers/schedule_policy.py:132</code>、<code>python/sglang/srt/managers/schedule_policy.py:167-182</code>、<code>python/sglang/srt/managers/schedule_policy.py:330-341</code>、<code>python/sglang/srt/managers/schedule_policy.py:503-513</code>、<code>python/sglang/srt/managers/schedule_batch.py:2953</code>、<code>python/sglang/srt/arg_groups/fields/exec_.py:734-738</code>、<code>python/sglang/srt/arg_groups/fields/exec_.py:759-761</code>、<code>python/sglang/srt/arg_groups/choices.py:137-146</code>、<code>python/sglang/srt/arg_groups/fields/disagg.py:65-71</code>、<code>python/sglang/srt/arg_groups/fields/parallel.py:203-205</code>。</p>
+<h2 id="2-vllm-与-sglanggpu-上的-kv-管理">2. vLLM 与 SGLang：GPU 上的 KV 管理</h2>
+<p>两者都用分页显存，区别在于“怎样找到可复用的前缀”。vLLM 为每个装满的块算一条 hash 链，用 hash 表查找。SGLang 用一棵基数树（radix tree），从根往下按 token 匹配。SGLang 新基线的默认实现是 <code>UnifiedRadixCache</code>，树核心默认运行 Rust 端口；<code>RadixCache</code> 只是参考实现，见 <a href="../02-runtime/implementations/sglang/runtime.html#71-默认路径是-unifiedradixcache而且树核心默认是-rust-端口">SGLang 运行时 §7.1</a>。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>维度</th><th>vLLM：块 hash（APC）</th><th>SGLang：UnifiedRadixCache</th></tr></thead>
+<tbody>
+<tr><td>索引结构</td><td>hash 表：块 hash → 物理块；hash 对（父块 hash、本块 token、extra keys）计算</td><td>基数树：每个节点存一段 token 及其 KV 位置，根到节点的路径就是前缀</td></tr>
+<tr><td>匹配粒度</td><td>按块，只匹配装满的块。默认块大小 64（<code>DEFAULT_BLOCK_SIZE</code>）；未显式给 <code>--block-size</code> 时，注意力后端可以把它改成各后端都支持的值。旧版本默认是 16</td><td>按页对齐，页大小可配置（<code>page_size</code>），取 1 时即按 token 匹配</td></tr>
+<tr><td>部分重叠的前缀</td><td>天然支持：前几个块 hash 相同就共享</td><td>在分界处把节点拆成两段（<code>_split_node</code>）</td></tr>
+<tr><td>保护正在用的数据</td><td>块的引用计数 <code>ref_cnt</code></td><td>节点的 <code>lock_ref</code>，从被引用的节点一直加到根</td></tr>
+<tr><td>淘汰</td><td>引用归零的块进入空闲队列：带 hash 的放队尾（近似 LRU），被重新分配时才真正淘汰。<code>free_blocks(evict_first=True)</code> 会把另一层已持有副本的块排到队首，让它们先被复用</td><td>候选是所有组件 <code>lock_ref</code> 都为 0、且没有子节点持有设备值的叶子；默认策略 <code>lru</code> 用堆取最久未访问的叶子，也可选 lfu、slru、priority 等</td></tr>
+<tr><td>分层缓存</td><td>通过 KV Connector 接外部缓存（<code>LMCacheMPConnector</code>、<code>MooncakeStoreConnector</code> 等）；vLLM 自带的 CPU 卸载也走同一接口（<code>OffloadingConnector</code>、<code>SimpleCPUOffloadConnector</code>）</td><td>HiCache：GPU、主机内存、外部存储三层，外部层可选 file、mooncake、hf3fs、nixl 等后端</td></tr>
 </tbody></table></div>
 
-<h2 id="2-vllm-与-sglanggpu-上的-kv-管理">2. vLLM 与 SGLang：GPU 上的 KV 管理</h2>
-<p>两者都用分页显存，区别在于“怎样找到可复用的前缀”：vLLM 给每个装满的块算一条 hash 链，用 hash 表查找；SGLang 用一棵基数树（radix tree），从根往下按 token 匹配。</p>
-<div class="table-scroll"><table>
-<thead><tr><th>维度</th><th>vLLM：块 hash（APC）</th><th>SGLang：RadixCache</th></tr></thead>
-<tbody>
-<tr><td>索引结构</td><td>hash 表：块 hash → 物理块；hash 包含父块 hash</td><td>基数树：每个节点存一段 token 及其 KV 位置，根到节点的路径就是前缀</td></tr>
-<tr><td>匹配粒度</td><td>按块（默认 16 个 token），只匹配装满的块</td><td>按 token 或按页（页大小可配置），可以匹配到更细的位置</td></tr>
-<tr><td>部分重叠的前缀</td><td>天然支持：前几个块 hash 相同就共享</td><td>在分界处把节点拆成两段（split）</td></tr>
-<tr><td>保护正在用的数据</td><td>块的引用计数 <code>ref_cnt</code></td><td>节点的 <code>lock_ref</code>，从被引用的节点一直锁到根</td></tr>
-<tr><td>淘汰</td><td>引用为 0 的块按空闲队列顺序（近似 LRU）被重新分配时淘汰</td><td>从 <code>lock_ref = 0</code> 的叶子节点里按最久未访问淘汰</td></tr>
-<tr><td>分层缓存</td><td>通过 KV Connector 接外部缓存（LMCache、Mooncake 等）</td><td>HiCache：GPU、主机内存、外部存储三层，可接 Mooncake 等后端</td></tr>
-</tbody></table></div>
 <p>基数树的工作过程（vLLM 的块 hash 过程见<a href="../03-kv-cache/block-manager.html#4-一步步看全过程">块管理器深入</a>）：</p>
 <figure class="stepper"><div class="stepper-stage">
 <div class="st-row" data-on="1"><span class="st-label">基数树</span><span class="st-box free">root<small>lock=1</small></span></div>
@@ -166,36 +177,40 @@
 <div class="st-row" data-on="6"><span class="st-label">请求</span><span class="st-arrow">显存紧张：从 lock=0 的叶子里按最久未访问淘汰</span></div>
 <div class="st-row" data-on="6"><span class="st-label">淘汰候选</span><span class="st-arrow">「Q1」被淘汰，它的 KV 槽位被释放</span></div>
 </div><ol class="stepper-captions"><li>SGLang 用一棵基数树（radix tree）管理所有缓存的 KV。每个节点保存一段 token 和对应的 KV 位置；从根到某个节点的路径就是一段完整前缀。根节点永远锁定。</li><li>请求 1 没有命中任何前缀，算完后把“S + Q1”整段作为一个节点插入。运行期间节点的 lock_ref = 1，不能被淘汰。</li><li>请求 1 结束，lock_ref 归零，但节点和 KV 仍留在树里，等待以后复用。</li><li>请求 2 的前缀 S 和已有节点部分相同：在 S 和 Q1 的分界处把节点拆成两段（_split_node），S 被两个请求共享，只需要为 Q2 计算新的 KV。正在使用的路径都会被加锁。</li><li>请求 3 的前缀完全不同，从根节点开出新分支。树可以同时保存很多不同的前缀。</li><li>需要空间时，从“lock_ref = 0 的叶子节点”里按最后访问时间淘汰（用堆找最旧的）。叶子被删后，如果父节点也变成没被锁的叶子，下一轮也可能被淘汰。正在使用的路径永远不会被删。</li></ol></figure>
-<p><strong>面试怎么答“哪个好”</strong>：没有绝对的好坏。基数树对大量共享前缀、多轮分支对话的匹配更细、更直观；块 hash 实现简单、天然适合按块管理和跨进程传输（hash 可以直接作为外部缓存的 key）。真正的性能差异要在同样模型、同样负载、同样硬件下测，而且要分开看前缀命中、调度和 kernel 的贡献。</p>
+<p><strong>面试怎么答“哪个好”</strong>：没有绝对的好坏。基数树对大量共享前缀、多轮分支对话的匹配更细、更直观。块 hash 实现简单，天然适合按块管理，hash 也可以直接用作外部缓存的 key：vLLM 自带的卸载连接器就用块 hash 生成卸载 key。但这不是通用约定。LMCache MP 连接器把 token ID 发给 LMCache server，由 LMCache 按自己的 chunk 重新计算 hash，两边的 key 并不通用。真正的性能差异要在同样的模型、负载和硬件下测，而且要把前缀命中、调度和 kernel 的贡献分开看。</p>
+<p>依据：<code>vllm/config/cache.py:186-191</code>、<code>vllm/config/cache.py:486-497</code>、<code>vllm/platforms/interface.py:777-791</code>、<code>vllm/v1/core/kv_cache_utils.py:697-727</code>、<code>vllm/v1/core/block_pool.py:798-839</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:236-240</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:253-257</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:268-272</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py:488</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:345-351</code>；旧版本块大小见 vLLM <code>f3871c3cbf</code> 的 <code>vllm/config/cache.py:182</code>。SGLang：<code>python/sglang/srt/mem_cache/registry.py:94-152</code>、<code>python/sglang/srt/environ.py:803</code>、<code>python/sglang/srt/arg_groups/fields/schedule.py:153-155</code>、<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:1064-1071</code>、<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:2655-2671</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/full.py:211-219</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/full.py:316-341</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:25-51</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:161-175</code>。拆分与淘汰的逐步演练见 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix tree 演练</a>。</p>
+
 
 <h2 id="3-lmcache-与-mooncake各管哪一层">3. LMCache 与 Mooncake：各管哪一层</h2>
 <p><img src="../01-foundations/diagrams/d08-lmcache-mooncake.svg" alt="LMCache 与 Mooncake 的分层关系" /></p>
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>LMCache</th><th>Mooncake</th></tr></thead>
 <tbody>
-<tr><td>定位</td><td>推理引擎和存储之间的 KV 管理层</td><td>以 KV 为中心的分布式存储与传输系统（Store + Transfer Engine）</td></tr>
-<tr><td>懂不懂 KV 语义</td><td>懂：按 chunk（常用 256 token）切分、算前缀 hash、区分 rank 和组、处理布局</td><td>基本不懂：Store 看到的是 key 和字节，TE 看到的是地址和长度</td></tr>
-<tr><td>和引擎的接口</td><td>vLLM KV Connector、SGLang 集成；负责 lookup、retrieve、store 与设备拷贝</td><td>被上层调用：LMCache 后端、SGLang HiCache 后端、vLLM Connector、PD 交接通道</td></tr>
-<tr><td>元数据</td><td>每个 LMCache 服务管理自己的 L1；多实例可选 Coordinator</td><td>中心化 Master 管对象位置、副本、租约；可部署高可用</td></tr>
-<tr><td>存储介质</td><td>L1 主机内存（自己管）；L2 交给适配器：本地磁盘、Redis、Mooncake、NIXL、对象存储等</td><td>各节点贡献的内存段为主，也可下沉到本地盘、DFS 等</td></tr>
-<tr><td>写入可见性</td><td>L1 先 staging，填完再发布</td><td>PutStart 分配 → 写数据 → PutEnd 发布</td></tr>
-<tr><td>读保护</td><td>L1 读写保留；L2 适配器层的锁约定</td><td>读租约（默认 10 秒）、soft/hard pin</td></tr>
-<tr><td>淘汰</td><td>L1 按策略（如 LRU）淘汰；不淘汰正在读写的对象</td><td>用量超过高水位（默认 90%）后淘汰约 5%：按租约截止时间先后挑，跳过有租约、hard pin 的对象，soft pin（默认允许淘汰时）只在凑不够时补位</td></tr>
+<tr><td>定位</td><td>推理引擎和存储之间的 KV 管理层。新基线只剩独立的 MP server 进程，引擎通过连接器与它通信；旧版本还有嵌在引擎进程里的模式</td><td>以 KV 为中心的分布式存储与传输系统（Store + Transfer Engine）</td></tr>
+<tr><td>懂不懂 KV 语义</td><td>懂：chunk 默认 256 token，这是最小值，启动时可按引擎的有效块大小向上协商；按前缀算 chunk hash；身份 <code>ObjectKeyIdentity</code> 有六个字段（含 <code>tags</code>）；布局描述按 <code>(model_name, world_size)</code> 登记（<a href="../03-kv-cache/implementations/lmcache/internals.html#4-key-chunk-和-group">LMCache 内核 §4</a>）</td><td>基本不懂：Store 看到的是 key 和字节，TE 看到的是地址和长度</td></tr>
+<tr><td>和引擎的接口</td><td>vLLM 用 <code>LMCacheMPConnector</code>；SGLang 开启 <code>enable_lmcache</code> 后使用 <code>LMCacheUnifiedRadixCache</code>。负责 lookup、retrieve、store 与设备拷贝；GPU↔L1 拷贝有两种模式：默认 <code>lmcache_driven</code> 由 server 发起，<code>engine_driven</code> 由引擎写入 server 分配的槽位</td><td>被上层调用：LMCache 的 L2 adapter、SGLang HiCache 外部层、vLLM 的 <code>MooncakeConnector</code>（PD 点对点）和 <code>MooncakeStoreConnector</code>、SGLang PD 的默认传输后端</td></tr>
+<tr><td>元数据</td><td>每个 MP server 管理自己的 L1；多台 server 可选接入 MP coordinator，这是一个独立的 FastAPI 进程。按模块文档，当前提供的是框架：自动发现的 <code>http_apis</code> 路由、实例注册表、健康检查循环和 <code>/instances</code> 成员资源；其他能力以新增路由的方式扩展。该基线的路由文件里已经定义了实例注册、心跳与注销，按 token 序列查放置位置（<code>/directory/lookup</code>），跨副本的 blend 查找（<code>/directory/blend-lookup</code>），以及向指定 server 下发预热预取（<code>/cache/prefetches</code>）；pin 与配额路由由驱逐控制器自带。这些路由的端到端行为本库未实测</td><td>中心化 Master 管理对象位置、副本和租约；可部署高可用</td></tr>
+<tr><td>存储介质</td><td>L1 主机内存（自己管理，也可配置 GDS 文件作为 L1）；L2 交给 adapter，包括文件系统、RESP/Valkey（Redis 协议）、Mooncake Store、NIXL、S3、HF3FS 等，adapter 还可挂接序列化处理（fp8、TurboQuant、AES-GCM）</td><td>以各节点贡献的内存段为主，也可下沉到本地盘、DFS 等</td></tr>
+<tr><td>写入可见性</td><td>L1 先占写锁（<code>write_locked</code>），写完转为 <code>ready</code> 才可读（<a href="../03-kv-cache/implementations/lmcache/internals.html#5-l1-写入先-staging-再发布">LMCache 内核 §5</a>）</td><td>PutStart 分配 → 写数据 → PutEnd 发布；对已可读对象的重复 put 返回“已存在”并续一次读租约</td></tr>
+<tr><td>读保护</td><td>L1 对象带读、写两把 TTL 锁（默认读 300 s、写 600 s），超时是为了防止客户端崩溃后死锁；L2 adapter 的锁计数只在本客户端内有效，保护不到其他客户端</td><td>读租约（默认 10 秒）、soft/hard pin</td></tr>
+<tr><td>淘汰</td><td>L1 策略可选 LRU、ARC、IsolatedLRU、noop；用量达到水位（默认 0.8）时触发，每次淘汰已分配内存的 0.2；只淘汰 <code>ready</code> 且未被锁住的对象</td><td>用量超过高水位（默认 90%）或 PutStart 内存不足时触发，一轮约回收 5%：按租约截止时间分桶、多 worker 并行挑选，跳过有租约和 hard pin 的对象；soft pin 对象在默认允许时只用来补位</td></tr>
 <tr><td>传输</td><td>GPU ↔ L1 的设备拷贝；L2 传输交给后端</td><td>Transfer Engine：RDMA 多网卡、按拓扑选路、slice 切分、失败重试</td></tr>
-<tr><td>容错</td><td>主要依赖后端；失败时回退重算</td><td>多副本、Master 高可用；副本全丢时上层回退重算</td></tr>
-<tr><td>额外能力</td><td>CacheBlend（非前缀复用）、CacheGen（压缩）、逐层加载、可观测性</td><td>PD 交接、Conductor（全局前缀索引）、EP 通信、权重传输等</td></tr>
+<tr><td>容错</td><td>L2 查询失败按 miss 处理；但在 vLLM 侧，异步加载开始后才失败时，默认 <code>kv_load_failure_policy=fail</code> 会让请求直接报错，设成 <code>recompute</code> 才重算失败的块</td><td>多副本、Master 高可用；副本全丢时由上层回退重算</td></tr>
+<tr><td>额外能力</td><td>CacheBlend（非前缀复用，新基线为 MP server 的 <code>BlendModule</code>）、L2 序列化压缩与加密、可观测性。CacheGen 在 MP 模式下尚未实现，旧版本的进程内实现已移到单独仓库；vLLM 连接器的 <code>wait_for_layer_load</code> 是空实现，所以当前没有边算边等的逐层加载</td><td>PD 交接、Conductor（全局前缀索引）、EP 通信、权重传输等</td></tr>
 </tbody></table></div>
+<p>两边的保护时间差了一个数量级：LMCache L1 读锁默认 300 s，Mooncake 读租约默认 10 s。经过 LMCache 再读 Mooncake 时，L1 上的保护不会延长 Store 上的租约；从拿到租约起，排队加传输超过 10 s，Store 侧的结果检查就会判为过期（<a href="../01-foundations/design-atlas.html#d8--实现案例lmcache-mp--mooncake">设计图 D8</a>）。Mooncake 各默认值的来源见 <a href="../04-storage/implementations/mooncake/internals.html#6-leasettlsoft-pinhard-pin">Store 内核 §6</a> 与 <a href="../04-storage/implementations/mooncake/internals.html#8-淘汰与分层存储">§8</a>。</p>
+<p>依据（LMCache 与引擎侧）：<code>lmcache/v1/multiprocess/config.py:52-54</code>、<code>lmcache/v1/multiprocess/config.py:109-114</code>、<code>lmcache/v1/distributed/config.py:436-448</code>、<code>lmcache/v1/distributed/config.py:964-1004</code>、<code>lmcache/v1/distributed/serde/factory.py:2-13</code>、<code>lmcache/v1/distributed/serde/__init__.py:3-41</code>、<code>lmcache/v1/mp_coordinator/__init__.py:4-16</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:40</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:83</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:104</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:129</code>、<code>lmcache/v1/mp_coordinator/http_apis/directory_api.py:39-47</code>、<code>lmcache/v1/mp_coordinator/http_apis/directory_api.py:117-125</code>、<code>lmcache/v1/mp_coordinator/http_apis/cache_api.py:2-12</code>、<code>lmcache/v1/mp_coordinator/http_apis/cache_api.py:38-44</code>、<code>lmcache/v1/mp_coordinator/controllers/eviction_http_api.py:170</code>、<code>lmcache/v1/mp_coordinator/controllers/eviction_http_api.py:333</code>、<code>lmcache/v1/multiprocess/modules/blend/__init__.py:2-7</code>、<code>docs/source/mp/cachegen.rst:4-8</code>；L2 adapter 列表见 <code>lmcache/v1/distributed/l2_adapters/</code> 下的 <code>*_l2_adapter.py</code>；<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:596-607</code>、<code>vllm/config/kv_transfer.py:117-120</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-257</code>、<code>python/sglang/srt/mem_cache/registry.py:102-107</code>、<code>python/sglang/srt/arg_groups/fields/disagg.py:65-71</code>。</p>
 <h3 id="31-怎样选怎样组合">3.1 怎样选、怎样组合</h3>
 <div class="table-scroll"><table>
 <thead><tr><th>场景</th><th>推荐</th><th>原因</th></tr></thead>
 <tbody>
-<tr><td>单机多轮对话，主机内存够用</td><td>LMCache（L1 主机内存）或引擎自带的分层缓存</td><td>不需要分布式存储，少一层复杂度</td></tr>
+<tr><td>单机多轮对话，主机内存够用</td><td>引擎自带的分层缓存（vLLM 的 <code>OffloadingConnector</code> / <code>SimpleCPUOffloadConnector</code>，SGLang HiCache），或 LMCache（需要另起一个 MP server，使用 L1 主机内存）</td><td>不需要分布式存储，少一层复杂度；LMCache 的好处是引擎重启后缓存仍在</td></tr>
 <tr><td>多台机器共享长文档、长系统提示</td><td>LMCache + Mooncake Store 作为 L2</td><td>LMCache 处理语义和设备拷贝，Mooncake 提供跨节点内存池和 RDMA</td></tr>
-<tr><td>SGLang 部署</td><td>HiCache + Mooncake 后端</td><td>SGLang 自己管理分层，直接用 Mooncake 做外部层</td></tr>
-<tr><td>PD 分离，只需要把本次请求的 KV 交给 Decode</td><td>Mooncake Transfer Engine 或 NIXL</td><td>这是一次性的点对点传输，不需要对象存储</td></tr>
-<tr><td>非前缀片段复用（RAG 文档顺序变化）</td><td>LMCache CacheBlend</td><td>需要选择性重算，属于 KV 语义层的能力，要评估质量</td></tr>
+<tr><td>SGLang 部署</td><td>HiCache + Mooncake 外部层，或开启 <code>enable_lmcache</code> 接 LMCache</td><td>前者由 SGLang 自己管理分层；后者与 vLLM 部署共用同一套 LMCache</td></tr>
+<tr><td>PD 分离，只需把本次请求的 KV 交给 Decode</td><td>Mooncake Transfer Engine 或 NIXL（SGLang PD 默认用 mooncake）</td><td>这是一次性的点对点传输，不需要对象存储</td></tr>
+<tr><td>非前缀片段复用（RAG 文档顺序变化）</td><td>LMCache CacheBlend</td><td>需要选择性重算，属于 KV 语义层的能力，要评估质量；引擎侧怎样配合本库未核</td></tr>
 </tbody></table></div>
-<p>完整的保存与恢复链路、三层保护的区别，见 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>。</p>
+<p>vLLM 的连接器注册表里还保留着旧名 <code>LMCacheConnectorV1</code>，但它的适配器要导入 <code>lmcache.v1.cache_engine</code>，而 LMCache <code>bcafb031</code> 中已没有这个模块（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-192</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16</code>）。按源码推断，搭配新版 LMCache 时只能使用 <code>LMCacheMPConnector</code>，本库未实测旧连接器会在哪一步报错。完整的保存与恢复链路，以及三层保护的区别，见 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>。</p>
 <h2 id="4-更多常见对比">4. 更多常见对比</h2>
 <p>面试和选型中还经常遇到下面几组“同类方案怎么选”的问题。</p>
 <h3 id="41-四种并行方式">4.1 四种并行方式（动态演示见<a href="../02-runtime/advanced-animations.html">进阶动态图解</a>）</h3>
@@ -221,28 +236,28 @@
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>HiCache</th><th>LMCache</th></tr></thead>
 <tbody>
-<tr><td>位置</td><td>SGLang 内置，和 RadixCache 一体</td><td>独立的缓存层，可服务 vLLM、SGLang</td></tr>
+<tr><td>位置</td><td>SGLang 内置，挂在默认的 <code>UnifiedRadixCache</code> 上</td><td>独立的缓存服务进程，可同时服务 vLLM 和 SGLang</td></tr>
 <tr><td>层级命名</td><td>GPU 为 L1、主机内存为 L2、外部存储为 L3</td><td>主机内存为 L1、外部后端为 L2</td></tr>
-<tr><td>和调度的结合</td><td>直接参与 SGLang 的前缀匹配和调度</td><td>通过 Connector 接口告诉引擎能复用多少</td></tr>
-<tr><td>部署</td><td>随 SGLang 进程</td><td>可作为独立进程（MP 模式），引擎重启后缓存仍在</td></tr>
-<tr><td>外部存储</td><td>Mooncake 等后端</td><td>多种 L2 适配器，含 Mooncake</td></tr>
+<tr><td>和调度的结合</td><td>直接参与 SGLang 的前缀匹配和调度：考虑缓存的排序策略把设备和主机层的命中都算作“已缓存”</td><td>通过连接器告诉引擎能加载多少，由引擎调度器把它与本地命中相加</td></tr>
+<tr><td>部署</td><td>随 SGLang 进程运行，进程退出时主机层一起消失</td><td>只有独立进程（MP server）一种形态；只要 server 不重启，引擎重启后缓存仍在。旧版本还有嵌在引擎进程里的模式</td></tr>
+<tr><td>外部存储</td><td>L3 后端可选 file、mooncake、hf3fs、nixl 等</td><td>二十余个 L2 adapter，含 Mooncake Store</td></tr>
 </tbody></table></div>
+<p>依据：<code>python/sglang/srt/managers/schedule_policy.py:515-519</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:109-123</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:161-175</code>；HiCache 预取与超时的算例见 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 专题</a>。</p>
 <h3 id="44-引擎内前缀缓存与外部-kv-缓存">4.4 引擎内前缀缓存与外部 KV 缓存</h3>
 <div class="table-scroll"><table>
-<thead><tr><th>维度</th><th>引擎内（APC、RadixCache）</th><th>外部（LMCache、Mooncake 等）</th></tr></thead>
+<thead><tr><th>维度</th><th>引擎内（APC、UnifiedRadixCache）</th><th>外部（LMCache、Mooncake 等）</th></tr></thead>
 <tbody>
 <tr><td>容量</td><td>受 GPU 显存限制</td><td>主机内存、远端内存、磁盘，可大很多</td></tr>
-<tr><td>命中后的成本</td><td>几乎为零，直接用</td><td>要加载：查询 + 网络 + H2D</td></tr>
+<tr><td>命中后的成本</td><td>几乎为零，直接使用</td><td>要加载：查询 + 网络 + H2D</td></tr>
 <tr><td>跨实例共享</td><td>不能</td><td>可以</td></tr>
 <tr><td>进程重启</td><td>缓存丢失</td><td>可以保留</td></tr>
 <tr><td>结论</td><td colspan="2">两者互补：引擎内缓存负责最热的部分，外部缓存负责“放不下、跨实例、要保留”的部分；实验时要分开统计两者的命中</td></tr>
 </tbody></table></div>
-
-
+<p>外部层在三种情况下会退化。第一，加载慢于重算。单 rank 1.25 GiB 的教学例中，不重叠时串行取回需要 115.5 ms，比重算的 70 ms 还慢（<a href="../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">搬运与就绪 5.1</a>）；网络被挤占时，这种情况更常见。第二，外部层故障被放大成请求错误。vLLM 默认 <code>kv_load_failure_policy=fail</code>，加载开始后出现失败，请求会直接报错，而不是退回重算。第三，热点主要落在引擎内缓存时，外部层的每次查询只增加开销、不带来新命中。上线前要用关闭外部层的对照组确认收益来自哪一层。</p>
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-vllm-与-sglang调度与执行">1. vLLM 与 SGLang：调度与执行</a><a class="level-2" href="#2-vllm-与-sglanggpu-上的-kv-管理">2. vLLM 与 SGLang：GPU 上的 KV 管理</a><a class="level-2" href="#3-lmcache-与-mooncake各管哪一层">3. LMCache 与 Mooncake：各管哪一层</a><a class="level-3" href="#31-怎样选怎样组合">3.1 怎样选、怎样组合</a><a class="level-2" href="#4-更多常见对比">4. 更多常见对比</a><a class="level-3" href="#41-四种并行方式">4.1 四种并行方式（动态演示见进阶动态图解）</a><a class="level-3" href="#42-pd-分离与混合部署">4.2 PD 分离与混合部署</a><a class="level-3" href="#43-sglang-hicache-与-lmcache">4.3 SGLang HiCache 与 LMCache</a><a class="level-3" href="#44-引擎内前缀缓存与外部-kv-缓存">4.4 引擎内前缀缓存与外部 KV 缓存</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-vllm-与-sglang调度与执行">1. vLLM 与 SGLang：调度与执行</a><a class="level-3" href="#11-调度顺序例子">1.1 先算谁，会改变谁被挤掉</a><a class="level-2" href="#2-vllm-与-sglanggpu-上的-kv-管理">2. vLLM 与 SGLang：GPU 上的 KV 管理</a><a class="level-2" href="#3-lmcache-与-mooncake各管哪一层">3. LMCache 与 Mooncake：各管哪一层</a><a class="level-3" href="#31-怎样选怎样组合">3.1 怎样选、怎样组合</a><a class="level-2" href="#4-更多常见对比">4. 更多常见对比</a><a class="level-3" href="#41-四种并行方式">4.1 四种并行方式（动态演示见进阶动态图解）</a><a class="level-3" href="#42-pd-分离与混合部署">4.2 PD 分离与混合部署</a><a class="level-3" href="#43-sglang-hicache-与-lmcache">4.3 SGLang HiCache 与 LMCache</a><a class="level-3" href="#44-引擎内前缀缓存与外部-kv-缓存">4.4 引擎内前缀缓存与外部 KV 缓存</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

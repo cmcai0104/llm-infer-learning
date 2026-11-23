@@ -180,7 +180,9 @@
 </tr>
 </tbody>
 </table></div>
+<p>上表只列出各组件的分工。要把四列连起来，可以跟着一次请求的数据流走一遍。下面以 vLLM + LMCache MP + Mooncake Store 为例；换成 SGLang HiCache 时，第 2–5 步由 SGLang 进程内的 HiCache 控制器完成。第 1 步，vLLM 调度器用块 hash 查本地 GPU 前缀缓存，得到本地命中长度。第 2 步，调度器通过 <code>LMCacheMPConnector</code> 询问 LMCache MP server：本地命中之外还能加载多少 token。LMCache 用自己的 chunk hash 先查 L1（主机内存），L1 没有再查 L2。第 3 步，如果 L2 是 Mooncake Store，Store 客户端向 Master 查询对象的可读副本，并拿到读租约。第 4 步，Transfer Engine 把字节从持有副本的节点搬进 LMCache 的 L1。第 5 步，调度器为这些 token 分配 GPU 块，块归 vLLM 所有；LMCache 再把 L1 里的数据拷进这些块。GPU 块的分配不必等第 4 步结束；按多个 chunk 流水传输时，前一个 chunk 从 L1 拷进 GPU 块，也可以与后一个 chunk 从远端搬进 L1 并行。同一个 chunk 仍要先落入 L1，才能拷往 GPU。第 6 步，加载完成的通知回到调度器，这些块才被登记为可用，请求只需为剩余 token 做 Prefill。各步骤的所有者不同：GPU 块归引擎，主机副本归 LMCache，对象位置和租约归 Mooncake Master，传输中的字节归 TE。某一步出错时，先由该步的所有者发现，再由引擎决定报错还是重算。完整链路见 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>。</p>
 <p>某个项目新增一种能力，不代表所有版本、所有模型、所有组合都支持它。选型表应同时带上版本和实验条件。</p>
+
 <h2 id="2-vllm-与-sglang-怎么比较">2. vLLM 与 SGLang 怎么比较</h2>
 <p>两者都有动态批处理、KV 管理、前缀复用、优化 kernel、并行执行和外部缓存集成。差异体现在架构、策略、模型适配、具体 backend 与版本，而不只是论文中的标志性技术。</p>
 <div class="table-scroll"><table>
@@ -295,7 +297,9 @@
 </tr>
 </tbody>
 </table></div>
-<p>有相似概念不等于可以把两套 L1/L2 按数字串在一起。先确定谁负责同一块 KV 的保留、淘汰和加载，避免重复缓存预算和冲突策略。</p>
+<p>两者概念相似，不等于可以把两套 L1/L2 按编号直接串起来。在 SGLang 里，两者实际上只能二选一。开启 <code>enable_lmcache</code> 时，缓存工厂直接返回 <code>LMCacheUnifiedRadixCache</code>，不会进入为 <code>UnifiedRadixCache</code> 调用 <code>init_hicache</code> 的分支（<code>python/sglang/srt/mem_cache/registry.py:102-128</code>、<code>python/sglang/srt/mem_cache/registry.py:216-224</code>）。参数说明也把 LMCache 称为“另一种分层缓存方案”（<code>python/sglang/srt/arg_groups/fields/memory.py:320-322</code>）。因此在 SGLang 上选型，比较的是两套方案各自的主机内存预算。HiCache 的主机池在 cache 模式下默认是设备池的 2 倍，也可以用 <code>--hicache-size</code> 直接按 GB 指定（<code>python/sglang/srt/arg_groups/fields/memory.py:120-127</code>）；设备池为 40 GiB 时，主机池约为 80 GiB。LMCache 的主机内存由 MP server 的 <code>--l1-size-gb</code> 决定，这块内存位于独立进程中，引擎重启后仍然保留。</p>
+<p>在 vLLM 上更容易出现重复预算。<code>MultiConnector</code> 会把逐层回调转发给每个子 connector（<code>vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py:389-399</code>），因此可以同时挂多个 connector。如果同时挂 vLLM 自带的 CPU 卸载和 LMCache，同一个前缀可能在两处主机内存各存一份。<strong>教学算例</strong>：主机拿出 400 GiB，两边各分 200 GiB，热工作集为 150 GiB。两边都缓存热集时共占 300 GiB，但不同前缀最多只覆盖 200 GiB；如果只用一层 400 GiB，则能覆盖 400 GiB。两者之间是否去重，本页未核。分配预算前，先确定同一块 KV 由谁负责保留、淘汰和加载。</p>
+
 <h2 id="5-lmcache-与-mooncake">5. LMCache 与 Mooncake</h2>
 <p>用一次恢复过程说明边界：</p>
 <pre><code class="language-text">LMCache：这个请求前 24 个 chunk 可以尝试复用；
@@ -306,49 +310,56 @@ LMCache / Connector：确认内容与布局可消费，通知引擎推进。
 </code></pre>
 <p>LMCache 并不要求所有后端都是 Mooncake；Mooncake 也能通过框架原生 Connector 使用。选择 LMCache + Mooncake，应有清楚理由，例如统一缓存管理、需要特定后端/策略、独立缓存进程。随后测量新增层级是否带来收益。</p>
 <h2 id="6-本地复用共享存储pd-分离">6. 本地复用、共享存储、PD 分离</h2>
+<p>下表中的量级沿用 §8 的同一组教学假设：每 token 128 KiB（8K token 为 1 GiB），网络有效带宽 25 GB/s，H2D 50 GB/s，固定开销 3 ms，Prefill 每 token 50 μs，即 8K 前缀重算约 409.6 ms。这些数字都是推导值，不是实测。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>方案</th>
 <th>省什么/改变什么</th>
-<th>新增什么成本</th>
+<th>新增成本（量级）</th>
+<th>失效时怎样退化</th>
 <th>优先尝试的场景</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>GPU 本地前缀缓存</td>
-<td>同实例重复 Prefill</td>
-<td>占用 GPU KV 容量、淘汰维护</td>
+<td>同实例重复 Prefill：一次 8K 命中省约 409.6 ms</td>
+<td>每留住一个 8K 前缀就占 1 GiB GPU KV；在 40 GiB 的 KV 池里占 2.5%，相当于少放一个 8K 并发请求</td>
+<td>显存紧张时前缀被淘汰，命中率下降，请求不会报错</td>
 <td>有稳定前缀复用，先做基线</td>
 </tr>
 <tr>
 <td>host 缓存</td>
-<td>保留更多 KV，减少部分重算</td>
-<td>D2H/H2D、host 容量与布局转换</td>
+<td>GPU 放不下的前缀也能复用</td>
+<td>写入走 D2H，1 GiB ÷ 50 GB/s ≈ 21.47 ms，可异步；读回走 H2D，同样约 21.47 ms，另加 3 ms；1 TiB 主机内存约能放 1,024 个 8K 前缀</td>
+<td>主机内存不足时停止准入；H2D 与网卡同向争用时，读回变慢</td>
 <td>GPU 容量紧、主机资源可用</td>
 </tr>
 <tr>
 <td>远端共享缓存</td>
 <td>跨实例复用与容量池化</td>
-<td>查询、网络、尾延迟、资源与故障管理</td>
+<td>一次 8K 命中串行约 3 + 42.95 + 21.47 ≈ 67.4 ms，仍比重算少约 342 ms；未命中的请求也要付一次查询；每次写回产生 1 GiB 网络流量</td>
+<td>热点和碎对象会让 P99 变差（§8 场景 D）；vLLM 默认 <code>kv_load_failure_policy=fail</code>，加载中途失败时请求直接报错（<code>vllm/config/kv_transfer.py:117-120</code>）</td>
 <td>长前缀、高复用、多实例</td>
 </tr>
 <tr>
 <td>直接 PD 传输</td>
-<td>分开配置 Prefill/Decode 资源</td>
-<td>状态交接、网络、路由、两边负载平衡</td>
+<td>Decode 不再被 Prefill 打断，P/D 资源分开配置</td>
+<td>每个请求交接 prompt × 128 KiB：32K prompt 为 4 GiB，整段交接按 25 GB/s 约 171.8 ms；交接带宽 = 到达率 × 每请求字节，每秒 1 个 32K 请求就是 4 GiB/s，约占 25 GB/s 的 17%</td>
+<td>交接失败时，请求在 D 侧报错或重算（<a href="../05-transfer/pd-handoff.html#5-1-load-failure-policy">PD 交接 5.1</a>）；P 侧的块要保留到对端读完</td>
 <td>两阶段干扰大、网络足够、资源可分配</td>
 </tr>
 <tr>
 <td>PD + 共享 Store</td>
-<td>同时交接和跨请求复用</td>
-<td>组合的状态与调度复杂性</td>
+<td>同时完成交接和跨请求复用</td>
+<td>上面两行的成本相加；D 侧可能既要等交接，又要等 Store</td>
+<td>出现问题时，要能在指标上分清是交接失败还是缓存未命中</td>
 <td>已有证据证明两项收益均成立</td>
 </tr>
 </tbody>
 </table></div>
-<p>共享 Store 可以服务没有做 PD 分离的实例；PD 也可以不经过 Store。应分别做开关实验，不能把收益全部归给一个组件。</p>
+<p>共享 Store 可以服务没有做 PD 分离的实例；PD 也可以不经过 Store。两者应分别做开关实验，不能把收益全部归给一个组件。表里“新增成本”只算了字节和固定开销，没有算排队。实际负载下，排队往往决定 P99。</p>
 <h2 id="7-同一-store-不等于跨框架互读">7. 同一 Store 不等于跨框架互读</h2>
 <p>让 vLLM 和 SGLang 指向同一个 Mooncake 地址，只解决“能访问同一资源池”的问题。直接复用还要求：</p>
 <ul>
@@ -358,7 +369,8 @@ LMCache / Connector：确认内容与布局可消费，通知引擎推进。
 <li>必要的重排/重分片由明确实现处理。</li>
 <li>两端理解相同的就绪、失败和生命周期契约。</li>
 </ul>
-<p>例如写者按“每层一组数据”保存，读者却按“每页包含所有层”解释，即使字节数恰好相同，输出仍会错误。共享存储从不自动修正这种差异。</p>
+<p>举个例子：写者按“每层一组数据”保存，读者却按“每页包含所有层”解释。用 8B 示例模型的一个 256 token chunk 算一遍。模型有 32 层，每层每 token 的 K 和 V 各占 8 × 128 × 2 B = 2 KiB，整个 chunk 是 32 MiB。写者的布局是 [层 32][K/V 2][token 256][head 8][dim 128]：前 1 MiB 是第 0 层，其中前 512 KiB 是 256 个 token 的 K。读者的布局是 [token 256][层 32][K/V 2][head 8][dim 128]：每个 token 占 128 KiB。看偏移 2 KiB 处的那 2 KiB：写者放的是第 0 层、token 1 的 K，读者却把它当成 token 0、第 0 层的 V。两边都是 32 MiB，整块的校验和也一致，但 attention 读到的值全是错的。检查方法是写入可识别的图样：让每个 2 KiB 片段的前几个元素编码（层、K/V、token），读出后逐片断言，而不是只比对总字节数或哈希。共享存储从不自动修正这种差异。</p>
+
 <h2 id="8-用场景做选择">8. 用场景做选择</h2>
 <p>四个场景用同一组教学假设，方便互相比较：8B 级模型，每 token 的 KV 为 128 KiB（8K token = 1 GiB）；网络有效带宽 25 GB/s，H2D 50 GB/s；每次加载或交接的固定开销 3 ms；Prefill 重算 20,000 token/s，即每 token 50 μs。在这组假设下，每 token 加载约 7.86 μs，比重算省约 42 μs，所以除非网络拥塞，“加载比重算快”通常成立。场景之间真正的差别在复用率、写入量、容量和排队。数字都是推导，不是实测；换模型或拓扑，盈亏线就会移动，S0（70B 级、TP8）的例子见<a href="../05-transfer/transport-and-lifetime.html#5-2-chunk-count">要多细才真的赚</a>。</p>
 <h3 id="场景-a单-gpu短问答输入几乎不重复">场景 A：单 GPU、短问答、输入几乎不重复</h3>
@@ -381,37 +393,50 @@ LMCache / Connector：确认内容与布局可消费，通知引擎推进。
 <p>还要检查无效预取，以及网卡与 PCIe 在同一方向上的争用。应对手段包括缩短等待、限制预取、增加热点副本或直接重算，而不是继续扩大缓存。命中率升高而 P99 变差，往往说明瓶颈已经从计算转移到少数持有者和控制面上。</p>
 
 <h2 id="9-一张公平实验表">9. 一张公平实验表</h2>
+<p>每组对照先按 §8 的教学假设写下预期方向，再去测。实测结果与预期方向相反时，比结果符合预期更有信息量。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>对照</th>
 <th>用途</th>
+<th>预期方向（推导）</th>
+<th>什么结果会推翻预期</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>A：无跨请求复用</td>
 <td>测完整重算基线；注明引擎是否可关闭及准确关闭范围</td>
+<td>带 8K 前缀的请求，TTFT 至少含约 409.6 ms 的重算</td>
+<td>（基线）</td>
 </tr>
 <tr>
 <td>B：只开本地前缀缓存</td>
 <td>分离本地复用收益</td>
+<td>本地命中的请求 TTFT 下降，节省约为“命中 token × 50 μs”；ITL 基本不变</td>
+<td>命中 token 增加但 TTFT 不降：排队或调度掩盖了收益</td>
 </tr>
 <tr>
 <td>C：本地 + host</td>
 <td>测容量扩展是否抵消 H2D 成本</td>
+<td>只有工作集超过 GPU KV 时才优于 B；一次 8K host 命中约 24.5 ms，对比重算 409.6 ms</td>
+<td>工作集能装进 GPU 时 C 明显差于 B：写回的 D2H 抢占了带宽</td>
 </tr>
 <tr>
 <td>D：本地 + host + 远端</td>
 <td>测远端增量收益</td>
+<td>有跨实例复用或工作集超过 host 时优于 C；一次 8K 远端命中约 67.4 ms；低复用负载（场景 A）下应略差于 C</td>
+<td>命中率高而 P99 变差：按场景 D 排查对象数和热点</td>
 </tr>
 <tr>
 <td>E：在相同缓存组合下开/关 PD</td>
 <td>单独判断 PD 是否改善目标</td>
+<td>ITL P99 改善；TTFT 增加交接时间（整段交接 1 GiB，按 25 GB/s 约 42.95 ms，另加 3 ms）；总吞吐不会因 PD 提高（<a href="../05-transfer/pd-handoff.html#1-1-goodput">PD 交接 1.1</a>）</td>
+<td>开 PD 后 ITL P99 不降：Decode 侧还受交接写入或其他负载干扰</td>
 </tr>
 </tbody>
 </table></div>
-<p>分别测冷启动、稳定热点、热点切换、低复用与故障。每组给出正确性、TTFT/ITL 分位数、goodput、实际省掉的 Prefill、分层加载量、失败/超时率。无实测时，结论只能写成待验证假设。</p>
+<p>每组都要分别测冷启动、稳定热点、热点切换、低复用和故障五种情形。预期方向如下：冷启动时 D 接近 A，甚至略差，因为只有写入、没有命中；稳定热点时 D 最好；热点切换时看 D 的命中率回升曲线，量级估算见<a href="large-scale-cluster.html#51-缓存冷启动">万卡集群 5.1</a>；低复用时 D 应略差于 B；出现故障时，D 在 fail 策略下表现为错误率上升，在 recompute 策略下退回到接近 A 的水平。每组给出正确性、TTFT/ITL 分位数、goodput、实际省掉的 Prefill、分层加载量和失败/超时率。没有实测时，结论只能写成待验证的假设。</p>
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

@@ -119,7 +119,8 @@
 <h2 id="1-推理-kv-存储和普通-kv-存储哪里不一样">1. 推理 KV 存储和普通 KV 存储哪里不一样</h2>
 <p><strong>一句话</strong>：普通 key-value 服务只关心“存进去的值能不能正确读出来、快不快”；推理 KV 缓存还要关心四件事：<strong>前缀依赖、张量布局、分片是否完整、设备上的数据什么时候算完成</strong>。</p>
 <p>它的数据特点也很不一样：对象很大，访问有很强的前缀和会话局部性，数据丢了可以重算，但用错了绝对不行。存储层可以不懂注意力，但集成层（例如 LMCache）必须把这些语义变成清楚的接口约定。</p>
-<p>举个量级：一个 256 token 的 chunk 可能有几十 MiB，而且同一个逻辑 chunk 会拆成多个 rank、多个组的对象。所以 Redis 那种“每秒多少次小对象操作”的指标说明不了问题，要看的是大对象带宽、批量开销、内存拷贝次数、查找放大和尾延迟。</p>
+<p>举个量级。一个 256 token 的 chunk 有多大，取决于模型形状，也取决于说的是整模型还是一个 rank 的份额。按<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3 节</a>的 8B 模型（每 token 128 KiB），整模型一个 chunk 是 32 MiB，TP=4 时每个 rank 的对象是 8 MiB。按 05 主题 S0 的 80 层模型（每 token 320 KiB），整模型一个 chunk 是 80 MiB，TP8 时每个 rank 是 10 MiB（<a href="../../../05-transfer/transport-and-lifetime.html#2-2-three-kinds-of-blocks">05 · 2.2 节</a>）。引用“一个 chunk 多大”时，要同时写明模型和是否按 TP 切分过。同一个逻辑 chunk 还会拆成多个 rank、多个组的对象。所以 Redis 那种“每秒多少次小对象操作”的指标说明不了问题，要看的是大对象带宽、批量开销、内存拷贝次数、查找放大和尾延迟。</p>
+
 
 <h2 id="2-数据放哪一层">2. 数据放哪一层</h2>
 <div class="table-scroll"><table>
@@ -131,7 +132,8 @@
 <tr><td>本地 NVMe / 文件</td><td>容量便宜</td><td>IOPS、吞吐、写放大、文件元数据、page cache 干扰</td><td>次热数据、重启后复用</td></tr>
 <tr><td>共享文件 / 对象存储</td><td>容量大、可跨节点、可选持久化</td><td>往返延迟、请求费用、吞吐和恢复流量</td><td>长尾缓存、预热、能接受较慢加载的场景</td></tr>
 </tbody></table></div>
-<p>“远端”不一定比“磁盘”慢，“本地”也不一定最快；实际速度由对象大小、排队、介质、拓扑和软件路径共同决定，不要给各层排一个固定的快慢名次。另外，L2 可以配置多个 adapter，但默认策略不会自动学习哪层最快。</p>
+<p>“远端”不一定比“磁盘”慢，“本地”也不一定最快。拿同一个 1 GiB 对象对照一下，只算读到主机内存为止，不含 H2D。本地两块 NVMe 组成 RAID-0，顺序读 13.7 GB/s（KVStream 预印本的测试床数据，见 <a href="../../../05-transfer/transport-and-lifetime.html#4-2-effective-bandwidth">05 · 4.2 节</a>），约 78.4 ms。远端 DRAM 经一张 400 Gbit/s 网卡读取，大消息常见实测值为 46–48 GB/s（<a href="../../../07-practice/measurement-and-drills.html#22-pcie-与-rdma-网卡">公开参考数据</a>），约 22.4–23.3 ms，比本地快 3 倍多。但这个名次会翻转：同一个远端源被 8 个读者同时拉取、平分 46 GB/s 时，每个读者只有约 5.75 GB/s，需要约 186.7 ms，反而比本地 NVMe 慢一倍多。本地 NVMe 同时还要吸收写入时，可用的读带宽也会漂移，KVStream 把这一点列为带宽漂移的原因之一。所以实际速度由对象大小、排队、介质、拓扑和软件路径共同决定，不要给各层排固定的快慢名次。另外，L2 可以配置多个 adapter，但默认策略不会自动学习哪一层最快。</p>
+
 
 <h2 id="3-三类策略要分开设计">3. 三类策略要分开设计</h2>
 <ul>
@@ -185,6 +187,8 @@
 </math>
 </div>
 <p>意思是：被复用的概率 × 每次复用能省下的时间，再除以占用的字节数。这是讨论用的启发式模型，<strong>不是 LMCache 的默认算法</strong>，实际还要扣掉写入流量、复制成本和占用空间的机会成本。另外，前缀依赖意味着单独留下的后缀 chunk 即使还在也用不上，淘汰策略应该看“有效前缀”，而不只看对象被访问了几次。</p>
+<p>用两个对象代入一次，看它怎样决定留谁。参数是教学假设，KV 口径沿用存储详解 2.3 节：每 token 128 KiB，按有效 25 GB/s 加载，重算按 20,000 token/s 线性估算。对象 A 是一个长 system prefix，8,192 token，1 GiB，下一个时间窗内被复用的概率取 0.9。重算需要 409.6 ms，加载需要 42.95 ms，所以 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>V</mi><mi>A</mi></msub></math> = 0.9 × (409.6 − 42.95) ms ÷ 1 GiB ≈ 330.0 ms/GiB。对象 B 是一份一次性长文档，32,768 token，4 GiB，复用概率取 0.02。重算需要 1,638.4 ms，加载需要 4 × 1,073,741,824 B ÷ (25 × 10<sup>9</sup> B/s) ≈ 171.8 ms，所以 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>V</mi><mi>B</mi></msub></math> = 0.02 × 1,466.6 ms ÷ 4 GiB ≈ 7.33 ms/GiB。A 的价值密度约为 B 的 45 倍，应该留 A。要注意，单看“每次复用省多少”，B 省 1.47 s，A 只省 0.37 s；正是乘上复用概率、再除以字节数之后，结论才倒过来。B 占用的 4 GiB 足够放 4 个 A 这样的前缀。这里的线性重算低估了长文档的真实重算时间，因为注意力代价随长度增长更快；但即使把 B 的重算时间翻倍，它的价值密度也只有约 15.5 ms/GiB，结论不变。</p>
+
 <p>写入时机也是三种不同策略：同步写穿（write-through）、异步后写（write-behind）、淘汰时才写回（write-back）。缓存可以丢弃能重算的数据，不代表写路径都要做数据库级别的事务；但调用方必须知道“存储完成”到底是哪一层完成了。</p>
 
 <h2 id="4-mooncake-分三层看">4. Mooncake 分三层看</h2>
@@ -289,16 +293,13 @@
 <p>举个具体例子：模型 <code>Qwen/Qwen3-8B</code>，<code>kv_rank = 3</code>，<code>object_group_id = 0</code>，chunk hash 的前几位是 <code>9f2c…</code>，并且没有配置 <code>cache_salt</code>。此时线上 key 是 <code>Qwen/Qwen3-8B@00000003@0@9f2c…</code>。文件系统后端使用另一套规则：加 <code>.data</code> 后缀，把模型名里的 <code>/</code> 换成 <code>-SEP-</code>，并且 <code>rank</code> 改用带 <code>0x</code> 前缀的 <code>#010x</code> 格式（<code>lmcache/v1/distributed/key_codec.py:94-101</code>）。于是同一个对象的文件名变成 <code>Qwen-SEP-Qwen3-8B@0x00000003@0@9f2c….data</code>。反解由 <code>decode_storage_key</code> 负责（<code>lmcache/v1/distributed/key_codec.py:104-142</code>）。这解释了两件运维上的事：换模型名或改 TP 分片后，key 必然变化，旧对象自然失效；同一份数据在不同后端上的命名规则不同，拿某个后端的文件名直接去另一个后端里找，是找不到的。</p>
 
 <h2 id="7-rdma-面试要说清的几点">7. RDMA 面试要说清的几点</h2>
+<p>本页定位：内存注册、QP/CQ、单边与双边操作、GPUDirect RDMA 这些通用机制，见 TE 实现页的 <a href="../../../05-transfer/implementations/mooncake/transfer-engine.html#rdma-需要理解的名词">RDMA 名词</a>和<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html#多网卡与-numa">多网卡与 NUMA</a>。本节只保留 LMCache 接 Mooncake 时特有的三点，依据都在 6 节。</p>
 <ul>
-<li><strong>内存注册（MR）</strong>：网卡只能 DMA 访问注册过的内存。注册要锁页、建地址映射、占用设备资源，代价不小，不能每个小对象都注册一次。常见做法是注册一大块再自己切分复用，同时控制锁住的内存总量，别把主机内存挤爆。</li>
-<li><strong>QP/CQ 与异步完成</strong>：提交了请求不等于完成了，完成状态要从完成队列里拿。整个传输期间，本地 buffer、远端地址和对应的访问 key 都必须一直有效。应用还要把“传输完成”和“对象正式可读”对应起来。</li>
-<li><strong>单边与双边</strong>：RDMA READ/WRITE 让远端 CPU 不用参与每次数据拷贝，但连接管理、元数据、分配、完成处理和故障恢复仍然需要软件。说“零拷贝”时要讲清楚省掉的是哪一次中转拷贝，而不是“数据完全不动”。</li>
-<li><strong>GPUDirect RDMA、GDS、NVLink</strong>：GPUDirect RDMA 是网卡直接访问满足条件的 GPU 显存，受驱动、硬件、IOMMU/PCIe 拓扑、注册方式和传输协议限制；GDS 是存储到 GPU 的数据路径；NVLink 是 GPU 之间的互连。三者不能混用。</li>
-<li><strong>NUMA 与多网卡</strong>：GPU、网卡、内存跨 CPU 插槽会让路径变长、竞争变多。多网卡聚合需要足够的并发、合理的条带化和拓扑选择，单个对象不会无限线性加速。小对象主要受往返延迟和提交开销影响，大对象主要受有效带宽影响。</li>
-<li><strong>可靠性</strong>：连接恢复、超时和重试不能把“写了一半”的数据暴露出去；故障切换也不保证恰好执行一次。正确做法是能识别任务状态、操作幂等或能安全去重，并且保证状态未知或失败的 buffer 不会被当作有效 KV 返回。</li>
+<li><strong>注册在启动时一次完成，覆盖整个 L1。</strong>RDMA 模式下，<code>preregister_l1_memory</code> 在启动时注册全部 L1；运行中的 <code>ensure_registered</code> 只做校验，不再补注册。整个 L1 因此一直处于锁页状态，并占用网卡的地址翻译表项：40 GiB 的 L1 按 4 KiB 页约需 1,048 万项，按 2 MiB 大页只要 20,480 项。这也是官方文档建议用 <code>--no-l1-use-lazy</code> 预先整块分配 L1 的原因。</li>
+<li><strong>一次 I/O 不能跨越两个注册段。</strong>L1 按 Mooncake 的 <code>max_mr_size</code> 切段注册，一个 buffer 跨越段边界时直接抛错。调大 L1 或改变对象大小之后，要检查对象是否还落在同一个段内。</li>
+<li><strong>“传输完成”只到 Mooncake 这一层。</strong>批量 GET 按 key 报告成败，批量 SET 只报告整批成败（6 节“失败粒度”）。L1 对象何时可读、GPU 何时可用，属于后面两个完成事件，见<a href="mooncake-walkthrough.html#3-一次保存三次完成不能混为一谈">联合链路 3 节</a>。</li>
 </ul>
-<p>常见硬件的公开带宽和延迟量级见<a href="../../../07-practice/measurement-and-drills.html#2-常见场景的公开参考数据">实测与故障演练：公开参考数据</a>。</p>
-
+<p>常见硬件的公开带宽和延迟量级，见<a href="../../../07-practice/measurement-and-drills.html#2-常见场景的公开参考数据">实测与故障演练：公开参考数据</a>。</p>
 <h2 id="8-和其他组件怎么对比">8. 和其他组件怎么对比</h2>
 <div class="table-scroll"><table>
 <thead><tr><th>组件</th><th>主要做什么</th><th>和 LMCache / Mooncake 的关系</th></tr></thead>

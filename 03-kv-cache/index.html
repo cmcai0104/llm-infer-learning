@@ -125,7 +125,8 @@
 <li><strong>数据是否完整且仍受保护？</strong> 查到条目不代表写入已发布，也不代表读取期间不会被回收。</li>
 <li><strong>加载是否值得？</strong> 比较省掉的计算与查询、排队、传输、转换、同步的关键路径。</li>
 </ol>
-<p>容量和复用语义详见<a href="capacity-and-reuse.html">容量与复用</a>、<a href="semantics-and-costs.html">状态与成本模型</a>。第一次选一篇深读，另一篇用于补充，不重复安排基础课。</p>
+<p>容量与复用有两篇深读，按问题分工。<a href="semantics-and-costs.html">KV 原理：复用条件与容量推导</a>回答“这份 KV 能不能被正确复用”，它独有的是<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">复用条件</a>、<a href="semantics-and-costs.html#5-缓存不是持久化数据库">缓存不是持久化数据库</a>、<a href="semantics-and-costs.html#3-pagedattentionapc-和-lmcache-各管什么">PagedAttention、APC 与 LMCache 的分工</a>，以及一个可运行的<a href="semantics-and-costs.html#21-算一个例子">容量算例</a>。<a href="capacity-and-reuse.html">KV 基础：容量与性能模型</a>回答“复用值不值得、该怎样配”，它独有的是 <a href="capacity-and-reuse.html#mhagqamqamla">MHA/GQA/MQA/MLA 对比</a>、<a href="capacity-and-reuse.html#tpppdp-与副本">TP/PP/DP 与副本</a>、<a href="capacity-and-reuse.html#7-拉取与重算的-break-even">拉取与重算的 break-even</a>、<a href="capacity-and-reuse.html#8-chunk-大小的取舍">chunk 取舍</a>、<a href="capacity-and-reuse.html#9-分层准入淘汰与预取">准入淘汰的价值分数</a>和<a href="capacity-and-reuse.html#10-调度与排队">缓存感知调度</a>。两篇都写了容量公式，推导以<a href="../01-foundations/concepts.html#3-容量公式面试中要真的会算">公共概念 §3</a>为准。建议先读讲正确性的那篇，再按需要读讲定量取舍的那篇。</p>
+
 <h2 id="2-分开理解三个层面">2. 分开理解三个层面</h2>
 <div class="table-scroll"><table>
 <thead>

@@ -159,8 +159,21 @@
 <p>代入一次。1 GiB 走 400 Gbit/s 裸线速，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math> ≈ 46.566 GiB/s，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>D</mi><mo>/</mo><mi>v</mi></math> ≈ 21.47 ms。<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math> 取 20 μs，这是教学设定，与 <a href="transport-and-lifetime.html#3-2-control-plane-rate">3.2 节</a>的每对象控制开销同值。切成 128 个 8 MiB 对象时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mi>&#945;</mi></math> = 2.56 ms，总时间 24.03 ms，全程有效吞吐约 41.6 GiB/s，是线速的 89%。切成 8,192 个 128 KiB 对象时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mi>&#945;</mi></math> = 163.84 ms，总时间 185.31 ms，有效吞吐只剩约 5.40 GiB/s，约为线速的 12%。字节没变，时间却是原来的 7.7 倍。判据是把对象大小和 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup><mo>=</mo><mi>&#945;</mi><mi>v</mi></math> 比较，本例 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup></math> = 20 μs × 50 × 10<sup>9</sup> B/s = 10<sup>6</sup> B。对象比它小得多时，应先设法减少 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi></math>（合并对象、批量提交）或降低每次的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math>，而不是先升级链路。批量提交只摊薄每次调用的开销，不消除每个对象自身的处理（<a href="transport-and-lifetime.html#3-2-control-plane-rate">3.2 节</a>）。</p>
 <p>锁页、注册和对象所有权是三个不同的概念。注册只让网卡能访问一块内存，不会延长这块内存背后对象的寿命；持有一个合法指针，也不能证明背后的 tensor 或内存块不会被其他线程、进程或设备提前释放。</p>
 <h2 id="4-先算下界再解释差距">4. 先算下界，再解释差距</h2>
-<p><code>理想传输时间 = 字节数 / 链路字节速率</code>。例如 1 GiB 在 400 Gbit/s 链路上的理想下界约 21.47 ms，还没有算协议、排队、源/目标内存、拷贝和同步。</p>
-<p>端到端吞吐受最窄环节限制。串行阶段耗时相加；能重叠的阶段要按实际时间线估计关键路径，不能先假设全部重叠，也不能用峰值网络带宽代替实际 KV 加载速度。</p>
+<p>理想传输时间 = 字节数 ÷ 链路字节速率。本库统一的口径是：1 GiB = 1,073,741,824 B，400 Gbit/s 按裸线速做十进制换算，即 50 × 10<sup>9</sup> B/s，下界约 21.47 ms。这个数只说明“不可能比它更快”，其中没有算协议开销、排队、源和目标内存、主机到设备的拷贝，也没有算同步。</p>
+<p>实际时间为什么比下界大得多，要按<a href="transport-and-lifetime.html#7-1-six-timestamps">远端 KV 的搬运与就绪 7.1 节</a>的六个区间分段记账才能看清。下面是一次单 rank 读取，采用教学假设：1 GiB 切成 128 个 8 MiB 对象，网络段与 H2D 段串行、不重叠。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>区间</th><th>本例取值</th><th>怎么来的</th></tr></thead>
+<tbody>
+<tr><td>lookup / 目录查询</td><td>2.56 ms</td><td>128 个对象 × 20 μs（<a href="transport-and-lifetime.html#3-2-control-plane-rate">3.2 节</a>的教学设定）</td></tr>
+<tr><td>IO 排队</td><td>5 ms</td><td>教学假设</td></tr>
+<tr><td>IO 搬运</td><td>42.95 ms</td><td>有效速率 25 GB/s，只有裸线速的一半（协议开销、同方向的其他流量）</td></tr>
+<tr><td>IO 完成 → host 发布</td><td>2 ms</td><td>教学假设</td></tr>
+<tr><td>发布 → H2D 完成</td><td>42.95 ms</td><td>锁页内存经 PCIe Gen4 x16，常见实际值约 24–26 GB/s，取 25 GB/s（<a href="../07-practice/measurement-and-drills.html#22-pcie-与-rdma-网卡">公开参考数据</a>）</td></tr>
+<tr><td>H2D 完成 → 被调度执行</td><td>20 ms</td><td>教学假设：等待下一轮批次</td></tr>
+<tr><td>合计</td><td>115.46 ms</td><td>下界 21.47 ms 只占 18.6%</td></tr>
+</tbody>
+</table></div>
+<p>多出来的 93.99 ms 可以拆成三块：网络有效速率只有裸线速的一半，多出 21.48 ms；H2D 整段串行，多出 42.95 ms；目录查询、排队、发布和调度等待，合计 29.56 ms。拆开以后，“端到端吞吐受最窄环节限制”就能落到具体选择上。把网卡升级到有效 50 GB/s，只省下网络段的 21.48 ms，总时间降到 93.98 ms。让网络与 H2D 按块流水重叠，理想情况下最多省掉较短那一段的 42.95 ms，总时间降到 72.51 ms；前提是两段不争用同一资源，而且块切得足够细（<a href="transport-and-lifetime.html#4-3-pipeline-fill-drain">4.3 节</a>）。能重叠的阶段要按实际时间线估计关键路径，不能先假设全部重叠，也不能用峰值网络带宽代替实际的 KV 加载速度。</p>
 <h2 id="5-实现与实验">5. 实现与实验</h2>
 <p>本页定位：<a href="transport-and-lifetime.html">远端 KV 的搬运与就绪</a>是通用机制页，沿远端对象 S → 主机内存 H → GPU 块 B 的五个时刻（定位、提交、字节移动、主机发布、设备就绪并被调度使用）走完一次恢复，并给出“搬还是重算”的可复算成本模型；<a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine</a> 是这条数据流的具体实现案例；<a href="pd-handoff.html">PD 分离中的 KV 交接</a>是同类传输在 PD 拆分下的特化，讲预填实例到解码实例一次交接的握手时序、租约与释放、缓冲背压和失败恢复。</p>
 <p>先读 <a href="implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine 实现专题</a>，再看<a href="../07-practice/implementations/mooncake/labs.html">传输与 Store 实验</a>。TE 用作具体案例；一般的内存寿命、完成边界和成本模型适用于其他传输方案。</p>

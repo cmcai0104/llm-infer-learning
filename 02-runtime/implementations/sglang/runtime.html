@@ -621,7 +621,8 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 <p>理解作用域很重要：某个进程内的配置或状态修改不会自动传播到其他进程；每个 worker 的专属值也不能随意写成所有 worker 共用的全局状态。本页前面几节读到的 <code>get_memory()</code>、<code>get_schedule()</code>、<code>get_parallel()</code> 都是从这里取 namespace 配置的入口。</p>
 <p>阅读依据：<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/.agents/skills/sglang-runtime-context/SKILL.md">Runtime context 项目说明</a>（源码基线 SGLang <code>8f44124e60</code>）。本文仅解释设计，不修改运行时配置。</p>
 <h2 id="9-源码阅读路线">9. 源码阅读路线</h2>
-<p>源码基线：SGLang <code>8f44124e60</code>（完整提交 <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>）；下表与本页正文中的所有路径都相对 <code>python/sglang/srt/</code>。本表只负责<strong>定位</strong>；原来挂在这里的“需要回答的问题”，与 KV 存储相关的那几条已经在 §3、§6、§7 和 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练</a> 里给出了答案，不再以提问形式留给读者。<strong>第 10–14 行的行号指向 Python 的语义参考实现</strong>，线上默认执行体是 Rust 端口（§7.1）。</p>
+<p>源码基线：SGLang <code>8f44124e60</code>（完整提交 <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>）。下表中的简写路径相对 <code>python/sglang/srt/</code>；带行号的引用写相对仓库根的完整路径。本表只负责<strong>定位</strong>，每一行都写明它对应本页哪一节。与 KV 存储相关的阅读问题，已经在 §3、§6、§7 和 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练</a>里给出答案。各行代码在线上是否真的执行，要分开看。第 12 行的 <code>unified_tree_core.py</code> 是树核心的 Python 语义参考实现，默认执行的是 Rust 端口：树核心经注册表按 <code>SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND</code> 选择，默认 <code>"rust"</code>，满足 §7.1 所列条件之一时才回退到 Python（<code>python/sglang/srt/mem_cache/unified_cache/tree_core_registry.py:1-7</code>、<code>python/sglang/srt/mem_cache/unified_cache/tree_core_registry.py:68-128</code>）。第 13 行的 <code>unified_radix_cache.py</code> 是外层缓存类，无论选哪种树核心都由 Python 执行，它把树上的操作委托给 <code>self.tree_core</code>：构造树核心见 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:309-313</code>，匹配见 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:700-707</code>，插入的分步委托见 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:757-783</code>，淘汰时逐节点推进见 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:1099-1103</code>、<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1151-1157</code>。第 10、11 行同样是线上直接执行的 Python。第 14 行的组件对象在构造时传入树核心，构造完成后又反向持有 <code>self.tree_core</code> 的引用，组件通过它执行边界动作（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:309-316</code>）；选用 Rust 树核心时，逐节点的 validator 是否仍回调这些 Python 组件，本资料未核。</p>
+
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -634,8 +635,9 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 <tr>
 <td>1</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/tokenizer_manager.py"><code>managers/tokenizer_manager.py</code></a></td>
-<td>输入如何变成内部请求；响应如何关联回用户</td>
+<td>§2 图中 HTTP / TokenizerManager 一格与 §3 时序的前三步：模板、分词、校验之后，经 IPC 把 token IDs 交给 Scheduler；流式文本也从这里返回用户</td>
 </tr>
+
 <tr>
 <td>2</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/scheduler.py#L2166-L2303"><code>managers/scheduler.py:2166-2303</code></a></td>
@@ -654,18 +656,21 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 <tr>
 <td>5</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/tp_worker.py"><code>managers/tp_worker.py</code></a></td>
-<td>调度数据如何进入执行层</td>
+<td>§2 图中 Scheduler → TpModelWorker 这一跳；§1 说明三者通常在同一个 GPU worker 进程里，这一跳是函数调用，不是 IPC</td>
 </tr>
+
 <tr>
 <td>6</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/model_executor/model_runner.py"><code>model_executor/model_runner.py</code></a></td>
-<td>模型、显存、backend、CUDA Graph 如何组织</td>
+<td>§2 图中的 ModelRunner：模型、显存、Attention backend、CUDA Graph 的组织；它消费的执行元数据是 §4 的 <code>ForwardBatch</code></td>
 </tr>
+
 <tr>
 <td>7</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/model_executor/forward_batch_info.py"><code>model_executor/forward_batch_info.py</code></a></td>
-<td>Kernel 需要哪些长度与索引元数据</td>
+<td>§4 的 <code>ForwardBatch</code>：kernel 需要的长度与索引元数据；这些物理索引从哪里来，见 §3.1 末段的 <code>prefix_device_indices</code> 与 §6.1 的分配链</td>
 </tr>
+
 <tr>
 <td>8</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/README.md"><code>mem_cache/README.md</code></a></td>
@@ -709,13 +714,15 @@ CPU 与 GPU 有重叠，不代表相邻生成步骤没有依赖。
 <tr>
 <td>16</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/prefill.py"><code>disaggregation/prefill.py</code></a> / <a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/disaggregation/decode.py"><code>disaggregation/decode.py</code></a></td>
-<td>如何握手、等待数据、进入 Decode</td>
+<td>§3 时序没有展开的 PD 路径：如何握手、等待数据、进入 Decode；交接协议与失败语义见 <a href="../../../05-transfer/pd-handoff.html#2-handoff-timeline">PD 交接 §2</a>、<a href="../../../05-transfer/pd-handoff.html#5-failure-and-recovery">§5</a></td>
 </tr>
+
 <tr>
 <td>17</td>
 <td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/managers/detokenizer_manager.py"><code>managers/detokenizer_manager.py</code></a></td>
-<td>token 如何恢复为流式文本</td>
+<td>§2 图中的 DetokenizerManager 与 §3 时序里的“文本增量”：生成的 token IDs 怎样恢复为流式文本</td>
 </tr>
+
 </tbody>
 </table></div>
 <h2 id="10-阅读笔记模板">10. 阅读笔记模板</h2>

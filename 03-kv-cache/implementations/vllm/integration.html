@@ -116,7 +116,8 @@
 <main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
 <article><h1 id="kv-cache-专题vllmlmcache-与-mooncake">vLLM：外部 KV 接入（LMCache 与 Mooncake）</h1>
 <p><a href="../../../02-runtime/implementations/vllm/overview.html">返回导航</a> · <a href="../../../02-runtime/implementations/vllm/architecture.html">设计图</a> · <a href="../../../07-practice/implementations/vllm/experiments.html">实验</a> · <a href="../../../08-career/implementations/vllm/references.html">资料索引</a></p>
-<p>本章围绕五个问题展开：<strong>缓存了什么、何时可以复用、放在哪里、怎样传输、什么时候才能回收。</strong></p>
+<p>本章围绕五个问题展开，每个问题对应下面的几节。<strong>缓存了什么</strong>：<a href="#1-首先区分四种缓存">§1</a> 区分四种“缓存”，<a href="#2-kv-cache-的数学含义">§2</a>–<a href="#3-如何算容量">§3</a> 讲 KV 的含义与容量。<strong>何时可以复用</strong>：<a href="#4-vllm-的分页管理">§4</a> 的分页与块生命周期，<a href="#5-prefix-cache-的正确性条件">§5</a> 的正确性条件。<strong>放在哪里</strong>：<a href="#6-三个框架分别负责什么">§6</a>–<a href="#8-lmcache从引擎语义到分层存储">§8</a> 讲 GPU 之外的分层与 LMCache，<a href="#11-集成路线怎么选">§11</a> 讲集成路线的选择。<strong>怎样传输</strong>：<a href="#9-mooncake-transfer-engine">§9</a> 只交代 Mooncake 的接口边界，<a href="#12-pd-分离中的-kv-交接">§12</a> 讲 PD 交接，<a href="#13-取回缓存还是重新计算">§13</a> 讲取回与重算的取舍。<strong>什么时候才能回收</strong>：<a href="#10-mooncake-store">§10</a> 讲 connector 的完成语义，<a href="#15-正确性与故障清单">§15</a> 汇总正确性与故障。<a href="#14-缓存路由与调度">§14</a>、<a href="#16-专项需要观察的指标">§16</a>、<a href="#17-推荐的源码追踪问题">§17</a> 分别补充路由、指标和源码追踪。</p>
+
 <h2 id="1-首先区分四种缓存">1. 首先区分四种“缓存”</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -488,10 +489,14 @@ T_load - T_overlap &lt; T_recompute
 </code></pre>
 <p>这不是全服务最优公式：缓存也可能释放 GPU 计算容量、改变排队和路由。做系统决策还应比较未命中后缀的计算、保存成本、命中概率、带宽竞争、SLO 和总资源成本。</p>
 <p>例如要传输 1 GiB KV，400 Gbit/s 链路理想有效载荷上界为 50 GB/s：</p>
-<pre><code class="language-text">理想单链路传输下界 ≈ 1 GiB / 50 GB/s ≈ 21.5 ms
+<pre><code class="language-text">理想单链路传输下界 ≈ 1 GiB / 50 GB/s ≈ 1.074 GB / 50 GB/s ≈ 21.47 ms
 </code></pre>
+
 <p>实际还会有协议、共享链路、内存、元数据和同步开销，可能远高于此；GPUDirect 可减少某些中间拷贝，但不会突破真实瓶颈带宽。</p>
-<p>若节省的重算仅 5 ms，此规模搬运通常不划算；若节省 200 ms，可能有收益，仍需实测。分层预取/流水会改变关键路径，不能把每阶段耗时简单相加后声称等于最终 TTFT。</p>
+<p>这个数只是网络段。比较的终点是“KV 已在 GPU 上、注意力可以读”，所以还要加 H2D：按教学值 25 GiB/s，1 GiB 要 40 ms。若节省的重算仅 5 ms，此规模搬运不划算；若节省 200 ms（约 4,000 token，按 20,000 token/s 计），即使查询 2 ms、网络 21.47 ms、H2D 40 ms 串行相加，约 63.5 ms，也有收益，但仍需实测。分层预取或流水会改变关键路径，不能把每阶段耗时简单相加后声称等于最终 TTFT，这正是 <code>T_overlap</code> 要单独量的原因。</p>
+<p><strong><code>T_overlap</code> 怎样观测。</strong>它不是“流水线大概能藏掉多少”的估计，而是 trace 上可以量出来的时间。先分别量出本请求每个加载阶段（查询、网络读、H2D、布局转换、同步）单独的耗时，相加就是 <code>T_load</code>。再在同一条时间轴上量出暴露时间：从提交加载到最后一层 KV 可被注意力读取，这段墙钟时间里本请求自己没有在做计算的部分。<code>T_overlap = T_load − 暴露时间</code>，它同时包括加载各阶段之间的相互重叠，以及加载与本请求后缀计算的重叠。在 vLLM 的逐层加载路径上，暴露时间就是 attention 层调用 <code>wait_for_layer_load()</code> 时真正阻塞的时间之和，在调用前后打点即可得到（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:381-393</code>）。若走异步加载，请求在 <code>WAITING_FOR_REMOTE_KVS</code> 期间不做计算，它自己的 <code>T_overlap</code> 只来自加载各阶段之间的重叠；这段时间 GPU 在算别的请求，收益体现在吞吐上，而不是这条请求的 TTFT 上。vLLM 是否内置这两个时间的指标，本页未核。</p>
+<p>代入一次，沿用<a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">搬运与就绪 5.1</a> 的单 rank 教学设定：payload 1.25 GiB，网络 20 GiB/s 需 62.5 ms，H2D 25 GiB/s 需 50 ms，不可重叠的一次性开销 3 ms，所以 <code>T_load = 115.5 ms</code>；到同一终点的重算是 70 ms。整段下载完再整段上卡时 <code>T_overlap = 0</code>，115.5 &gt; 70，应当重算。切成足够多的块、忽略每块开销的理想流水下，H2D 被网络段完全盖住，<code>T_overlap = 50 ms</code>，65.5 &lt; 70，取回划算。只切成 8 块时，trace 上量到的总时长是 71.75 ms，即 <code>T_overlap = 115.5 − 71.75 = 43.75 ms</code>，71.75 &gt; 70，仍然亏。三种情况搬的字节完全相同，结论由 <code>T_overlap</code> 决定；块数与每块开销的推导见<a href="../../../05-transfer/transport-and-lifetime.html#5-2-chunk-count">搬运与就绪 5.2</a>。</p>
+
 <h2 id="14-缓存路由与调度">14. 缓存路由与调度</h2>
 <p>只选命中最多的节点，可能把热点节点压成队列瓶颈。可以用教学成本模型思考：</p>
 <pre><code class="language-text">候选节点代价 ≈ 预计排队 + 缓存取回 + 未命中部分计算 + 网络/输出开销

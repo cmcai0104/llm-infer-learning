@@ -159,7 +159,8 @@
     │
     └──── 数据传输 ────&gt; 资源提供者的内存 / 适用存储后端
 </code></pre>
-<p>大块 payload 不经 Master 中转，能减轻 Master 带宽压力，但 Master 仍可能被小对象数量、RPC、锁竞争、元数据内存和回收工作压满。</p>
+<p>大块 payload 不经过 Master 中转，减轻了 Master 的带宽压力；但小对象数量、RPC、锁竞争、元数据内存和回收工作仍可能把 Master 压满。是否压满可以直接观测。第一个信号是 Master RPC 延迟分位数上升，而同一时段网卡字节吞吐并不高。第二个信号是每秒对象级操作数接近实测上限，教学阈值约为上限的 70%。第三个信号是延迟尖峰与存储池用量越过淘汰高水位同时出现。判据和算例见 <a href="#8-存储方向怎样诊断性能">8 节</a>的“Master 或元数据服务饱和”一行。</p>
+
 <p>Store Master 与 TE metadata server 也不是同一个概念。即使某个部署将服务合在一起运行，职责仍然不同。</p>
 <h2 id="3-一次-put-为什么要分阶段">3. 一次 Put 为什么要分阶段</h2>
 <p>普通写入的概念流程：</p>
@@ -241,19 +242,26 @@
 <p>解得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math> ≤ 211.84 ÷ 1.05 ≈ 201.75 GiB。取 <code>global_segment_size</code> = 200 GiB，每个 rank 分到 25 GiB，整机余量约 1.84 GiB。Store Master 的元数据占用在 Master 所在的主机上。如果 Master 与引擎同机，还要按<a href="../../kv-cache-storage.html#62-对象和元数据">存储详解 6.2 节</a>的对象数另加：4,194,304 个对象、每项 512 B 时约 2 GiB。</p>
 
 <p>“每层都配 32 GiB”的问题在于：三个“32”乘的倍数和用的单位都不一样。仍是上面这台机器、这个本机承载全部 8 个 rank 的 SGLang 实例，假设写 <code>--hicache-size 32</code>、<code>local_buffer_size</code> = 32 GiB、<code>global_segment_size</code> = 32 GiB。第一个按 10<sup>9</sup> 字节、按 rank 生效，每 rank 29.80 GiB，整机 8 × 29.80 = 238.4 GiB。第二个按 rank 原样生效，整机 8 × 32 = 256 GiB。第三个由 SGLang 封装层在 8 个 rank 间均分，整机只有 32 GiB。加上 48 GiB 预留，合计 574.4 GiB，超过 512 GiB。结果要么是启动时分配或注册失败，要么是被换页拖慢；而真正给其他实例共享的池只有 32 GiB，在四项里最小。</p>
-<p>副本会额外占用容量和写带宽；缓存池容量也不等于 GPU 上活跃请求的容量。</p>
+<p>副本会额外占用容量和写带宽，缓存池容量也不等于 GPU 上活跃请求的容量。还要留意两个默认值：Mooncake 的 <code>global_segment_size</code> 与 <code>local_buffer_size</code> 默认都是 16 MiB（<code>mooncake-store/include/types.h:259-260</code>）。不显式配置时，一个直接调用 <code>setup</code> 的 Client 只贡献 16 MiB 共享空间。按<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3 节</a>的 8 MiB rank-chunk 对象算，这只放得下 2 个对象，而一个 8K 前缀有 128 个。<a href="../lmcache/mooncake-walkthrough.html#7-专家应审查的资源预算">联合链路页 7 节</a>把这个默认值和 S0 单个 rank 的 1.25 GiB 做过对比，两者相差 80 倍。默认值只保证进程能启动，不能拿来当容量规划的起点，上表每一项都要显式写出来。</p>
+
 
 <h2 id="7-te-与-rdma-要理解到哪里">7. TE 与 RDMA 要理解到哪里</h2>
-<p>TE 通常需要知道源/目标内存区域、长度、方向和访问描述，提交传输后通过状态确认完成。Store 负责对象身份，TE 不替上层判断 token 前缀是否相同。</p>
-<p>RDMA 让适用路径能在较少远端 CPU 数据搬运参与下访问远端注册内存。理解它至少要知道：</p>
+<p>TE 要知道源内存区域、目标内存区域、长度、方向和访问描述，提交传输后，通过状态查询确认是否完成。对象身份由 Store 负责；token 前缀是否相同，TE 不替上层判断。</p>
+<p>先回答一个常被问到的时序问题：内存注册发生在 <code>PutStart</code> 之前还是之后？按 Mooncake <code>7a34af83</code> 的 Client 实现，注册都发生在读写请求之前，读写路径上不再注册。具体分三处：</p>
 <ul>
-<li><strong>MR / 注册内存</strong>：NIC 可以访问的内存区域与权限描述，注册有成本。</li>
-<li><strong>QP / CQ</strong>：提交通信工作与获取完成信息的基本队列机制；具体上层如何封装取决于实现。</li>
-<li><strong>GDR</strong>：在支持的硬件、驱动和拓扑条件下，让 NIC 直接访问 GPU 内存。不是打开一个字符串配置就必定生效。</li>
-<li><strong>NUMA / PCIe</strong>：GPU、NIC、CPU 所在位置影响路径长度与共享带宽。</li>
-<li><strong>批量与流水线</strong>：摊薄小任务开销、重叠阶段，但要保留正确依赖。</li>
+<li><strong>本地 buffer</strong>：Client 初始化时，按 <code>local_buffer_size</code> 分配一块内存，并立即向 TE 注册（<code>mooncake-store/src/real_client.cpp:1222-1245</code>）。</li>
+<li><strong>贡献的 global segment</strong>：初始化时分配好内存，先向 TE 注册，注册成功后才向 Master 挂载（mount），Master 从这时起才会把它当作可分配的空间（<code>mooncake-store/src/real_client.cpp:1547-1559</code>、<code>mooncake-store/src/client_service.cpp:4071-4077</code>、<code>mooncake-store/src/client_service.cpp:4122-4130</code>）。卸载按相反顺序进行：先从 Master 摘除，再向 TE 注销（<code>mooncake-store/src/client_service.cpp:3994-4017</code>）。由此可以推出：<code>PutStart</code> 分配到的位置，一定落在已注册的内存上。</li>
+<li><strong>调用方自己的 buffer</strong>：零拷贝的 <code>put_from</code> / <code>get_into</code> 要求调用方事先用 <code>register_buffer</code> 注册这块内存（<code>mooncake-store/src/real_client.cpp:4796-4803</code>、<code>mooncake-store/src/real_client.cpp:4837-4839</code>）。注册与 <code>PutStart</code> 无关，由调用方在第一次使用之前完成。</li>
 </ul>
-<p>零拷贝必须说清省掉哪次拷贝。减少 Python bytes 拷贝、减少 host staging、绕过远端 CPU、GDR 是不同层次；都不意味着网络、内存总线或同步成本消失。</p>
+<p>注册的代价因此被挪到了启动阶段，但并没有消失。注册会把整块区域锁页，并占用网卡的地址翻译表项：400 GiB 的区域按 4 KiB 页需要约 1.05 亿项，按 2 MiB 大页只要 204,800 项（<a href="../../index.html#4-预算不能只算对象字节">存储主题 4 节</a>）。所以大池子通常用大页，节点上线也较慢。理解 RDMA 至少要知道下面几点；MR、QP/CQ 的机制细节见 <a href="../../../05-transfer/implementations/mooncake/transfer-engine.html#rdma-需要理解的名词">TE 实现页的 RDMA 名词</a>。</p>
+<ul>
+<li><strong>MR / 注册内存</strong>：网卡可以访问的内存区域及其权限描述。注册有成本，所以如上所述放在启动阶段。</li>
+<li><strong>QP / CQ</strong>：提交通信工作、取回完成信息的基本队列机制，上层如何封装取决于实现。</li>
+<li><strong>GDR</strong>：在硬件、驱动和拓扑都支持时，让网卡直接访问 GPU 内存。不是写一个配置字符串就一定生效。</li>
+<li><strong>NUMA / PCIe</strong>：GPU、网卡、CPU 所在的位置决定路径长度，以及与谁共享带宽。</li>
+<li><strong>批量与流水线</strong>：用来摊薄小任务的开销、让各阶段重叠，但必须保留正确的依赖关系。</li>
+</ul>
+<p>说“零拷贝”必须说清省掉的是哪一次拷贝。减少 Python bytes 拷贝、减少 host staging、绕过远端 CPU、使用 GDR，属于不同层次；无论省掉哪一层，网络、内存总线和同步的成本都还在。</p>
 <h2 id="8-存储方向怎样诊断性能">8. 存储方向怎样诊断性能</h2>
 <p>诊断的起点，是把一次读写拆成“每次操作的固定开销”和“按字节计的搬运时间”两部分。在两者不重叠的教学假设下（<a href="../../../05-transfer/transport-and-lifetime.html#4-2-effective-bandwidth">05 · 4.2</a>），<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi><mo>=</mo><mi>n</mi><mi>&#945;</mi><mo>+</mo><mi>D</mi><mo>/</mo><mi>v</mi></math>。两项相等时的对象大小 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup><mo>=</mo><mi>&#945;</mi><mi>v</mi></math> 是一条分界：比它小的对象，时间主要花在固定开销上。代入 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math> = 20 μs（教学设定，与 <a href="../../../05-transfer/transport-and-lifetime.html#3-2-control-plane-rate">05 · 3.2</a> 相同），<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math> 取 400 Gbit/s 裸线速，即 50 GB/s：<math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>D</mi><mo>&#8727;</mo></msup></math> = 20 × 10<sup>−6</sup> s × 50 × 10<sup>9</sup> B/s = 1,000,000 B ≈ 0.95 MiB。128 KiB 对象的字节时间约 2.62 μs，固定开销占 20 ÷ 22.62 ≈ 88%；8 MiB 对象的字节时间约 167.8 μs，固定开销只占约 10.6%。</p>
 <p>下表“判据与一次代入”一列给出判断方向的起点。其中的阈值是教学阈值，要按自己平台的基线校准，不是标准值。</p>

@@ -128,7 +128,8 @@
 <li>小模型选 <code>Qwen/Qwen2.5-1.5B-Instruct</code>，使用公开权重，不需要在文档中保存 token。</li>
 <li>所有启动命令分别在前台终端运行；看到服务就绪后再发送请求。</li>
 </ul>
-<p>安装依据：<a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/get-started/install.mdx">上游安装文档</a>。</p>
+<p>安装依据：<a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/get-started/install.mdx">上游安装文档（固定到 SGLang <code>8f44124e60</code>）</a>。该版本文档要求 CUDA 13 环境，并说明 CUDA 12 镜像与 wheel 已不再发布（<code>docs/docs/get-started/install.mdx:20-22</code>、<code>docs/docs/get-started/install.mdx:64-68</code>）。</p>
+
 <p>不要为了执行示例无条件升级到浮动 <code>latest</code>。选择兼容的固定版本或镜像，并记录模型 revision。</p>
 <h3 id="12-环境记录">1.2 环境记录</h3>
 <p>至少保存：</p>
@@ -490,7 +491,8 @@ mp_port: 5556
 </code></pre>
 <p>该命令依赖当前版本提供 profiling 接口；生成路径需要对服务端可写。实际文件位置以日志为准。</p>
 <p>PD 模式中 Prefill 与 Decode 应按官方方法分别采集，不要把普通服务的采集命令当作完整 PD trace。</p>
-<p><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/developer_guide/benchmark_and_profiling.mdx">Benchmark 与 Profiling 指南</a></p>
+<p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/developer_guide/benchmark_and_profiling.mdx">Benchmark 与 Profiling 指南（固定到 SGLang <code>8f44124e60</code>）</a></p>
+
 <h3 id="92-分析顺序">9.2 分析顺序</h3>
 <ol>
 <li>GPU 空隙：CPU 调度、Tokenizer 或同步是否造成饥饿。</li>

@@ -223,7 +223,8 @@
 </tr>
 </tbody>
 </table></div>
-<p>维护旧系统时，要按已锁定的版本阅读旧指南。只改 Connector 名称不等于完成迁移：key 字段、L2 adapter 配置和 server 命令行开关都只属于新架构。两套架构里都有叫 <code>StorageManager</code> 的组件，引用时要说清它运行在哪个进程里。</p>
+<p>维护旧系统时，要按已锁定的版本阅读旧指南。迁移时只改 Connector 名称不够，只换 LMCache 版本、沿用旧配置也跑不起来。以 vLLM <code>dadf740edf</code> 搭配 LMCache <code>bcafb031</code> 为例，旧配置写的是 <code>kv_connector=LMCacheConnectorV1</code>。默认情况下，这个连接器在构造时导入 <code>lmcache.integration.vllm.vllm_v1_adapter</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector.py:88-106</code>），而新基线的 <code>lmcache/integration/vllm/</code> 目录里已经没有这个模块。如果打开 <code>use_native</code>，改走 vLLM 自带的旧适配层，这个文件顶部要导入 <code>lmcache.v1.cache_engine</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16</code>），新基线里同样没有它。按这两处导入语句和新基线的目录内容推断，两条路都会在引擎创建连接器时以 ImportError（ModuleNotFoundError）失败，而不会在运行中悄悄退化（未实际启动验证）。另一类问题不会报错：旧 YAML 中的 <code>remote_url: mooncakestore://…</code> 已经没有读取者，它对应的进程内后端已随 <code>lmcache/v1/storage_backend/</code> 一起删除。Mooncake 配置要改写进 <code>--l2-adapter</code> JSON，其中拼错的 Mooncake 字段，LMCache 也不会校验（见<a href="../lmcache/backend-contracts.html#6-lmcache-接-mooncake-时谁管什么">后端契约 6 节</a>）。key 字段和 server 命令行开关也都只属于新架构。两套架构里都有叫 <code>StorageManager</code> 的组件，引用时要说清它运行在哪个进程里。</p>
+
 <p><strong>重要的 L1/L2 命名差别</strong>：</p>
 <ul>
 <li>SGLang HiCache 常用：L1=GPU，L2=host，L3=外部 Mooncake。</li>
@@ -344,21 +345,25 @@
 <p>GPU 推理自然按层执行，而对象存储常希望把一页完整 KV 合并为少数大 I/O。<code>layer first</code>、<code>page first</code>、<code>page first direct</code> 等布局在 I/O 聚合、CPU↔GPU 传输粒度与重排成本间取舍。不要只看远端带宽而遗漏 layout 转换。</p>
 <p>详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/hicache-design.md">HiCache 设计</a>。</p>
 <h2 id="8-cacheblend非前缀复用为什么需要额外机制">8. CacheBlend：非前缀复用为什么需要额外机制</h2>
-<p>RAG 中常有可重复文档片段，但文档顺序、前面的 system prompt 或其他文档会改变。普通 prefix cache 只能保证相同完整前缀条件下的精确复用。</p>
-<p>CacheBlend 研究/实现的是复用预计算片段并选择性重算部分 token，使片段在新的上下文中结合。需要同时考虑跨片段 attention 影响、位置处理和质量评估；具体支持模型和算法选项应查当前 LMCache 文档。</p>
-<p><strong>不能回答成</strong>“Mooncake 把若干 KV 对象拼接起来，就能无损复用任意 RAG 文档”。Store 负责存 bytes，不能修复模型语义。</p>
-<p>评估 CacheBlend 至少有两条轴：</p>
-<ul>
-<li>性能：TTFT、节省的计算、重算比例、搬运成本。</li>
-<li>质量：目标任务准确率/检索问答指标、长上下文表现、不同文档顺序与边界的鲁棒性。</li>
-</ul>
-<p>入口：<a href="https://docs.lmcache.ai/kv_cache_optimizations/cacheblend.html">当前 CacheBlend 文档</a>；旧版参数保留在 <a href="https://docs.lmcache.ai/kv_cache_optimizations/blending.html">Blending</a>。</p>
+<p>RAG 请求里常有重复出现的文档片段，但文档的顺序、前面的 system prompt 或其他文档会变。普通前缀缓存只能在完整前缀都相同时做精确复用。同一段文档放到不同的前文之后，它的深层 KV 会变；只修正 RoPE 位置，也补不回缺失的跨片段注意力（机制见 <a href="../../../03-kv-cache/implementations/vllm/integration.html#85-cacheblend为什么单独讨论">vLLM 集成页 8.5 节</a>）。</p>
+<p>CacheBlend 的做法是：先复用各片段预先算好的 KV，再挑出一小部分 token 重新计算，让片段适应新的上下文。哪些 token 被选中、怎样选，见论文与官方文档；这里先把成本和质量拆成两本账。</p>
+<p><strong>成本账</strong>。设整段上下文全量 prefill 需要 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>full</mtext></msub></math>，加载片段 KV 需要 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math>，重算比例为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math>。在加载与重算不重叠、重算代价随 token 数线性增长的教学近似下：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>blend</mtext></msub><mo>&#8776;</mo><msub><mi>T</mi><mtext>load</mtext></msub><mo>+</mo><mi>r</mi><mo>&#215;</mo><msub><mi>T</mi><mtext>full</mtext></msub></math>
+</div>
+<p>代入一次，数字全部沿用<a href="../../kv-cache-storage.html#23-一个可以手算的映射例子">存储详解 2.3 节</a>的口径：上下文 8,192 token，即 1 GiB；全量 prefill 按教学值 20,000 token/s，需要 409.6 ms；按有效 25 GB/s 加载约 42.95 ms。取 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math> = 15%（教学取值，不是论文结论），<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>blend</mtext></msub></math> ≈ 42.95 + 0.15 × 409.6 = 104.39 ms，比全量 prefill 少约 305 ms。只看时间，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math> 要到 (409.6 − 42.95) ÷ 409.6 ≈ 89.5% 才不再划算。所以在常见设置下，决定 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math> 的不是成本，而是质量。线性近似会低估重算成本：被选中的 token 仍要对全部上下文做注意力，长上下文里每个 token 的重算代价高于平均 prefill 代价。</p>
+<p><strong>质量账</strong>。<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math> 越小越快，但与全量 prefill 的输出偏差可能越大。这条曲线依赖模型、任务、片段数量和片段边界，本库没有实测，论文给出的比例与质量数字本页也未核。评估时至少扫描几档 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math>（例如 0、5%、15%、30%、100%），在同一组任务上对比目标指标（准确率或检索问答指标）、长上下文表现，以及打乱文档顺序后的稳定性。100% 那一档就是全量 prefill，可以用作质量基线。</p>
+<p><strong>在新基线里怎样开启、失败时怎样退化</strong>。LMCache <code>bcafb031</code> 在 MP 模式下用 <code>lmcache server --engine-type blend</code> 打开 CacheBlend，并要求 <code>--supported-transfer-mode</code> 为 <code>lmcache_driven</code>（默认）或 <code>auto</code>（官方文档描述，<code>docs/source/kv_cache_optimizations/cacheblend.rst:9-20</code>、<code>docs/source/mp/configuration.rst:130-136</code>）。检索路径一旦无法为某个请求构建原生执行计划，就让这次检索失败，该请求退化为全量重算（<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:94-97</code>、<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:336-345</code>）。<code>--enable-segmented-prefix</code> 只对 blend 生效：L2 读取在前缀中段失败时，保留缺口之后已在 L1 的 chunk，只重算缺口本身，而不是从缺口处截断整个前缀（<code>docs/source/mp/configuration.rst:239-245</code>）。</p>
+<p><strong>不能回答成</strong>“Mooncake 把若干 KV 对象拼起来，就能无损复用任意 RAG 文档”。Store 只负责存字节，修复不了模型语义。</p>
+<p>入口：<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">新基线 CacheBlend 文档</a>；论文见<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">资料索引的核心论文</a>。旧版进程内参数保留在 <a href="https://docs.lmcache.ai/kv_cache_optimizations/blending.html">Blending</a>，只用于历史对照。</p>
 <h2 id="9-kv-cache-存储岗位最需要练的六个集成难点">9. KV Cache 存储岗位最需要练的六个集成难点</h2>
+<p>第三列给出最小实现顺序：先做出能保证正确的版本，再加性能优化。每一步都可以单独验证。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>难点</th>
 <th>要能描述的方案</th>
+<th>最小实现顺序</th>
 <th>失败时的可观测信号</th>
 </tr>
 </thead>
@@ -366,32 +371,38 @@
 <tr>
 <td>跨实例兼容性</td>
 <td>namespace、模型版本、dtype/layout、TP/PP、token hash</td>
-<td>“命中但输出错误”、形状/大小不匹配</td>
+<td>① 把模型 revision、LoRA、RoPE、dtype、TP/PP 和格式 ID 写进 key 或 namespace（<a href="../../kv-cache-storage.html#1-先写清系统契约">存储详解 1 节</a>的示例契约）；② 读取方比对格式 ID，不一致就按 miss 处理；③ 加一组“token 相同、LoRA 不同”的负例测试，结果必须是 miss</td>
+<td>“命中了但输出错误”、形状或大小不匹配</td>
 </tr>
 <tr>
 <td>对象生命周期</td>
 <td>GPU block 引用、L1 lock、Store lease、异步引用同时管理</td>
-<td>偶现损坏、非法访问、租约失败</td>
+<td>① 列出每块内存的所有者：GPU block、L1 对象、Store 副本、传输 buffer；② 为每个所有者写出“何时可以释放”的触发事件；③ 超时路径只隔离、不释放；④ 做故障注入：取消请求后，检查 buffer 在 drain 结束前不会被复用（<a href="../lmcache/mooncake-walkthrough.html#safe-reuse-design">联合链路 5.1 节</a>）</td>
+<td>偶现数据损坏、非法访问、租约失败</td>
 </tr>
 <tr>
 <td>预取与 deadline</td>
 <td>预取预算、连续前缀、部分完成、取消后 drain</td>
-<td>高命中低收益、P99 TTFT 上升</td>
+<td>① 先实现“有界等待，到期按已到达的连续前缀结算”；② 再加准入，限制在途字节上限；③ 最后才调预取的提前量。等待预算的量级见 <a href="#7-sglang-hicache另一条重要知识线">7 节</a>：HiCache 默认给 32,768 token 留 9 s，是网络下界的 42–335 倍</td>
+<td>命中率高但收益低、P99 TTFT 上升</td>
 </tr>
 <tr>
 <td>热点与路由</td>
 <td>本地副本、冷热选择、队列感知、限流</td>
-<td>单节点 NIC 打满、请求偏斜</td>
+<td>① 先在路由打分里加入源节点当前的在途读字节；② 只有超过阈值时才复制热点；③ 复制同样要走准入与淘汰（判据见<a href="../../../06-serving/cache-aware-scheduling.html#reuse-vs-load">缓存感知调度 4.3 节</a>）</td>
+<td>单节点网卡打满、请求分布偏斜</td>
 </tr>
 <tr>
 <td>缓存击穿</td>
 <td>同 key 在途合并、有限等待、失败恢复</td>
+<td>① 同一个 key 的在途请求合并：第一个 miss 的请求去算，后来的请求等它的结果，等待超过上限就自己算；② 写入用幂等 put，重复写不当作错误；③ 回源限速。不合并时，100 个并发请求同时 miss 同一个 8K 前缀，要花 100 × 0.4096 = 40.96 GPU·s；合并后只花 0.41 GPU·s</td>
 <td>GPU 同时重算、重复写、Master RPC 突增</td>
 </tr>
 <tr>
 <td>多层内存预算</td>
 <td>L1、segment、staging、GPU page 单独核算</td>
-<td>OOM、memlock 失败、反复淘汰/加载</td>
+<td>① 逐项列出每个配置按进程、按 rank 还是按整机生效；② 做一次加总（<a href="overview.html#6-副本放置与容量怎么理解">Mooncake 概览 6 节</a>的算例）；③ 启动时打印实际分配量与注册量，和加总结果对比</td>
+<td>OOM、memlock 失败、反复淘汰与加载</td>
 </tr>
 </tbody>
 </table></div>

@@ -214,7 +214,22 @@ output = u_new / l_new
 </code></pre>
 <p>融合减少 launch 和中间 IO，但可能增加寄存器压力、编译复杂度或限制形状。应该看端到端路径，不能只把 kernel 数量变少当作成功。</p>
 <h3 id="shape-决定效率">shape 决定效率</h3>
-<p>相同 FLOPs 的矩阵形状可能有不同 Tensor Core 利用、padding 和并行粒度。大 Prefill GEMM 的优化经验不能原样套到小 batch Decode。</p>
+<p>FLOPs 相同时，形状不同，瓶颈也会不同。下面用 H100 的 989 TFLOPS（BF16 稠密）和 3.35 TB/s 做两组对照。这些是推导值，不是实测；kernel 实际能达到多大比例，要用 Nsight Compute 看。</p>
+<pre><code class="language-text">一个 Prefill GEMM：M = 8,192（token），N = K = 4,096
+  FLOP = 2 × 8,192 × 4,096 × 4,096 ≈ 2.75e11
+  最少字节 = 2 B × (M·K + K·N + M·N) ≈ 1.68e8 B，算术强度 ≈ 1,638 FLOP/B
+  高于拐点 989e12 ÷ 3.35e12 ≈ 295 FLOP/B，受算力限制：≥ 0.278 ms
+
+同样的 FLOPs 拆成 1,024 个 Decode GEMM：每个 M = 8
+  每个都要把 4,096 × 4,096 的 BF16 权重读一遍：33,554,432 B，算术强度 ≈ 8 FLOP/B
+  每个 ≥ 33,554,432 ÷ 3.35e12 ≈ 10.0 μs，合计 ≈ 10.26 ms</code></pre>
+<p>计算量相同，后者却慢约 37 倍，因为瓶颈从算力变成了反复读取权重。这也是 Decode 要靠加大 batch 来提高算术强度的原因（推导见 <a href="../../gpu-kernel-basics.html#21-为什么-decode-受带宽限制">GPU 与 kernel 基础 2.1</a>）。</p>
+<p>即使都处在算力受限区，形状也会让利用率跳变。GEMM 通常把输出切成固定大小的 tile，每个 SM 一次算一个 tile，所有 tile 分成若干“波”依次执行。H100 SXM 有 132 个 SM（NVIDIA 规格）。设输出 tile 数为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi></math>：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>波数</mtext><mo>=</mo><mo>&#8968;</mo><mfrac><mi>T</mi><mn>132</mn></mfrac><mo>&#8969;</mo><mo>,</mo><mspace width="1em"/><mtext>SM 利用率</mtext><mo>=</mo><mfrac><mi>T</mi><mrow><mtext>波数</mtext><mo>&#215;</mo><mn>132</mn></mrow></mfrac></math>
+</div>
+<p>按 128 × 128 的 tile 计算：M = 512、N = 4,096 时有 4 × 32 = 128 个 tile，一波就能算完，利用率 128 ÷ 132 ≈ 97%。M 增加到 528，计算量只多 3.1%，但 tile 变成 ⌈528 ÷ 128⌉ × 32 = 160 个，需要两波，第二波只有 28 个 tile 在算，整体利用率降到 160 ÷ 264 ≈ 61%，耗时接近翻倍。这只是机制示意：cuBLAS/CUTLASS 会改变 tile 形状、使用 split-K 或 stream-K 来缓解，实际效果要按真实 shape 测量。</p>
+<p>所以，大 Prefill GEMM 的优化经验不能原样套用到小 batch 的 Decode 上。上线前，按真实请求的 shape 分布扫一遍，包括 batch、序列长度和 TP 切分后的 N/K。形状落到库没有调优的区间时，性能会突然下降一截，而不是平滑变化。</p>
 <h3 id="正确的优化顺序">正确的优化顺序</h3>
 <ol>
 <li>定义输入 shape/dtype/布局和数值要求。</li>
@@ -277,11 +292,13 @@ Y = X0W0 + X1W1
 <p>各卡计算部分和，再通过合适的归约通信得到结果。真实实现可能使用 All-Reduce 或与其他切分配合的 collective。</p>
 <p>这解释了为什么 TP 常在每层引入通信，而不是只在请求开始时交换一次数据。</p>
 <h3 id="pp-与-dp">PP 与 DP</h3>
-<p>PP 按层或阶段放在不同设备上；需要传 hidden states 并平衡各阶段。微批或不同请求可以流水，但单请求依赖不会消失，阶段不均也会产生等待。</p>
-<p>稠密 DP 复制完整模型副本、处理不同请求；可提高总吞吐和隔离性，单请求不会因此自动利用所有副本的算力。</p>
+<p>PP 按层或阶段把模型放到不同设备上，阶段之间只传 hidden states。以 70B 级模型（hidden 8,192、BF16）为例，每 token 16 KiB；一轮 8,192 token 的 Prefill 在每个阶段边界传 128 MiB，按 50 GB/s 约 2.68 ms。同样的 Prefill 如果做跨机 TP，要做 160 次 all-reduce，量级见<a href="../../framework-comparison.html#41-四种并行方式">框架对比 4.1</a>。这就是跨机时优先选 PP 的原因。</p>
+<p>PP 的代价有两处。第一，单个请求的依赖不会消失：请求要依次穿过所有阶段，PP 不会降低它的延迟。要让 p 个阶段都忙起来，流水线里必须同时有至少 p 个批；只有一个批时，每个阶段的利用率只有 1/p。第二，阶段可能不均。80 层按 45/35 切成两段时，整条流水线按慢的那一段的节拍运行，吞吐只有均分时的 40 ÷ 45 ≈ 89%。</p>
+<p>稠密 DP 复制完整的模型副本、各自处理不同请求，可以提高总吞吐和隔离性，但单个请求不会因此用上所有副本的算力。它的隐藏代价是显存和缓存都被分散了。8B 模型的 BF16 权重约 16 GB，四个副本共占 64 GB；TP4 只占 16 GB，多出的 48 GB 如果给 KV，按 128 KiB/token 约能多放 36.6 万 token，即 44 个完整的 8K 请求。前缀缓存也分散在四个副本上；路由不保证粘性时，一次追问落回同一副本的概率只有 1/4（<a href="../../component-selection.html#场景-b长文档多轮提问多个副本接入">组件选型场景 B</a>）。</p>
 <h3 id="ep-与上下文并行">EP 与上下文并行</h3>
-<p>MoE 用 router 选择 experts，EP 把 experts 分散到设备，token 需要 dispatch/combine。稀疏激活降低计算，不代表没有通信和负载倾斜。</p>
-<p>上下文并行沿 token/context 维度分摊 Attention 或 KV，长上下文下有价值，但需要对应的历史信息交换和归约。Prefill 与 Decode 支持模式不同，查看所选 backend。</p>
+<p>MoE 用 router 为每个 token 选出 top-k 个专家。EP 把专家分散到不同设备上，token 先 dispatch 到专家所在的卡，算完再 combine 回来。稀疏激活降低了计算量，但通信量按“token 数 × k × hidden”增长。<strong>教学假设</strong>（数值接近公开的 DeepSeek-V3 配置，本页未逐项核对）：hidden 7,168，k = 8，58 个 MoE 层，BF16；EP 跨 64 张卡，被选中的专家几乎都在别的卡上，约 (64−1)/64 ≈ 98% 的副本要出卡。一个 Decode 步中每卡有 128 个 token，每层 dispatch 的字节上界是 128 × 8 × 7,168 × 2 B ≈ 14 MiB，combine 也是同样的量；按每卡 50 GB/s 计，约 0.29 ms × 2 × 58 层 ≈ 34 ms，比同一步的计算还长。实际系统会用低精度 dispatch、按节点去重、机内 NVLink 转发，以及计算与通信重叠，把这一项压下去，具体做法本页未核。</p>
+<p>负载倾斜同样会直接变成时间：每一层都要等收到 token 最多的那张卡算完。最热的卡收到的 token 是平均值的 1.5 倍时，这一层的效率约为 1 ÷ 1.5 ≈ 67%。</p>
+<p>上下文并行沿 token/context 维度分摊 Attention 或 KV，长上下文下有价值，但需要相应的历史信息交换和归约。Prefill 与 Decode 支持的模式不同，查看所选 backend。</p>
 <h3 id="两个选择题">两个选择题</h3>
 <p><strong>8B 模型单卡放得下，四张卡要提高服务吞吐怎么办？</strong><br />
 先比较四个副本与 TP=4 等方案，在同资源和 SLO 下测量。副本避免层间 TP 通信，TP 可能降低单请求计算或释放每卡权重空间；不能只凭模型大小作最终结论。</p>
@@ -304,8 +321,9 @@ Y = X0W0 + X1W1
 <li>失败、取消与重算回退。</li>
 </ul>
 <h3 id="定量判断">定量判断</h3>
-<p>假设 Prefill 完成产生 1 GiB KV，网络理想吞吐为 50 GB/s，仅数据传输下界就约 21.5 ms。若应用对 TTFT 预算很紧，这笔开销不能忽略。</p>
-<p>逐层流水可能隐藏部分传输，但首层数据依赖和共享瓶颈仍在。总时间应分析关键路径，不是简单减掉一个“overlap 开关”的常数。</p>
+<p>假设 Prefill 完成后产生 1 GiB KV（8K token，示例模型 128 KiB/token）。按 400 Gbit/s 裸线速、十进制换算即 50 GB/s，数据传输的下界是 1,073,741,824 B ÷ 50 GB/s ≈ 21.47 ms。如果应用对 TTFT 预算很紧，这笔开销不能忽略。</p>
+<p>逐层流水能隐藏多少传输，取决于 <a href="../../../05-transfer/transport-and-lifetime.html#4-3-pipeline-fill-drain">05 搬运与就绪 4.3</a> 的五条前提是否成立。代入它的模型：把 Prefill 和传输看成两段流水，每层一块（n = 32）。8K Prefill 按 20,000 token/s 计为 409.6 ms，是瓶颈段；传输段是 21.47 ms。由 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>T</mi><mo>=</mo><msub><mi>t</mi><mi>max</mi></msub><mo>+</mo><mo>(</mo><mi>S</mi><mo>&#8722;</mo><msub><mi>t</mi><mi>max</mi></msub><mo>)</mo><mo>&#247;</mo><mi>n</mi></math> 得 409.6 + 21.47 ÷ 32 ≈ 410.3 ms，暴露在关键路径上的只有约 0.67 ms。反过来，如果前缀已经命中、本次只需算 256 个新 token（12.8 ms），而 D 侧没有这段前缀、仍要接收全部 1 GiB，那么不论怎样切块，总时间都不低于 21.47 ms，至少有 21.47 − 12.8 ≈ 8.67 ms 暴露出来。传输还会和同一张网卡上的缓存读取争用带宽（前提 ④）；实际能分到的带宽低于线速时，传输时间按比例放大。</p>
+<p>这个模型有一个前提：实现真的逐层发送。在 vLLM <code>dadf740edf</code> 上，<code>NixlConnector</code> 和 <code>MooncakeConnector</code> 的 <code>save_kv_layer</code> 都是空实现，注释写明不做逐层保存（<code>vllm/distributed/kv_transfer/kv_connector/v1/nixl/connector.py:323-335</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py:955-967</code>），交接在 Prefill 算完之后整段进行。使用这两个连接器时，21.47 ms 的线速下界会完整加到这条请求的 TTFT 上；重叠只发生在不同请求之间，即 P 在算下一条请求时，同时传上一条请求的 KV。</p>
 <p>比较共置与 PD 时固定总资源，报告 P:D 比例、网络和缓存节点成本。某方案减少 ITL 尖峰却降低低负载吞吐，也可以是合理取舍，但必须说明目标。</p>
 <p>详细的完成/回收流程见 <a href="../../../03-kv-cache/implementations/vllm/integration.html">KV 专题第 12～15 节</a>。上游固定版本资料：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/docs/features/disagg_prefill.md">PD</a>。</p>
 <h2 id="p8-量化与投机解码两种不同的加速思路">P8. 量化与投机解码：两种不同的加速思路</h2>

@@ -119,51 +119,59 @@
 <p>先决定要验证的问题、观察量和失败条件，再选实现及硬件。每个实验应能支持或推翻一个明确假设，而不只是证明服务启动成功。</p>
 <p>专家岗位的交付要求见<a href="../08-career/expert-interview-guide.html">能力总纲</a>，联合链路的关键验证点见<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake</a>。每个结果注明推导、模拟或实测。需要在真实 GPU/RDMA 环境中测量和做故障演练时，按<a href="measurement-and-drills.html">实测与故障演练</a>的步骤和模板记录。</p>
 <h2 id="1-按问题安排实验">1. 按问题安排实验</h2>
+<p>每个实验的结论，先标证据等级，再谈能推广到多远。本库用三级证据。<strong>推导</strong>是用公式或纸笔算出的量级，可以复算，但只在假设成立时成立。<strong>模拟</strong>是在 CPU 上跑的状态推演、玩具调度器或仿真，能检查逻辑和不变量，但给不出真实时延。<strong>实测</strong>是在目标硬件上测得的数字，要带上环境、版本和重复次数。同一个问题通常先推导、再模拟、最后实测；三者对不上的地方，就是下一个要查的问题。环境分四档：只有 CPU、单 GPU、单机多 GPU、多机 RDMA。下表按问题排顺序，每行给一个交付物样例，说明“做完”应该是什么样子。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
 <th>顺序</th>
 <th>要验证的问题</th>
 <th>最低环境</th>
-<th>交付物</th>
+<th>证据等级</th>
+<th>交付物样例</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>A</td>
 <td>缓存是否等价、前缀改变会怎样</td>
-<td>普通 CPU</td>
-<td>attention 等价和 hash 失配结果</td>
+<td>只有 CPU</td>
+<td>模拟</td>
+<td>每个位置都是 <code>cached_matches_full=True</code>；改动中间块后，块匹配结果为 <code>[True, False, False]</code>（<a href="implementations/vllm/walkthrough.html#实验-akv-与重算的等价关系">vLLM 实验 A、B</a>）</td>
 </tr>
 <tr>
 <td>B</td>
 <td>token/内存预算怎样影响执行</td>
-<td>普通 CPU</td>
-<td>调度推演和容量表</td>
+<td>只有 CPU</td>
+<td>推导 + 模拟</td>
+<td>预算 8 时 4 轮完成；加上 6 块 KV 容量的限制后变成 6 轮，C 被抢占一次，多算 6 个 token（<a href="implementations/vllm/walkthrough.html#实验-c2加上-kv-容量与抢占">实验 C2</a>）</td>
 </tr>
 <tr>
 <td>C</td>
 <td>对象何时完整、失败后如何处理</td>
-<td>适用的 Linux CPU/TCP 环境，或明确标注的状态推演</td>
-<td>读写校验、失败表和所有权图</td>
+<td>Linux CPU/TCP，或明确标注为状态推演</td>
+<td>实测（功能）</td>
+<td>两个进程打印相同的 SHA-256，reader 读到 1,048,576 字节；失败表里至少有一行“writer 退出后再读：记录是否读不到；读不到时，上层按未命中处理”（<a href="implementations/mooncake/labs.html#实验-blinux-tcp-双进程对象读写">Mooncake 实验 B</a>）</td>
 </tr>
 <tr>
 <td>D</td>
 <td>加载能否替代 Prefill</td>
-<td>兼容的 GPU 环境</td>
-<td>冷/热、短/长前缀对照与正确性证据</td>
+<td>单 GPU</td>
+<td>推导 → 实测</td>
+<td>先写预测：8K 前缀加载约 67 ms，重算约 410 ms；再报告冷/热 TTFT、引擎侧外部命中 token 数，以及输出的逐 token 对照（<a href="implementations/lmcache/labs.html#b1-mp-模式冷写与热读linuxgpu">LMCache B1</a>）</td>
 </tr>
 <tr>
 <td>E</td>
 <td>传输瓶颈在哪里</td>
-<td>对应网络和设备</td>
-<td>对象大小/并发曲线与分段时间</td>
+<td>对应的网络和设备，通常是多机 RDMA</td>
+<td>推导 → 实测</td>
+<td>“对象大小 × 并发”的吞吐与 P99 曲线，并标出“对象数 × 每对象开销”占总时间的比例（<a href="implementations/mooncake/labs.html#实验-cte-与-store-分层测量">Mooncake 实验 C</a>）</td>
 </tr>
 <tr>
 <td>F</td>
 <td>故障与过载是否放大影响</td>
-<td>相应多进程或多机环境</td>
-<td>退出、超时、取消、回源和恢复报告</td>
+<td>多进程或多机</td>
+<td>推导 → 实测</td>
+<td>缓存服务中断一次后：回源 token/s 的峰值、命中率回到稳态 90% 所需的时间，并与<a href="../06-serving/large-scale-cluster.html#51-缓存冷启动">冷启动估算</a>对照（<a href="measurement-and-drills.html#4-故障演练">故障演练</a>）</td>
 </tr>
 </tbody>
 </table></div>
@@ -173,7 +181,8 @@
 python 07-practice/cpu/inference_lab.py all
 </code></pre>
 <p><a href="cpu/inference_lab.py">脚本</a>只依赖标准库，包含 attention/KV 等价、链式前缀 hash、调度和容量四个教学实验。也可把 <code>all</code> 换成 <code>attention</code>、<code>prefix</code>、<code>schedule</code> 或 <code>capacity</code>。</p>
-<p>预期包括：每个 attention 位置缓存与重算一致；改变中间前缀后后续块也不匹配；调度不超过预算；示例模型为 128 KiB/token，8K token 为 1 GiB。脚本不实现真实引擎，也不测 GPU/RDMA 性能。</p>
+<p>预期结果包括：每个 attention 位置的缓存结果与重算一致；改变中间前缀后，后续块也不再匹配；调度不超过预算；示例模型为 128 KiB/token，8K token 为 1 GiB。最后一项来自 KV 容量公式：每 token 要存 K 和 V 两份，模型有 32 层、8 个 KV head，head 维度 128，BF16 每元素 2 字节，所以 2 × 32 × 8 × 128 × 2 = 131,072 B = 128 KiB；乘以 8,192 token，正好是 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mn>2</mn><mn>30</mn></msup></math> B = 1 GiB（推导见 <a href="../03-kv-cache/capacity-and-reuse.html#3-kv-容量公式">KV 容量公式</a>）。脚本里的分页例子按每块 16 token 计算，17 token 和 31 token 两条请求共占 4 块、64 个槽位。这是教学值；vLLM 新基线的默认块大小是 64，同样两条请求只占 2 块、128 个槽位。脚本不实现真实引擎，也不测 GPU/RDMA 性能。</p>
+
 <h2 id="3-再选择实现手册">3. 再选择实现手册</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -204,14 +213,14 @@ python 07-practice/cpu/inference_lab.py all
 <p>不需要把四份手册全部跑一遍。选一条最小链路，核对<a href="../08-career/references.html">版本与环境</a>，完成正确性和基线，再扩展变量。</p>
 <h2 id="4-每份报告都应包含">4. 每份报告都应包含</h2>
 <ol>
-<li>问题与假设：预期省掉哪段计算或等待。</li>
+<li>问题与假设：预期省掉哪段计算或等待，例如“远端加载 8K 前缀比重算快 50% 以上”。</li>
 <li>环境与负载：版本、模型、layout、并行方式、硬件、长度和到达模式。</li>
 <li>基线与单一变量：冷/热状态、容量、并发和其他开关保持可比。</li>
 <li>正确性与失败：失配、部分命中、超时或取消时如何避免错误消费。</li>
 <li>原始证据：运行命令、日志、指标、trace、重复次数和波动。</li>
-<li>结论与边界：在哪些条件成立，哪里退化，还有哪些未测。</li>
+<li>结论与边界：在哪些条件下成立，在哪里退化，还有哪些没有测。</li>
 </ol>
-<p>没有相应硬件时，容量计算、状态推演和实验设计仍是有效产物；结论注明“推导/模拟/未测”。项目验收和面试讲述见<a href="../08-career/interview-and-design.html">面试与系统设计</a>。</p>
+<p>本页只列这六项最低要求。完整的填写模板见<a href="measurement-and-drills.html#5-结果记录模板">实测与故障演练 §5</a>，它多了“与估算的差距”一栏。各实现手册在此基础上补充自己的字段：Mooncake 的<a href="implementations/mooncake/labs.html#实验记录模板">实验记录模板</a>要求单独写明唯一变量、字节校验和错误码，以及下一项能区分两种解释的实验；SGLang 的<a href="../08-career/implementations/sglang/assessment.html#5-实验报告模板">实验报告模板</a>分开记录 workload 与配置。写报告时选其中一份即可，不必四份都填。没有相应硬件时，容量计算、状态推演和实验设计仍是有效产物，结论要注明“推导/模拟/未测”。项目验收和面试讲述见<a href="../08-career/interview-and-design.html">面试与系统设计</a>。</p>
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

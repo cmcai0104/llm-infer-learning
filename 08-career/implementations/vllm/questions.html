@@ -211,7 +211,8 @@
 <h3 id="q42-lmcache-chunk-与-vllm-block-必须相同吗">Q42. LMCache chunk 与 vLLM block 必须相同吗？</h3>
 <p><strong>参考回答</strong>：不必须。block 是执行分配单位，chunk 是缓存/传输单位，一个 chunk 可以覆盖多个 blocks。它们需要满足模型 KV groups 的布局和对齐要求，某些 MP 版本会协商实际 chunk 大小。小 chunk 提升细粒度复用但元数据多，大 chunk 摊薄开销但可能浪费取回字节，需用实际负载选择。</p>
 <h3 id="q43-什么时候取回-kv-比重算更快">Q43. 什么时候取回 KV 比重算更快？</h3>
-<p><strong>参考回答</strong>：当 lookup、排队、远端 IO、网络、H2D、布局转换及同步的关键路径成本，小于被省掉的增量 Prefill 成本时，取回可能更快。还要考虑流水重叠、保存成本和负载变化。1 GiB 数据走 400 Gbit/s 单链路的理想下界约 21.5 ms，实际通常更高；如果重算只需几毫秒，不能因命中就盲目取回。</p>
+<p><strong>参考回答</strong>：当 lookup、排队、远端 IO、网络、H2D、布局转换及同步的关键路径成本，小于被省掉的增量 Prefill 成本时，取回可能更快。还要考虑流水重叠、保存成本和负载变化。1 GiB 数据走 400 Gbit/s 单链路，线速下界约 21.47 ms（1.074 GB ÷ 50 GB/s），实际通常更高；如果还要经主机内存做 H2D，按教学值 25 GiB/s 再加 40 ms，串行约 61.5 ms，理想流水时瓶颈反而落在 H2D 的 40 ms 上。如果重算只需几毫秒，不能因命中就盲目取回；若省下的是 8K token 的整段重算（按 20,000 token/s 约 409.6 ms），取回明显划算。两段账的完整模型见<a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">搬运与就绪 5.1</a>。</p>
+
 <h3 id="q44-命中率提高ttft-却变差怎么排查">Q44. 命中率提高，TTFT 却变差，怎么排查？</h3>
 <p><strong>参考回答</strong>：先确认命中分母和是否真的跳过计算；随后分解 lookup、取回队列、存储读取、网络、H2D、重排与等待。检查 chunk 过大、热点实例、CPU/GPU 带宽竞争及取消后残留。比较相同负载下禁用外部缓存、仅本地缓存和启用外部缓存的对照，找到真正收益区间。</p>
 <h3 id="q45-lookup-命中为什么不代表可立即执行">Q45. lookup 命中为什么不代表可立即执行？</h3>
@@ -276,7 +277,8 @@
 </tbody>
 </table></div>
 <h2 id="参考依据">参考依据</h2>
-<p>引擎与指标：资料索引 V1～V13；LMCache：L1～L11；Mooncake：M1～M6；分页、PD、KV 中心化架构和 CacheBlend：P1～P4。接口细节应以固定版本源码和官方文档为准。</p>
+<p>引擎与指标见<a href="references.html#2-vllm">资料索引 V1～V13</a>；LMCache 见 <a href="references.html#3-lmcache">L1～L11</a>；Mooncake 见 <a href="references.html#4-mooncake">M1～M6</a>；分页、PD、KV 中心化架构和 CacheBlend 的论文见 <a href="references.html#5-核心论文">P1～P4</a>。接口细节以固定版本源码和官方文档为准，当前基线见<a href="../../references.html#4-本次整理使用的源码基线">资料索引与版本基线 §4</a>。</p>
+
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>

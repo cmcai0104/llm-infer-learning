@@ -361,17 +361,6 @@
 
 <p>引用边界：这是<strong>厂商官方工程文档</strong>（抓取时为 v1.6.1），描述的是设计与默认值，不含任何性能测量——文档自己给的评估方法是用 <code>--router-mode random|round-robin</code> 与 KV 感知路由在自己的负载上对比。默认值（例如 <code>decode_active_request_weight = 0</code>）随版本可能变化，该页同时列出了从 v0.7.0 到 v1.6.1 的多个版本索引。</p>
 
-<!-- APPEND-ROW 06-serving/cache-aware-scheduling.html #source-evidence-heading -->
-<tr>
-<td>NVIDIA Dynamo 路由文档，<a href="https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/routing-concepts">docs.nvidia.com</a></td>
-<td>以块为统一单位的三项代价函数及各项定义；多级命中信用（设备 / 主机 / 磁盘 / 共享缓存）与 <code>overlap_score_credit_decay</code>、整项钳零；<code>decode_active_request_weight</code> 默认 0 为可选项；默认预填充负载全额计费到首个输出 token，<code>--router-prefill-load-model ais</code> 的最老请求时间锚点与锚点接任规则；<code>--router-track-output-blocks</code> 与 <code>nvext.agent_hints.osl</code> 的分数权重；打分前的硬过滤与 <code>router_temperature</code> 的 softmax 采样；实验性条件分离下的解码 worker 例外</td>
-<td>抓取时为 v1.6.1 的<strong>厂商官方文档</strong>，描述设计与默认值，<strong>页面内没有任何性能测量</strong>，其建议的评估方式是自行与 <code>random</code> / <code>round-robin</code> 对比；默认值随版本可能变化。本页把它与 Preble 的 <code>Cost = L + M + P</code> 对照时指出的三点差别（信用减免 vs 利用/探索硬切分、无淘汰机会成本项、信用区分介质）是<strong>本页的对照判断</strong>，不是文档的表述</td>
-</tr>
-<tr>
-<td>llm-d v1.0 精确前缀路由文档，<a href="https://llm-d.ai/docs/well-lit-paths/foundations/precise-prefix-cache-routing">llm-d.ai</a></td>
-<td>事件通路的具体形态：pod 以 ZMQ 绑定 <code>tcp://*:5556</code> 发布块分配/淘汰事件，router 每副本对每 pod 各装订阅者；路由前必须经 render 端点取精确 token ID（SGLang 用专设的 vLLM render 池），<code>--block-size</code>/<code>--page-size</code> 须与 <code>blockSizeTokens</code> 一致；只索引哈希覆盖连续 token 区间的全注意力类事件组，跳过滑窗组并计数；5559 端口重放最近 10,000 批事件，并发 ≤ 8、每次 2 秒 socket 超时、端到端 2 分钟、可续传；<strong>前缀命中不发任何事件</strong>，父块缺失的存储被静默丢弃，导致早于重放窗口的共享前缀及其全部延续缺席索引、直到被淘汰重存才恢复；SGLang 无重放缓冲；路由侧与服务器侧两个 token 占比指标的对照方法</td>
-<td>这是<strong>项目官方文档</strong>，描述配置与行为，不是实测报告；该页明确说性能基准不在本指南内。恢复行为<strong>绑定版本</strong>：需要 2026-10-13 合入 router 的三个改动，v0.11.0 的 router 重启后对热 pod 失明。快照预热（<code>snapshotSocketPort</code>）被标为<strong>实验性</strong>，依赖尚未进入 vLLM 正式发布的快照支持，导出时会短暂卡住引擎。文档描述的是 vLLM 与 SGLang 在该指南配置下的行为，本页未核对对应版本源码</td>
-</tr>
 <h2 id="live-migration">5. 迁移：让已经放错地方的请求还能换地方</h2>
 
 <p>路由只在请求到达时做一次决定，而输出长度事先不知道。于是会出现这种局面：集群空闲显存总量充足，但每台实例的空闲块都装不下一条新来的长 prompt——这是<strong>外部碎片</strong>，表现为长请求在队头长期阻塞。Llumnix（<a href="https://arxiv.org/pdf/2406.03243">arXiv 2406.03243</a>）的答案是把在途请求搬到别的实例。</p>
@@ -622,6 +611,16 @@
 <td>llm-d 博客，<a href="https://llm-d.ai/blog/kvcache-wins-you-can-see">llm-d.ai</a></td>
 <td>KVEvents 事件流与两层索引（<code>kvevents.Pool</code> 维护块哈希→pod/介质，<code>kvcache.Index</code> 维护 token 前缀→持有它的 pod）；亲和分必须与负载分组合而不能单独使用；元数据开销约 339 KB 的推算（45.7 GB × 8 = 365 GB、每块 128 token 约 8.6 MB、每块 8 字节哈希，比例超过 1,000,000:1）；8 pod / 16 张 H100、Qwen-32B、每实例 307,328 token KV、150 客户 × 6,000 token 共享上下文 + 每客户 5 并发 × 1,200 token、3→60 QPS、理想缓存需求约 73% 集群容量（约单 pod 的六倍）条件下的四策略结果（等待队列均值依次为 0.1、8.1、28.9、27.3），以及由 P90 TTFT 得出的 57 倍与 170 倍</td>
 <td>339 KB 是<strong>博客作者自己的推算</strong>，只含纯哈希，不含数据结构、锁与 RPC 缓冲（博客称高效实现下这部分微不足道）；本页复算得约 340 KB，差异来自显存池取整。倍数只属于上述负载：集群显存足够让单 pod 装下全部前缀、或请求无前缀重合时优势大幅收窄。表中 load- 与 random- 两行输出吞吐被记为同一数值，来源未解释，不可据此推论</td>
+</tr>
+<tr>
+<td>NVIDIA Dynamo 路由文档，<a href="https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/routing-concepts">docs.nvidia.com</a></td>
+<td>以块为统一单位的三项代价函数及各项定义；多级命中信用（设备 / 主机 / 磁盘 / 共享缓存）与 <code>overlap_score_credit_decay</code>、整项钳零；<code>decode_active_request_weight</code> 默认 0 为可选项；默认预填充负载全额计费到首个输出 token，<code>--router-prefill-load-model ais</code> 的最老请求时间锚点与锚点接任规则；<code>--router-track-output-blocks</code> 与 <code>nvext.agent_hints.osl</code> 的分数权重；打分前的硬过滤与 <code>router_temperature</code> 的 softmax 采样；实验性条件分离下的解码 worker 例外</td>
+<td>抓取时为 v1.6.1 的<strong>厂商官方文档</strong>，描述设计与默认值，<strong>页面内没有任何性能测量</strong>，其建议的评估方式是自行与 <code>random</code> / <code>round-robin</code> 对比；默认值随版本可能变化。本页把它与 Preble 的 <code>Cost = L + M + P</code> 对照时指出的三点差别（信用减免 vs 利用/探索硬切分、无淘汰机会成本项、信用区分介质）是<strong>本页的对照判断</strong>，不是文档的表述</td>
+</tr>
+<tr>
+<td>llm-d v1.0 精确前缀路由文档，<a href="https://llm-d.ai/docs/well-lit-paths/foundations/precise-prefix-cache-routing">llm-d.ai</a></td>
+<td>事件通路的具体形态：pod 以 ZMQ 绑定 <code>tcp://*:5556</code> 发布块分配/淘汰事件，router 每副本对每 pod 各装订阅者；路由前必须经 render 端点取精确 token ID（SGLang 用专设的 vLLM render 池），<code>--block-size</code>/<code>--page-size</code> 须与 <code>blockSizeTokens</code> 一致；只索引哈希覆盖连续 token 区间的全注意力类事件组，跳过滑窗组并计数；5559 端口重放最近 10,000 批事件，并发 ≤ 8、每次 2 秒 socket 超时、端到端 2 分钟、可续传；<strong>前缀命中不发任何事件</strong>，父块缺失的存储被静默丢弃，导致早于重放窗口的共享前缀及其全部延续缺席索引、直到被淘汰重存才恢复；SGLang 无重放缓冲；路由侧与服务器侧两个 token 占比指标的对照方法</td>
+<td>这是<strong>项目官方文档</strong>，描述配置与行为，不是实测报告；该页明确说性能基准不在本指南内。恢复行为<strong>绑定版本</strong>：需要 2026-10-13 合入 router 的三个改动，v0.11.0 的 router 重启后对热 pod 失明。快照预热（<code>snapshotSocketPort</code>）被标为<strong>实验性</strong>，依赖尚未进入 vLLM 正式发布的快照支持，导出时会短暂卡住引擎。文档描述的是 vLLM 与 SGLang 在该指南配置下的行为，本页未核对对应版本源码</td>
 </tr>
 </tbody></table></div>
 

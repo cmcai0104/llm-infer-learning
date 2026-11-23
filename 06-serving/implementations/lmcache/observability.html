@@ -129,7 +129,9 @@
 <tr><td>实际读取带宽</td><td>指定时间窗口内真正传输完成的数据字节</td><td>用“提交的字节数”或压缩前的逻辑大小冒充实际流量</td></tr>
 <tr><td>缓存成本</td><td>内存、SSD、网络、存储请求费用，减去省下的 GPU 计算</td><td>只看命中，不算写入和副本带来的流量</td></tr>
 </tbody></table></div>
-<p>平均命中率说明不了尾延迟。建议把请求按结果分开统计：冷启动、L1 命中、L2 命中、部分命中、查找超时、加载失败后重算；再按 prompt 长度、租户和并发度分组。生产监控里不要把原文、token 内容或不断增长的 request id 放进指标标签。</p>
+<p>平均命中率说明不了尾延迟。建议按结果把请求分开统计：冷启动、L1 命中、L2 命中、部分命中、查找超时、加载失败后重算；再按 prompt 长度、租户和并发度分组。生产监控里不要把原文、token 内容或不断增长的 request id 放进指标标签。</p>
+<p>“实际读取带宽”还要配一个和问题匹配的窗口。一次 1 GiB 的加载按 25 GB/s 只需 42.95 ms，这期间的速率是 25 GB/s；如果一分钟里只有 10 次这样的加载，1 分钟窗口的平均值是 10 × 1.074 GB ÷ 60 s ≈ 0.18 GB/s，相差约 140 倍。所以要分两种用法。判断链路是否打满、单次传输是否变慢时，看按次记录的分布：<code>lmcache_mp.l2_load_throughput</code> 按每个（请求，adapter）对记一个样本，值为“字节 ÷（完成时间 − 提交时间）”，包含 adapter 排队、网络和磁盘时间，不是纯传输速率，单位是十进制 GB/s（<code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:21-23</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:60-69</code>）。做容量趋势和告警时，才用 <code>rate()</code> 一类窗口平均，窗口取抓取间隔的 4 倍左右，例如 15 s 抓取配 1 分钟窗口。这是常见经验，不是官方规定；报告里要写明窗口长度。</p>
+
 
 <h3 id="11-新基线导出的指标名">1.1 这些定义对应到哪些真实指标</h3>
 <p>上面的定义要落地，就要知道 LMCache 实际导出了什么。MP 模式的指标统一使用 <code>lmcache_mp.</code> 前缀。到了 Prometheus 一侧，点号会变成下划线，counter 加 <code>_total</code>，histogram 加单位后缀，再加 <code>_sum</code>/<code>_count</code>/<code>_bucket</code>，例如 <code>lmcache_mp_l2_store_throughput_GB_per_second_sum</code>（官方文档 <code>docs/source/mp/observability/metrics.rst:38-42</code>，基线 <code>bcafb031</code>，下同）。抓取端点容易配错：<code>lmcache server</code> 的 <code>/metrics</code> 由 HTTP 前端在 <code>--http-port</code>（默认 8080）上提供，<strong><code>--prometheus-port</code> 会被它忽略</strong>；只有没有 HTTP 前端的入口（<code>python -m lmcache.v1.multiprocess.server</code>、<code>lmcache trace replay</code>）才使用 <code>--prometheus-port</code>（默认 9090）（<code>docs/source/mp/observability/metrics.rst:11-24</code>）。配置了 <code>--otlp-endpoint</code> 后会切换为推送模式。官方文档说明，此时这些入口都不再自己提供 <code>/metrics</code>，应改为抓取 OpenTelemetry Collector 的 Prometheus 出口（<code>docs/source/mp/observability/index.rst:95-97</code>、<code>docs/source/mp/observability/metrics.rst:886-889</code>）。文档明确写出“本地 <code>/metrics</code> 返回 404”的对象是 Coordinator（<code>docs/source/mp/observability/metrics.rst:35-36</code>）。<code>lmcache server</code> 在推送模式下访问本地 <code>/metrics</code> 时具体返回什么状态码，源码未核。另外，第一次 store/retrieve 之前，<code>/metrics</code> 是空的，先发送一些流量再查看（同文档 <code>docs/source/mp/observability/metrics.rst:22-24</code>）。</p>
@@ -179,6 +181,17 @@
   ├─ 命中用不上：前缀断了 / 某个组缺失 / rank 不齐 / APC 已经覆盖
   └─ Decode 慢：拷贝和计算抢带宽 / batch 过大 / 抢占</code></pre>
 <p><strong>估算 buffer 要多大</strong>：用 Little 定律，<code>在途数据量 ≈ 吞吐 × 平均停留时间</code>。例如持续 20 GiB/s 的输入，每份数据平均在 staging 里停 0.1 秒，平均就需要约 2 GiB staging。再给尾延迟、突发、已查找未分配的请求和双缓冲留余量。注意：无限排队不等于带宽变大。</p>
+<p>上面树里的五个分支，各有一个能把它和其他分支区分开的对照实验。思路都一样：只改一个条件，看哪一段时间跟着变。指标名见 1.1 节。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>分支</th><th>分辨实验</th><th>支持这个分支的现象</th></tr></thead>
+<tbody>
+<tr><td>查找慢</td><td>固定负载，只把并发翻倍；或者让同一批前缀用更大的 chunk，减少对象数</td><td>trace 中查找段随并发或对象数增长，而后端读取段不变；<code>lookups</code> 速率和查找耗时同时上升</td></tr>
+<tr><td>加载慢</td><td>对同一批前缀，先热读一遍（L1 命中）；再写入足够多的其他数据，逼出 L1 淘汰后重读（L2 路径）</td><td>只有 L2 路径变慢；<code>l2_load_throughput</code> 分布偏低。它包含 adapter 排队时间，要与后端自身的读延迟对照</td></tr>
+<tr><td>H2D 慢</td><td>排除网络变量：数据全在 L1 时测加载，再与 <a href="../../../07-practice/measurement-and-drills.html#31-h2d-与-d2h-带宽">实测 3.1</a> 测得的 pinned H2D 带宽对比</td><td>L1 命中时，加载段的速率仍远低于实测 H2D 带宽；nsys 里拷贝操作稀疏、分散</td></tr>
+<tr><td>命中用不上</td><td>同时记录 LMCache 的 <code>lookup_hit</code> 和引擎侧的 <code>vllm:external_prefix_cache_hits</code></td><td>LMCache 报命中，引擎侧外部命中却很少。可能原因：前缀被 APC 覆盖（LMCache MP 连接器只返回超出本地命中的部分，<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:790-794</code>）、组或 rank 不齐，或者前缀在 chunk 边界之前断开</td></tr>
+<tr><td>Decode 慢</td><td>在同一并发下开/关 LMCache 写回，只看 ITL P99</td><td>开写回时 ITL P99 变差、TTFT 不变：拷贝和 Decode 在抢 HBM/PCIe 带宽</td></tr>
+</tbody></table></div>
+
 
 <h2 id="4-常见优化和它们的代价">4. 常见优化和它们的代价</h2>
 <div class="table-scroll"><table>
@@ -192,6 +205,14 @@
 <tr><td>延迟卸载（Lazy offload）</td><td>不急着把将来未必用到的数据写出去</td><td>要和引擎的淘汰、抢占配合；不能等 page 被其他请求复用后才去读旧 KV。见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/lazy_offload.rst">Lazy offload</a></td></tr>
 <tr><td>缓存感知路由</td><td>把请求发到能复用最多内容的实例</td><td>应估算“排队 + 缺失部分的重算 + 加载传输”的总代价，而不是永远选择命中最长的实例。这是设计建议；目录可能过时，需要实际查找验证，并控制热点和租户公平</td></tr>
 </tbody></table></div>
+<h3 id="41-chunk-大小的两笔账">4.1 chunk 大小的两笔账</h3>
+<p>chunk 大小同时影响两笔账，而且方向相反。第一笔是控制面：对象数 = 前缀 token 数 ÷ chunk，再乘以 rank 数；如果后端还按层拆，还要再乘层数。以 8B 示例模型、TP1、8K 前缀、chunk 256 为例，共 32 个对象；每对象的控制面开销按 20 μs 计，合计 0.64 ms，只占 1 GiB 按 25 GB/s 的字节时间 42.95 ms 的 1.5%。同样的数据如果被后端按 32 层拆开，就是 1,024 个对象、20.48 ms，接近字节时间的一半。05 的 S0 例子里，按层拆分让控制面下限从 20.48 ms 变成 1,638.4 ms（<a href="../../../05-transfer/transport-and-lifetime.html#3-2-control-plane-rate">搬运与就绪 3.2</a>）。</p>
+<p>第二笔是复用粒度。LMCache 的查找按 chunk 对齐计数（1.2 节 <code>lookup_requested</code> 的口径），按这个口径推断，不满一个 chunk 的部分不能复用，要重算。如果前缀长度是随机的，每个请求平均有半个 chunk 要重算：chunk 256 时是 128 token，按每 token 50 μs 约 6.4 ms；chunk 1,024 时是 512 token，约 25.6 ms。前缀在中途分叉时差距更大。比如在第 5,000 个 token 处分叉，chunk 256 能复用 19 个 chunk（4,864 token），chunk 1,024 只能复用 4 个（4,096 token），后者要多重算 768 个 token，约 38.4 ms。</p>
+<p>所以，调大 chunk 有两个前提：控制面确实是瓶颈，即“对象数 × 每对象开销”超过字节时间的约 10%；负载的前缀又足够长、分叉点不多。LMCache 的 256 是最小值，启动时可能按引擎的块大小向上协商（<a href="../../../03-kv-cache/implementations/lmcache/internals.html#4-key-chunk-和-group">LMCache 内核 §4</a>），实际值以启动日志为准。</p>
+<h3 id="42-逐层加载的收益上限与当前基线">4.2 逐层加载：收益上限，以及当前基线的实际情况</h3>
+<p>逐层加载的收益来自把“取第 i+1 层”和“算第 i 层”重叠起来。用 05 的流水模型（<a href="../../../05-transfer/transport-and-lifetime.html#4-3-pipeline-fill-drain">搬运与就绪 4.3</a>）计算上限：8K 前缀已经在 L1，1 GiB 按 H2D 50 GB/s 需要 21.47 ms；本次只算 512 个新 token，约 25.6 ms；固定开销 3 ms。串行执行是 3 + 21.47 + 25.6 ≈ 50.1 ms。按 32 层逐层重叠时，计算段是瓶颈，总时间约 3 + 25.6 + 21.47 ÷ 32 ≈ 29.3 ms，最多省约 20.8 ms。也就是说，最多只能省掉较短的那一段。新 token 越少、计算段越短，能藏进计算里的传输就越少。</p>
+<p>在 vLLM <code>dadf740edf</code> + LMCache MP 上，目前拿不到这份收益。<code>LMCacheMPConnector</code> 的 <code>wait_for_layer_load()</code> 和 <code>save_kv_layer()</code> 都直接返回，保存放在前向结束时的 <code>wait_for_save()</code> 里完成（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:596-645</code>）。由于 <code>wait_for_layer_load()</code> 不做逐层等待，这个连接器没有“第 i 层的 KV 到了就开始算第 i 层”的路径。异步加载时，请求要等加载完成上报之后才进入前向（<a href="../../../07-practice/implementations/vllm/walkthrough.html#l6-参考答案">vLLM 实验 L6 参考答案第 4 条</a>），重叠只发生在这条请求和其他请求之间。表中“逐层加载”一行描述的是机制本身；评估时，先确认所用 connector 确实实现了逐层接口。</p>
+
 
 <h2 id="5-故障怎么处理">5. 故障怎么处理</h2>
 <div class="table-scroll"><table>
@@ -217,7 +238,12 @@
 
 <h2 id="6-上生产前的检查">6. 上生产前的检查</h2>
 <p><strong>安全与隔离</strong>：KV 中可能带有敏感的上下文信息。至少要设计模型和租户命名空间、服务身份认证、网络访问控制、加密要求、数据保留与删除、审计，以及防止跨租户命中造成侧信道泄露。<code>cache_salt</code> 能隔离 key；但如果谁都能冒用别人的 salt，它就不是访问控制。它同时也是指标标签，抓取侧要按 1.2 节的说明控制基数。</p>
-<p><strong>资源预算</strong>：内存要计算 <code>resident + staging + 在途传输 buffer + 分配器和注册开销 + 运行时 + 余量</code>；磁盘要计算副本、临时文件和写放大。用文件后端测试时，要注明操作系统 page cache 的状态。</p>
+<p><strong>资源预算</strong>：MP server 所在主机的内存要计算 <code>resident + staging + 在途传输 buffer + 分配器和注册开销 + 运行时 + 余量</code>；磁盘要计算副本、临时文件和写放大。用文件后端测试时，要注明操作系统 page cache 的状态。前两项都在 L1 之内，由 <code>--l1-size-gb</code> 决定；后几项在 L1 之外。L1 的大小有一条可以算出来的下限：淘汰线程每秒轮询一次，用量达到水位 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>w</mi></math> = 0.8 才触发（5.1 节），两次轮询之间写进来的数据，必须放得进水位以上的余量：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mo>(</mo><mn>1</mn><mo>&#8722;</mo><mi>w</mi><mo>)</mo><mo>&#215;</mo><msub><mi>C</mi><mtext>L1</mtext></msub><mo>&#8805;</mo><msub><mi>r</mi><mtext>写入</mtext></msub><mo>&#215;</mo><msub><mi>t</mi><mtext>轮询</mtext></msub></math>
+</div>
+<p><strong>教学假设</strong>：写入速率 20 GiB/s，与第 3 节同一量级。代入得 L1 ≥ 100 GiB；否则突发时会出现分配失败，计入 <code>l1_allocation_failure</code>。staging 在 L1 之内：第 3 节按 Little 定律算出的平均值约 2 GiB，预取准入把它限制在 0.5 × L1 = 50 GiB 附近（放行后可以短暂超出，见 5.1 节）。L1 之外还要加三项：adapter 自己的传输缓冲，例如 Mooncake 客户端注册的本地缓冲，按所用配置核对（本页未核默认值，这里设为 8 GiB）；MP server 进程本身的常驻内存，以实测 RSS 为准（这里设为 4 GiB）；以及 10% 余量。合计 (100 + 8 + 4) × 1.1 ≈ 123 GiB。开启 hugepage 时，配置阶段会检查 2 MiB 大页池能否放下整块 L1（<code>lmcache/v1/distributed/config.py:203-236</code>）。开启惰性分配时，初始只分配 20 GiB（<code>lmcache/v1/distributed/config.py:246-253</code>），刚启动时的 RSS 会低估最终占用，预算要按配置的 L1 大小来算。</p>
+
 <p><strong>最低检查清单</strong>：</p>
 <ul>
 <li>用固定版本验证运行时和二进制兼容性、Connector 的实际加载来源，以及模型/布局/组是否受支持。</li>
@@ -232,7 +258,7 @@
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先把指标定义清楚">1. 先把指标定义清楚</a><a class="level-3" href="#11-新基线导出的指标名">1.1 这些定义对应到哪些真实指标</a><a class="level-3" href="#12-四条反直觉的口径">1.2 四条容易读反的指标</a><a class="level-2" href="#2-实验按阶梯一步一步做">2. 实验按阶梯一步一步做</a><a class="level-2" href="#3-慢在哪里怎样拆">3. 慢在哪里，怎样拆</a><a class="level-2" href="#4-常见优化和它们的代价">4. 常见优化和它们的代价</a><a class="level-2" href="#5-故障怎么处理">5. 故障怎么处理</a><a class="level-3" href="#51-背压加在哪一侧">5.1 背压实际加在哪一侧</a><a class="level-2" href="#6-上生产前的检查">6. 上生产前的检查</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先把指标定义清楚">1. 先把指标定义清楚</a><a class="level-3" href="#11-新基线导出的指标名">1.1 这些定义对应到哪些真实指标</a><a class="level-3" href="#12-四条反直觉的口径">1.2 四条容易读反的指标</a><a class="level-2" href="#2-实验按阶梯一步一步做">2. 实验按阶梯一步一步做</a><a class="level-2" href="#3-慢在哪里怎样拆">3. 慢在哪里，怎样拆</a><a class="level-2" href="#4-常见优化和它们的代价">4. 常见优化和它们的代价</a><a class="level-3" href="#41-chunk-大小的两笔账">4.1 chunk 大小的两笔账</a><a class="level-3" href="#42-逐层加载的收益上限与当前基线">4.2 逐层加载：收益上限，以及当前基线的实际情况</a><a class="level-2" href="#5-故障怎么处理">5. 故障怎么处理</a><a class="level-3" href="#51-背压加在哪一侧">5.1 背压实际加在哪一侧</a><a class="level-2" href="#6-上生产前的检查">6. 上生产前的检查</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -217,21 +217,42 @@
 <div class="table-scroll"><table>
 <thead><tr><th>方式</th><th>切什么</th><th>通信</th><th>适合</th><th>主要问题</th></tr></thead>
 <tbody>
-<tr><td>TP 张量并行</td><td>每层的权重矩阵</td><td>每层 all-reduce，频繁且在关键路径上</td><td>单卡放不下、需要降低单请求延迟；机内 NVLink</td><td>跨机做 TP 通信代价很高</td></tr>
-<tr><td>PP 流水线并行</td><td>按层分段</td><td>段与段之间传激活，量小</td><td>模型特别大、跨机部署</td><td>流水线气泡；单请求延迟不降</td></tr>
+<tr><td>TP 张量并行</td><td>每层的权重矩阵</td><td>每层 2 次 all-reduce，在关键路径上（量级见下）</td><td>单卡放不下、需要降低单请求延迟；机内 NVLink</td><td>跨机做 TP 通信代价很高</td></tr>
+<tr><td>PP 流水线并行</td><td>按层分段</td><td>段与段之间传激活，每个阶段边界每轮只传一次</td><td>模型特别大、跨机部署</td><td>流水线气泡；单请求延迟不降</td></tr>
 <tr><td>DP 数据并行</td><td>不切模型，复制多份</td><td>推理时几乎没有</td><td>提高总吞吐</td><td>每份都要完整权重；前缀缓存分散在各副本</td></tr>
 <tr><td>EP 专家并行</td><td>MoE 的专家</td><td>每个 MoE 层两次 all-to-all</td><td>大 MoE 模型</td><td>负载不均、网络敏感、故障影响面大</td></tr>
 </tbody></table></div>
+<p>“跨机做 TP 很贵”这个结论可以算出来。TP 的通信来自 Row Parallel 线性层：注意力的输出投影和 MLP 的下投影各做一次 all-reduce，把各卡的部分和加起来。在 vLLM 中，<code>RowParallelLinear</code> 在 <code>reduce_results</code> 为真且 TP &gt; 1 时调用 <code>tensor_model_parallel_all_reduce</code>（<code>vllm/model_executor/layers/linear.py:1877-1878</code>）；Llama 中的两处调用见 <code>vllm/model_executor/models/llama.py:103-110</code>、<code>vllm/model_executor/models/llama.py:175-180</code>。每次 all-reduce 的消息大小 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>S</mi></math> 是“本轮 token 数 × hidden × 元素字节”。环形 all-reduce 由 reduce-scatter 和 all-gather 两步组成，每张卡在每一步发出 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mi>N</mi><mo>&#8722;</mo><mn>1</mn><mo>)</mo><mo>/</mo><mi>N</mi></math> 份消息，再加上每次操作的固定延迟 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>&#945;</mi></math>：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>B</mi><mtext>每卡发出</mtext></msub><mo>=</mo><mfrac><mrow><mn>2</mn><mo>(</mo><mi>N</mi><mo>&#8722;</mo><mn>1</mn><mo>)</mo></mrow><mi>N</mi></mfrac><mo>&#215;</mo><mi>S</mi><mo>,</mo><mspace width="1em"/><msub><mi>T</mi><mtext>AR</mtext></msub><mo>&#8776;</mo><mi>&#945;</mi><mo>+</mo><mfrac><msub><mi>B</mi><mtext>每卡发出</mtext></msub><mi>v</mi></mfrac></math>
+</div>
+<p><strong>教学假设</strong>：70B 级稠密模型，hidden 8,192，80 层，BF16，TP8；机内有效带宽 300 GB/s；跨机时每卡一张 400 Gbit/s 网卡，即 50 GB/s；每次 all-reduce 的固定延迟机内 5 μs、跨机 25 μs。这些都是假设值。NCCL 实际选用环形、树形还是分层算法，以及能达到的带宽，以 nccl-tests 实测为准。</p>
+<pre><code class="language-text">每 token 每次 all-reduce：8,192 × 2 B = 16 KiB；每次前向 80 × 2 = 160 次
+每卡发出量 = 2 × (8 − 1) ÷ 8 × S = 1.75 × S
+
+Prefill 8,192 token：S = 128 MiB，每卡发 224 MiB（234,881,024 B）；大消息下固定延迟 α 占比不到 1%，此处略去
+  机内：234,881,024 ÷ 300 GB/s ≈ 0.78 ms，× 160 ≈ 125 ms
+  跨机：234,881,024 ÷ 50 GB/s  ≈ 4.70 ms，× 160 ≈ 752 ms
+  对照：每卡计算 2 × 70e9 × 8,192 ÷ 8 ≈ 1.43e14 FLOP，989 TFLOPS 峰值下 ≈ 145 ms
+
+Decode batch 64：S = 1 MiB，每卡发 1.75 MiB（1,835,008 B）
+  机内：(6.1 μs + 5 μs) × 160 ≈ 1.78 ms
+  跨机：(36.7 μs + 25 μs) × 160 ≈ 9.87 ms
+  对照：每卡读权重 140 GB ÷ 8 ÷ 3.35 TB/s ≈ 5.22 ms</code></pre>
+<p>机内 TP 的通信和计算处在同一量级，还可以靠重叠和更快的 NVLink 继续压缩。跨机之后，Prefill 的通信时间约为峰值计算时间的 5 倍；Decode 每步从约 7.0 ms 变成约 15.1 ms，而且多出来的主要是“固定延迟 × 160 次”，加带宽也省不掉。所以跨机时通常改用 PP 或 DP。PP 在每个阶段边界每轮只传一次 hidden states：8,192 token 是 128 MiB，按 50 GB/s 约 2.68 ms。PP、DP、EP 的量级见 <a href="implementations/vllm/performance-and-parallelism.html#pp-与-dp">vLLM 性能与并行 P6</a>。</p>
 <h3 id="42-pd-分离与混合部署">4.2 PD 分离与混合部署</h3>
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>混合部署 + chunked prefill</th><th>PD 分离</th></tr></thead>
 <tbody>
-<tr><td>Decode 受 Prefill 干扰</td><td>有，但被切块后变小</td><td>几乎没有</td></tr>
-<tr><td>额外开销</td><td>无</td><td>每个请求传一次 KV，需要高速网络</td></tr>
-<tr><td>扩缩容</td><td>整体扩缩</td><td>Prefill 池、Decode 池分别扩缩，可用不同硬件</td></tr>
+<tr><td>Decode 受 Prefill 干扰</td><td>仍然有，但每轮只混入预算内的 Prefill token。组件选型场景 C 中每轮放 900 个，ITL 能守住 50 ms</td><td>计算上没有；D 侧仍要接收交接写入</td></tr>
+<tr><td>额外开销</td><td>不是零。TTFT 变长：场景 C 中 32K prompt 的 TTFT 从 1.64 s 变成 1.85 s。后面的 chunk 要重读前面 chunk 的 KV：37 个 chunk 共重读约 599,400 token、约 73 GiB 的 HBM，按 3.35 TB/s 约 23 ms</td><td>每个请求要传一次 KV：32K 为 4 GiB，按 25 GB/s 约 172 ms；交接完成前，P、D 两侧各占一份显存</td></tr>
+<tr><td>扩缩容</td><td>整体扩缩</td><td>Prefill 池、Decode 池分别扩缩，可用不同硬件；配比调法见<a href="large-scale-cluster.html#42-pd-配比怎样调">万卡集群 4.2</a></td></tr>
 <tr><td>复杂度</td><td>低</td><td>高：路由、传输、故障处理都更复杂</td></tr>
-<tr><td>适合</td><td>中小规模、输入不太长</td><td>大规模、长输入、对 ITL 的 P99 要求严格</td></tr>
+<tr><td>适合</td><td>中小规模、输入不太长，或只有一个实例、没有高速互联</td><td>大规模、长输入、对 ITL 的 P99 要求严格</td></tr>
 </tbody></table></div>
+<p>本页定位：这里只给对比结论。分块预填充的两难和重复读见 <a href="../05-transfer/pd-handoff.html#1-2-chunked-prefill">PD 交接 1.2</a>，逐层交接的阈值见<a href="../05-transfer/pd-handoff.html#2-3-layerwise">同页 2.3</a>，完整数字算例见<a href="component-selection.html#场景-c长-prefill-使生成中的用户卡顿">组件选型场景 C</a>。</p>
+<p>还有一条与实现有关的事实。在 vLLM <code>dadf740edf</code> 上，<code>NixlConnector</code> 和 <code>MooncakeConnector</code> 都不做逐层保存，<code>save_kv_layer</code> 与 <code>wait_for_layer_load</code> 都是空实现（<code>vllm/distributed/kv_transfer/kv_connector/v1/nixl/connector.py:323-335</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py:955-967</code>）。交接在 Prefill 算完之后整段进行：Nixl 由 D 拉取，Mooncake 由 P 推送（<code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py:975-979</code>）。因此场景 C 中，适用于这两个连接器的只有“整段算完再交接”的 1.81 s；逐层重叠得到的 1.65 s，需要支持逐层发送的实现才能达到。</p>
+<p>PD 在两种情况下会退化。第一，PD 的 TTFT 代价随 prompt 长度线性增长，而 prompt 较短时 chunked prefill 本来就没什么干扰需要消除，这时 PD 得不偿失。第二，网络被缓存读取或 MoE 通信挤占时，交接时间按实际可用份额放大。例如 4 GiB 在只剩 5 GB/s 的带宽上要约 859 ms，这时 PD 的 TTFT 会比 chunked prefill 更差。交接失败后 D 侧报错还是重算，见 <a href="../05-transfer/pd-handoff.html#5-1-load-failure-policy">PD 交接 5.1</a>。</p>
 <h3 id="43-sglang-hicache-与-lmcache">4.3 SGLang HiCache 与 LMCache</h3>
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>HiCache</th><th>LMCache</th></tr></thead>

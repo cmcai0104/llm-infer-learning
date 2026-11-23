@@ -195,6 +195,20 @@ git rev-parse HEAD
 <p><code>decode_steps_left</code> 表示后续还需执行几次 Decode forward，不是从 prompt 开始的总输出数；末次 Prefill 产生首输出的概念已经分开。</p>
 <p>本实验没有 KV 容量、抢占、优先级、外部加载和异步状态，是理解 budget 的模型，不是 vLLM 调度器副本。</p>
 <p><strong>修改练习</strong>：把预算从 8 改成 2，预测 C/D 的 Prefill 会怎样等待，再运行核对。解释为什么高优先级 Decode 持续到来时，需要考虑公平性。</p>
+<h3 id="实验-c2加上-kv-容量与抢占">实验 C2：加上 KV 容量与抢占（手算）</h3>
+<p>实验 C 没有容量约束，而 L3 题 4 又回到了块，这里把两者接起来。仍用实验 C 的四个请求和每轮 8 个 token 的预算，再加三条<strong>教学设定</strong>。第一，每块 4 个 token，KV 池共 6 块。第二，开始时 A 已有 7 个 token 的 KV，占 2 块，第 2 块还空 1 格；B 已有 4 个，占 1 块，已满。第三，每算一个 token（Prefill 或 Decode）就多存一个 token 的 KV。前缀缓存不开。块不够时，按 vLLM 的 fcfs 规则处理：从运行队列末尾抢占一个请求，释放它的全部块，把已算进度清零，放回等待队列队首；只要这一轮发生过抢占，就不再从等待队列接纳新请求（<code>vllm/v1/core/sched/scheduler.py:904-912</code>、<code>vllm/v1/core/sched/scheduler.py:947-958</code>、<code>vllm/v1/core/sched/scheduler.py:1030</code>、<code>vllm/v1/core/sched/scheduler.py:1814-1857</code>）。</p>
+<pre><code class="language-text">轮1：A decode（7→8，不用新块），B decode（4→5，+1 块），C prefill 6（+2 块）
+     已用 2+2+2 = 6 块，空闲 0；与实验 C 相同
+轮2：A decode 需要第 3 块，没有空闲 → 抢占队尾的 C，释放 2 块，C 进度清零、回到等待队首
+     A 拿到 1 块；B decode（5→6，不用新块）；本轮有抢占，D 不接纳
+     B 的 2 次 Decode 完成，轮末释放 2 块 → 空闲 3
+轮3：A decode（9→10）；C 从头 prefill 7（预算 8−1，+2 块，空闲 1）；预算用完，D 继续等
+     A 的 3 次 Decode 完成，轮末释放 3 块 → 空闲 4
+轮4：C prefill 3（10 个 token 需 3 块，+1 块）；D prefill 2（+1 块）；剩余预算 3
+轮5：C decode（10→11），D decode（2→3）；D 完成，释放 1 块
+轮6：C decode（11→12）；C 完成</code></pre>
+<p>和实验 C 相比，总轮数从 4 变成 6。C 在第 1 轮算的 6 个 token 白算了：Prefill 一共算了 6 + 7 + 3 + 2 = 18 个 token，比没有容量限制时的 12 个多 50%。D 在第 2 轮到达，它的 Prefill 从第 2 轮推迟到第 4 轮。原因不是预算不够，而是第 2 轮发生了抢占，第 3 轮的预算又被 C 用完。如果开启前缀缓存，C 已装满的第 1 块（4 个 token）带有 hash，被抢占后回到空闲队列；只要它还没被重新分配，C 重新准入时仍可能命中这 4 个 token，少算一部分。可以把这一条加进去，再推一遍。这仍是手算模型，真实调度器还有 chunked prefill 的长度上限、异步调度和优先级策略等细节；对照源码时，从上面四处入口开始读。</p>
+
 <h3 id="实验-d容量与传输下界">实验 D：容量与传输下界</h3>
 <p>预期关键结果：</p>
 <pre><code class="language-text">每 token KV：128 KiB
@@ -273,6 +287,8 @@ PY
 </code></pre>
 <p>这是原始文本 completion 的学习例子。对 instruction/chat 模型，要理解其模板，并使用匹配的消息渲染方式；不要把未应用模板的质量当作模型最终能力。</p>
 <p>验收：能加载、两条请求都完成、记录实际输出长度和配置。<code>temperature=0</code> 有利于排除采样随机性，但不保证跨所有 batch/backend 的结果逐 token 完全相同。</p>
+<p><strong>预期输出判据</strong>：两条请求都打印出文本之外，启动日志里还应有一行 KV 容量（<code>vllm/v1/core/kv_cache_utils.py:1123-1141</code>），格式为 <code>GPU KV cache size: N tokens, Maximum concurrency for 2,048 tokens per request: X.XXx</code>，其中 N 约等于 X × 2,048。先自己预测 N，再看日志。<strong>教学假设</strong>：8B 级模型，每 token 128 KiB，BF16 权重约 16.06 GB，即 14.96 GiB；显卡报告的总显存为 79 GiB，<code>gpu_memory_utilization=0.8</code>，预算是 63.2 GiB（这个比例是本实例可用的总显存份额，<code>vllm/config/cache.py:217-223</code>）；激活峰值、CUDA Graph 等非 KV 占用设为 3 GiB。这样可给 KV 的约为 63.2 − 14.96 − 3 = 45.24 GiB，即 45.24 × 8,192 ≈ 37.1 万 token，最大并发约 37.1 万 ÷ 2,048 ≈ 181 倍。日志值与预测相差 10% 以内算对上。相差更多时，先查非 KV 占用（profile 得到的峰值）和模型实际的 KV head 数，而不是改利用率去凑数。</p>
+
 <h2 id="l5-服务与一组可复现的压测">L5. 服务与一组可复现的压测</h2>
 <p>选择支持至少相应上下文长度的小模型；以下参数是学习起点，不是通用最优配置。</p>
 <p>终端 A：</p>
@@ -298,6 +314,16 @@ mkdir -p study-results
     --save-result --result-dir study-results
 </code></pre>
 <p>这些参数已在当前 CLI 源码中核对，但未做 GPU 执行验证。200 个请求用于起步检查；严肃分析 P99 需更充分的样本、时间窗口和重复实验。</p>
+<p><strong>预期输出判据</strong>：压测结束时会打印 <code>Serving Benchmark Result</code> 段（<code>vllm/benchmarks/serve.py:1230-1287</code>）。先按下面的量级核对；对不上时，先查发送端和配置，再谈性能。</p>
+<pre><code class="language-text">Successful requests:            200
+Failed requests:                0
+Request rate configured (RPS):  2.00
+Benchmark duration (s):         约 100（泊松到达，200 个请求的发送时长约 100 ± 7 s，再加最后一个请求的耗时）
+Total input tokens:             约 25,600（200 × 128；随机 token 经解码再编码，可能略有偏差）
+Total generated tokens:         25,600（200 × 128，因为用了 --ignore-eos 且 --random-range-ratio 0）
+Request throughput (req/s):     接近 2；明显低于 2，说明服务跟不上到达速率</code></pre>
+<p>默认 <code>--burstiness 1.0</code> 就是泊松到达（<code>vllm/benchmarks/serve.py:1773-1782</code>）。想让输出里多一行 <code>Request goodput (req/s)</code>，可以加上 <code>--goodput ttft:500 tpot:50</code> 这类 SLO，单位是 ms（<code>vllm/benchmarks/serve.py:1886-1894</code>、<code>vllm/benchmarks/serve.py:1252-1257</code>），口径与 L3 题 5 相同。用 Little 定律还能核对 <code>Peak concurrent requests</code> 的量级。若 TTFT 约 50 ms、TPOT 约 10 ms（教学假设），每个请求停留约 0.05 + 127 × 0.01 ≈ 1.32 s，平均在途约 2 × 1.32 ≈ 2.6 个；峰值是它的几倍属于正常。换成长输入组（4,096 + 128 token）时，每个请求约占 4,224 × 128 KiB = 528 MiB KV，几个在途请求只占几 GiB，远低于 L4 估算的容量，<code>vllm:num_preemptions</code> 应保持为 0。如果出现抢占，说明容量估算或配置有误。</p>
+
 <p><code>--ignore-eos</code> 用于控制 benchmark 输出长度，会改变停止行为；真实业务实验应另做保留自然停止条件的一组。</p>
 <p>随后仅改变：</p>
 <ul>
@@ -419,7 +445,7 @@ mkdir -p study-results
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#l1-准备环境与自测">L1. 准备环境与自测</a><a class="level-3" href="#阅读环境">阅读环境</a><a class="level-3" href="#五分钟自测">五分钟自测</a><a class="level-2" href="#l2-四个可直接运行的-cpu-实验">L2. 四个可直接运行的 CPU 实验</a><a class="level-3" href="#实验-akv-与重算的等价关系">实验 A：KV 与重算的等价关系</a><a class="level-3" href="#实验-b链式前缀-hash">实验 B：链式前缀 hash</a><a class="level-3" href="#实验-c按轮-token-调度">实验 C：按轮 token 调度</a><a class="level-3" href="#实验-d容量与传输下界">实验 D：容量与传输下界</a><a class="level-2" href="#l3-六道计算与状态推演题">L3. 六道计算与状态推演题</a><a class="level-3" href="#题-1mha-与-gqa">题 1：MHA 与 GQA</a><a class="level-3" href="#题-2block-mapping">题 2：block mapping</a><a class="level-3" href="#题-3packed-query">题 3：packed query</a><a class="level-3" href="#题-4全命中仍重算">题 4：全命中仍重算</a><a class="level-3" href="#题-5延迟与-goodput">题 5：延迟与 Goodput</a><a class="level-3" href="#题-6取回与重算">题 6：取回与重算</a><a class="level-2" href="#l4-在-linux-gpu-环境完成最小-vllm-使用">L4. 在 Linux GPU 环境完成最小 vLLM 使用</a><a class="level-3" href="#最小离线生成">最小离线生成</a><a class="level-2" href="#l5-服务与一组可复现的压测">L5. 服务与一组可复现的压测</a><a class="level-2" href="#l6-kv-专项的最小对照和源码作业">L6. KV 专项的最小对照和源码作业</a><a class="level-3" href="#本地前缀复用">本地前缀复用</a><a class="level-3" href="#lmcache--mooncake">LMCache / Mooncake</a><a class="level-3" href="#无分布式硬件时的源码作业">无分布式硬件时的源码作业</a><a class="level-2" href="#l7-一道完整系统设计练习">L7. 一道完整系统设计练习</a><a class="level-2" href="#l8-月末作业与评分标准">L8. 月末作业与评分标准</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#l1-准备环境与自测">L1. 准备环境与自测</a><a class="level-3" href="#阅读环境">阅读环境</a><a class="level-3" href="#五分钟自测">五分钟自测</a><a class="level-2" href="#l2-四个可直接运行的-cpu-实验">L2. 四个可直接运行的 CPU 实验</a><a class="level-3" href="#实验-akv-与重算的等价关系">实验 A：KV 与重算的等价关系</a><a class="level-3" href="#实验-b链式前缀-hash">实验 B：链式前缀 hash</a><a class="level-3" href="#实验-c按轮-token-调度">实验 C：按轮 token 调度</a><a class="level-3" href="#实验-c2加上-kv-容量与抢占">实验 C2：加上 KV 容量与抢占（手算）</a><a class="level-3" href="#实验-d容量与传输下界">实验 D：容量与传输下界</a><a class="level-2" href="#l3-六道计算与状态推演题">L3. 六道计算与状态推演题</a><a class="level-3" href="#题-1mha-与-gqa">题 1：MHA 与 GQA</a><a class="level-3" href="#题-2block-mapping">题 2：block mapping</a><a class="level-3" href="#题-3packed-query">题 3：packed query</a><a class="level-3" href="#题-4全命中仍重算">题 4：全命中仍重算</a><a class="level-3" href="#题-5延迟与-goodput">题 5：延迟与 Goodput</a><a class="level-3" href="#题-6取回与重算">题 6：取回与重算</a><a class="level-2" href="#l4-在-linux-gpu-环境完成最小-vllm-使用">L4. 在 Linux GPU 环境完成最小 vLLM 使用</a><a class="level-3" href="#最小离线生成">最小离线生成</a><a class="level-2" href="#l5-服务与一组可复现的压测">L5. 服务与一组可复现的压测</a><a class="level-2" href="#l6-kv-专项的最小对照和源码作业">L6. KV 专项的最小对照和源码作业</a><a class="level-3" href="#本地前缀复用">本地前缀复用</a><a class="level-3" href="#lmcache--mooncake">LMCache / Mooncake</a><a class="level-3" href="#无分布式硬件时的源码作业">无分布式硬件时的源码作业</a><a class="level-2" href="#l7-一道完整系统设计练习">L7. 一道完整系统设计练习</a><a class="level-2" href="#l8-月末作业与评分标准">L8. 月末作业与评分标准</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

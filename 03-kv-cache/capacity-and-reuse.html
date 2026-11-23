@@ -371,7 +371,8 @@ object_key = encode(namespace, prefix_hash_i, rank_or_shard, layout_version)
 <li>full hit 也不保证 TTFT 为零：有调度、加载、末 token/logits 处理和首 token 采样。一些引擎会保留或重算最后一个 prompt token 来生成 logits。</li>
 <li>KV cache 不会自动缓存下一次请求的完整输出文本。</li>
 </ul>
-<p>因此不能精确地把 prefill 节省时间写成 <code>P/S × 原 prefill 时间</code>。可以作为粗估，但最终要用实际 kernel、batch、长度和调度测量。</p>
+<p>因此不能精确地把 prefill 节省时间写成 <code>P/S × 原 prefill 时间</code>，原因在注意力。线性层（投影与 FFN）的计算量与 token 数成正比，命中后只剩 <code>(S−P)/S</code>。因果注意力里，第 i 个 token 要对前面 i 个位置计算，总量约与 <code>S²/2</code> 成正比；后缀那部分约为 <code>(S²−P²)/2</code>，剩余比例是 <code>(S²−P²)/S²</code>，比 <code>(S−P)/S</code> 大。代入 S = 8,192、P = 6,144：线性部分剩 25%，注意力部分剩 (8,192² − 6,144²) ÷ 8,192² = 43.75%。两部分各占多少，可以用<a href="../01-foundations/compute-and-memory.html#3-roofline-与资源模型">计算与显存 §3</a>同一个 8B 模型（32 层、32 个查询头、head 维 128）的 8K prefill 计数：线性 1.31×10<sup>14</sup> FLOP，注意力 1.76×10<sup>13</sup> FLOP，注意力约占 11.8%。合起来剩 0.882 × 25% + 0.118 × 43.75% ≈ 27.2%，即省下约 72.8%，比 P/S 给出的 75% 略少。上下文拉长后差距变大：S = 131,072、P = 98,304 时，每 token 的平均注意力计算量按同一公式涨到 16 倍，注意力占比升到约 68.2%，合计剩 0.318 × 25% + 0.682 × 43.75% ≈ 37.8%，只快约 2.65 倍，而按 P/S 会以为快 4 倍。这些是 FLOP 计数；注意力 kernel 与 GEMM 的效率不同，最终仍要用实际 kernel、batch、长度和调度测量。另一个模型的同类算例见<a href="../08-career/expert-qa.html#q6-命中率-90ttft-却变差怎么排查">专家问答 Q6</a>。</p>
+
 <p>三个命中率口径：</p>
 <pre><code class="language-text">request_hit_rate = 至少命中一部分的请求数 / 请求总数
 token_hit_rate = 可复用输入 token 数 / 输入 token 总数
@@ -456,7 +457,14 @@ T_reuse = Q_reuse + T_lookup + T_load_critical
 <pre><code class="language-text">value_per_byte =
     (预计复用次数 × 每次节省的计算时间 − 写入/读取/复制成本) / 占用字节
 </code></pre>
-<p>它是设计启发式，不是 Mooncake 默认淘汰公式。保留热门系统提示、避免随机一次性长 prompt 冲走热点，往往比盲目增大缓存更有效。</p>
+<p>它是设计启发式，不是 Mooncake 默认淘汰公式。代入一次，看它怎样决定淘汰顺序。教学假设：对象放在本机 host 内存层，命中时 H2D 按 25 GiB/s，写入时 D2H 也按 25 GiB/s，重算按 20,000 token/s；公式里的“写入/读取/复制成本”按一次写入加上每次复用的读回计算。</p>
+<ul>
+<li><strong>系统提示，2,048 token</strong>：占 2,048 × 128 KiB = 256 MiB = 0.25 GiB。每次命中省下重算 2,048 ÷ 20,000 = 102.4 ms，读回 0.25 ÷ 25 = 10 ms；保留期内预计复用 1,000 次，写入一次 10 ms。分数 = (1,000 × 102.4 − 10 − 1,000 × 10) ÷ 0.25 = 369,560 ms/GiB。</li>
+<li><strong>一次性长文档，8,192 token</strong>：占 1 GiB。每次命中省 409.6 ms，读回 40 ms，写入 40 ms；预计复用 0.1 次。分数 = (0.1 × 409.6 − 40 − 0.1 × 40) ÷ 1 = −3.04 ms/GiB。分数为负，在准入阶段就不该写入。即使它恰好被复用 1 次，分数也只有 (409.6 − 40 − 40) ÷ 1 = 329.6 ms/GiB，比系统提示低三个数量级。</li>
+</ul>
+<p>所以容量紧张时先淘汰长文档，哪怕它最近刚被访问过；单纯按 LRU 则会反过来，先淘汰一段时间没有出现的系统提示。保留热门系统提示、避免随机一次性长 prompt 冲走热点，往往比盲目增大缓存更有效。</p>
+<p>公式里最难的一项是“预计复用次数”。可以这样估：N ≈ 保留期 T 内携带这段前缀、且来自不同会话的请求率 × T。上面的 1,000 次来自“5 req/s × 保留 200 s”；0.1 次来自历史 trace 中“同一文档在 200 s 内被另一个会话再次问到”的比例，这里假设为 10%。请求率必须按不同会话计数，否则一个会话反复读取自己的前缀，会被误当成共享热点；下一小节引用的 trace 测量显示，两种计数口径标出的状态量相差 4–700 倍。实现上常用按时间窗衰减的计数器，例如 TinyLFU 一类的频次草图，来近似这一项。估计会出错，所以分数只用来排序，再用准入阈值和容量上限兜底。</p>
+
 
 <h3 id="单会话与跨会话">单会话与跨会话：空闲不等于死亡，频次不等于共享</h3>
 <p>上表把准入和淘汰当成一类决策，实际上要先分清被管理的状态属于哪一种生命周期。同一份 trace 刻画预印本（arXiv:2611.10178）把 KV 状态分成两类：<strong>单会话状态</strong>（single-session，一次活跃执行私有，例如一轮轮累积的对话或 Agent 上下文）和<strong>跨会话状态</strong>（multi-session，多个独立执行共享的前缀）。两类状态的留存依据完全不同：前者的价值绑定在“这次执行还没结束”，后者的价值来自“它在多少次不同执行里重复出现”。用同一套留存策略管两类，结果要么驱逐掉活会话还要用的状态，要么把很少复用的共享状态长期留着。</p>
@@ -472,7 +480,18 @@ T_reuse = Q_reuse + T_lookup + T_load_critical
               + uncached_prefill
               + PD_handoff
 </code></pre>
-<p>同时约束 Decode 的 ITL/E2E。Conductor 的命中信息可以帮助估算，但调度器还要知道负载。排队 800 ms 的热缓存节点，可能输给排队 10 ms、重算 300 ms 的冷节点。</p>
+<p>同时约束 Decode 的 ITL/E2E。Conductor 的命中信息可以帮助估算，但调度器还要知道负载。把“排队 800 ms 的热缓存节点，可能输给排队 10 ms、重算 300 ms 的冷节点”这个例子补成两列代入。教学假设：请求 8,192 token；热节点命中前 6,144 token，即 0.75 GiB，从远端取回按网络 20 GiB/s、H2D 25 GiB/s 串行；冷节点全量重算 300 ms，热节点的未命中后缀按线性比例粗估为 300 × 2,048 ÷ 8,192 = 75 ms；两边都不做 PD，交接项为 0。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>项</th><th>热缓存节点</th><th>冷节点</th></tr></thead>
+<tbody>
+<tr><td><code>queue_wait</code></td><td>800 ms</td><td>10 ms</td></tr>
+<tr><td><code>cache_lookup_and_load</code></td><td>0.75 ÷ 20 = 37.5 ms，加 0.75 ÷ 25 = 30 ms，共 67.5 ms</td><td>0</td></tr>
+<tr><td><code>uncached_prefill</code></td><td>75 ms</td><td>300 ms</td></tr>
+<tr><td><code>PD_handoff</code></td><td>0</td><td>0</td></tr>
+<tr><td><code>T_candidate</code></td><td>942.5 ms</td><td>310 ms</td></tr>
+</tbody></table></div>
+<p>热节点要赢，排队必须短于 310 − 67.5 − 75 = 167.5 ms。75 ms 是按线性比例估的，偏乐观，因为后缀还要对前缀做注意力（见 §6），所以真实门槛还要再低一些。路由器拿到的排队时间是估计值，命中信息也可能已经陈旧；这两项一有偏差，候选之间的排序就可能翻转，所以候选代价要用实际的加载结果和排队观测来校正。</p>
+
 <p>稳定系统的 Little 定律 <code>并发量 ≈ 到达率 × 平均停留时间</code> 有助于估算在途请求和 buffer 数。它不直接预测 P99，也不能在持续过载、队列无限增长时套用稳定态结论。</p>
 <h2 id="本章自检">本章自检</h2>
 <p>能否回答：为什么不是所有 KV 都值得外存？为什么缓存命中但 TTFT 变差？为什么 <code>Hkv</code> 不能写成 <code>Hq</code>？为什么“字节相等”只是数据传输正确性，而不是不同模型间 KV 共享的充分条件？</p>

@@ -381,7 +381,20 @@
     Readable --&gt; Reclaimable: 满足租约和 pin 等回收条件
     Reclaimable --&gt; Readable: 新访问可能重新保护
     Reclaimable --&gt; Absent: 删除 / 淘汰 / 资源失效
-</code></pre></details></figure><p>这是教学对象状态机，不是 <code>ReplicaStatus</code> 枚举的逐项映射。不同副本可以处于不同状态；“可回收”也不是读不到数据，而是已满足回收资格。</p>
+</code></pre></details></figure><p>这是教学用的对象状态机，不是 <code>ReplicaStatus</code> 枚举的逐项映射。不同副本可以处于不同状态。“可回收”不等于读不到数据，只表示已经满足回收资格。</p>
+<p>可回收状态之所以危险，是因为三种保护互不知情。读租约记在 Master 上，只有一个截止时间。pin 影响淘汰时的先后和资格。在途读是读者和 TE 之间的事，Master 并不知道它的存在。淘汰资格只看三项：租约是否到期、有没有 hard pin、内存副本是否已完成（<a href="internals.html#8-淘汰与分层存储">内核页 8 节</a>）。在途读不在其中。下面的时间线把这三者叠在一起，采用教学设定：读者用一次批量读取取回 S0 的 10 GiB，即 1,024 个 10 MiB 对象；查询时一次性为全部对象拿到默认 10 秒的读租约（批量接口的续租细节本页未核，这里按单 key 的 <code>GetReplicaList</code> 理解，<code>mooncake-store/src/master_service.cpp:4784-4787</code>）；源节点是热点，读者实际只拿到 1 GB/s。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>时刻</th><th>发生了什么</th><th>对象处在哪个状态</th></tr></thead>
+<tbody>
+<tr><td>t = 0</td><td>读者查到全部 1,024 个对象，租约截止时间都是 t = 10 s；对象的 soft pin（从可读时起 30 分钟）早已过期</td><td>可读，受租约保护</td></tr>
+<tr><td>t = 0 – 10 s</td><td>按 1 GB/s，10 s 内读完 10<sup>10</sup> B ÷ 10,485,760 B ≈ 953.7 个对象。在此期间，存储池用量越过 90% 高水位，淘汰扫描看到这些对象租约仍有效，跳过它们</td><td>可读，受租约保护</td></tr>
+<tr><td>t = 10 s</td><td>租约到期，还有约 70 个对象（约 6.9%）没读完，其中一部分的 READ 正在进行</td><td>可回收，但字节还在，在途读仍在继续</td></tr>
+<tr><td>t = 10.2 s</td><td>(a) 若此时另一个请求对其中某个 key 做了 <code>ExistKey</code> 或 <code>GetReplicaList</code>，它的租约被推到 t = 20.2 s，重新回到受保护状态。(b) 若没有，下一轮淘汰可能选中它，空间被另一次 <code>PutStart</code> 重新分配</td><td>(a) 回到可读；(b) 被删除，地址被复用</td></tr>
+<tr><td>t ≈ 10.74 s</td><td>全部读完，10,737,418,240 B ÷ 10<sup>9</sup> B/s ≈ 10.74 s。按无人替它们续租的 (b) 路径，读者对每个对象复核租约，后 70 个都已过期，Client 把它们当作失败返回，不论读到的字节是否恰好正确（<a href="internals.html#5-沿-clientget-阅读">内核页 5 节</a>）</td><td>对读者来说是读取失败</td></tr>
+</tbody>
+</table></div>
+<p>上层拿到的是：前约 954 个对象成功，尾部约 70 个失败。按每个 rank 的最短连续前缀折叠后，尾部的 chunk 要重算。这条时间线说明两件事。第一，租约保护的是“查询到读完”这个窗口，它的长度要按最坏的读取时间来定，而不是按平均时间：这里 10 GiB 只要读得比 1.07 GB/s 慢，就一定会越过 10 秒。第二，复核租约是读者这一侧的最后一道检查，它把“可能读到被复用的空间”变成一个明确的失败，而不是静默的错误数据。</p>
+
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
     A[&quot;分配 buffer&quot;] --&gt; B[&quot;注册内存 / 建立 MR&quot;]
     B --&gt; C[&quot;数据生产完成&lt;br/&gt;必要的 CUDA 同步&quot;]
@@ -399,7 +412,8 @@
     CHUNK --&gt; OBJ[&quot;Store object&lt;br/&gt;由 Connector 定义 key 与 bytes&quot;]
     OBJ --&gt; SLICE[&quot;Transfer Engine 传输 slice&lt;br/&gt;用于并行和路径调度&quot;]
     CHUNK -. &quot;各层、K/V、rank 的布局可能不同&quot; .-&gt; LAYOUT[&quot;layout / shape / dtype / rank metadata&quot;]
-</code></pre></details></figure><p>几个粒度不能混用：模型 attention window、引擎 page、LMCache chunk、Store object、TE slice 的职责不同。一个 chunk 是否包含所有层、某个 rank 或某种 packed 布局，必须看当前 Connector。</p>
+</code></pre></details></figure><p>本页定位：这张图只画四种粒度的包含关系。具体数值怎样互相换算（同一份 1.25 GiB 在 GPU 块、Store 对象、传输切片三层分别有多少个、每个多大），见<a href="../../../05-transfer/transport-and-lifetime.html#2-2-three-kinds-of-blocks">远端 KV 的搬运与就绪 2.2 节</a>的换算表；四种大小各自负责什么、常被混成什么，见<a href="../../kv-cache-storage.html#22-四种大小不能混用">存储详解 2.2 节</a>。图中的 16 token 与 256 token 是与那张换算表一致的教学取值。在 Mooncake 这一侧要记住一点：Store object 的 key 和字节由上层 Connector 决定；一个 chunk 是否包含所有层、对应某个 rank 还是某种 packed 布局，必须看当前 Connector 的实现。</p>
+
 <h2 id="10-缓存感知路由与过载">10. 缓存感知路由与过载</h2>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
     REQ[&quot;请求&quot;] --&gt; ROUTER[&quot;Router：候选实例&quot;]

@@ -293,7 +293,8 @@
 
 
 <h3 id="q42怎样判断读取还是重算">Q42：怎样判断读取还是重算？</h3>
-<p>比较省下的计算与查询、暴露传输、解码和干扰成本。例如 1 GiB 走 200 Gbit/s 的网络理论下界约 43 ms，还要加其他阶段。若只能省 20 ms prefill，通常不划算；有 overlap 时按关键路径而非简单相加判断。</p>
+<p>比较省下的计算与查询、暴露传输、解码和干扰成本，所有项都算到同一个终点：KV 已在 GPU 上、注意力可以读取。例如 1 GiB 走 200 Gbit/s 的网络，线速下界是 1 GiB ÷ 25 GB/s ≈ 42.95 ms。这只是网络段；数据先落到主机内存，还要做一次 H2D，按教学值 25 GiB/s 再要 40 ms。两段串行约 83 ms；理想流水（分块足够细、两段之间没有资源争用）也至少约 43 ms，此外还有查询与同步。若只能省 20 ms prefill，无论重叠与否都不划算；若省的是 8K token 的整段重算，按 20,000 token/s 约 409.6 ms，串行取回也划算。有 overlap 时按关键路径判断，流水成立的条件和块数怎样算见<a href="../../../05-transfer/transport-and-lifetime.html#5-1-single-rank-example">搬运与就绪 5.1</a>与 <a href="../../../05-transfer/transport-and-lifetime.html#5-2-chunk-count">5.2</a>。</p>
+
 
 
 <h3 id="q43chunk-应越大越好吗">Q43：chunk 应越大越好吗？</h3>
@@ -340,7 +341,8 @@
 
 
 <h3 id="q53怎样避免并发重复加载同一个大对象">Q53：怎样避免并发重复加载同一个大对象？</h3>
-<p>可以设计 single-flight/合并等待者，或允许多个 staging、发布时去重，各有锁复杂度和重复 I/O 的取舍。不能在持全局锁时做慢 I/O。本基线 L1 的不同 writer tag 可 staging 同 key，并在 admission 决出 resident；这不等于所有上层都已经合并了重复网络读取。</p>
+<p>可以设计 single-flight/合并等待者，或允许多个 staging、发布时去重，各有锁复杂度和重复 I/O 的取舍。不能在持全局锁时做慢 I/O。本基线 L1 的不同 writer tag 可 staging 同 key，并在 admission 决出 resident；这不等于所有上层都已经合并了重复网络读取。合并的收益可以这样估：8 个请求在一次加载窗口内都要同一个 1 GiB 对象，不合并时同一条 20 GiB/s 的链路要搬 8 GiB，约 400 ms；合并后只搬 1 GiB，约 50 ms。接口骨架和必须覆盖的失败、取消用例见<a href="../../expert-interview-guide.html#51-同-key-在途加载合并">专家总纲 §5.1</a>。</p>
+
 
 
 <h3 id="q54请求取消时可以立即释放-buffer-吗">Q54：请求取消时可以立即释放 buffer 吗？</h3>
@@ -360,7 +362,8 @@
 
 
 <h3 id="q58怎样设计一个新的-l2-adapter">Q58：怎样设计一个新的 L2 adapter？</h3>
-<p>先读公开接口，明确 submit/完成通知/结果消费、锁、失败 bitmap 与 buffer 所有权；再实现最小 store/lookup/load/unlock，加入超时、取消、部分失败与 shutdown 测试。不能只实现同步 put/get 并阻塞 controller 主循环，也不能忽略 unlock 的最终完成契约。</p>
+<p>先读公开接口（LMCache <code>bcafb031</code>）。L2 adapter 是非阻塞的三段式：提交任务，查询结果，用 event fd 通知调用方（<code>lmcache/v1/distributed/l2_adapters/base.py:85-124</code>）。最小实现要交出以下方法。三个 event fd 分别对应 store、lookup-and-lock、load，彼此之间以及与其他 adapter 之间都不能重复，否则 controller 按 fd 做的 poll 分发会串线（<code>lmcache/v1/distributed/l2_adapters/base.py:155-204</code>）。<code>submit_store_task</code> / <code>pop_completed_store_tasks</code>：store 失败只按整个任务报告（<code>lmcache/v1/distributed/l2_adapters/base.py:210-246</code>）。<code>submit_lookup_and_lock_task</code> / <code>query_lookup_and_lock_result</code>：按 key 返回位图，每个任务只返回一次非空结果（<code>lmcache/v1/distributed/l2_adapters/base.py:252-292</code>）。<code>submit_unlock</code> 没有任务 id，调用方永不重试，实现必须自己保证最终成功（<code>lmcache/v1/distributed/l2_adapters/base.py:294-312</code>）。<code>submit_load_task</code> / <code>query_load_result</code>：load buffer 由调用方分配并管理生命周期，adapter 只往里写，结果同样只返回一次（<code>lmcache/v1/distributed/l2_adapters/base.py:318-362</code>）。另外还有 <code>get_memory_tags</code> 与 <code>close</code>（<code>lmcache/v1/distributed/l2_adapters/base.py:368-378</code>、<code>lmcache/v1/distributed/l2_adapters/base.py:620-626</code>）。adapter 会被 store 与 prefetch 两个 controller 线程同时调用，必须线程安全（<code>lmcache/v1/distributed/l2_adapters/base.py:121-123</code>）。实现顺序：先用内存字典写一个满足上述契约的版本，再接真实后端；测试覆盖超时、部分失败（位图中间出现 0）、加锁后 load 失败时的 unlock，以及 shutdown 时在途任务的收尾。不能只实现同步 put/get 并阻塞 controller 主循环，也不能忽略 unlock 的最终完成契约。同目录的 <code>mock_l2_adapter.py</code> 与 <code>fault_inject_l2_adapter.py</code> 可作对照（未逐行核对其实现）。</p>
+
 
 
 <h3 id="q59面试官让你讲一个-kv-cache-优化项目怎么组织">Q59：面试官让你讲一个 KV Cache 优化项目，怎么组织？</h3>

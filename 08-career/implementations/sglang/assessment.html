@@ -217,6 +217,7 @@
 <li><a href="https://github.com/LMCache/LMCache">LMCache 项目</a></li>
 </ul>
 <h2 id="3-仓库内事实依据">3. 仓库内事实依据</h2>
+<p>以下链接固定到 SGLang 基线 <code>8f44124e60</code>（完整提交 <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>），路径相对仓库根。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -227,47 +228,47 @@
 <tbody>
 <tr>
 <td>缓存模块分层</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/README.md">mem_cache README</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/README.md">mem_cache README</a></td>
 </tr>
 <tr>
 <td>当前默认缓存构造</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/registry.py">registry.py</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/registry.py">registry.py</a>（选择链与 UnifiedRadixCache 的说明见<a href="../../../02-runtime/implementations/sglang/runtime.html#71-默认路径是-unifiedradixcache而且树核心默认是-rust-端口">运行时 §7.1</a>）</td>
 </tr>
 <tr>
 <td>Unified Cache 组件</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/unified_cache/components/README.md">组件说明</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/unified_cache/components/README.md">组件说明</a></td>
 </tr>
 <tr>
 <td>HiCache 层级与策略</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/advanced_features/hicache_design.mdx">设计文档</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/advanced_features/hicache_design.mdx">设计文档</a></td>
 </tr>
 <tr>
 <td>Mooncake 配置与持有者</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">接入说明</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/mooncake_store/README.md">接入说明</a></td>
 </tr>
 <tr>
 <td>LMCache MP 使用方式</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/storage/lmcache/README.md">接入说明</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/storage/lmcache/README.md">接入说明</a></td>
 </tr>
 <tr>
 <td>LMCache 当前限制</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/arg_groups/kv_cache_hook.py">kv_cache_hook.py</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/arg_groups/kv_cache_hook.py">kv_cache_hook.py</a>（逐条组合限制见<a href="questions.html#25-当前-sglang-能同时开-hicache-与-lmcache-吗">面试题 25</a>）</td>
 </tr>
 <tr>
 <td>统一缓存 key</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/python/sglang/srt/mem_cache/hicache_key_scheme.py">hicache_key_scheme.py</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/hicache_key_scheme.py">hicache_key_scheme.py</a></td>
 </tr>
 <tr>
 <td>PD 分配策略</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/advanced_features/pd_disaggregation.mdx">PD 文档</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/advanced_features/pd_disaggregation.mdx">PD 文档</a></td>
 </tr>
 <tr>
 <td>Benchmark 测量边界</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/docs/docs/developer_guide/benchmark_and_profiling.mdx">Benchmark 指南</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/docs/docs/developer_guide/benchmark_and_profiling.mdx">Benchmark 指南</a></td>
 </tr>
 <tr>
 <td>测试组织</td>
-<td><a href="https://github.com/sgl-project/sglang/blob/30dc2f94303e339431cbd51489b2d1719678b0c1/test/README.md">test README</a></td>
+<td><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/test/README.md">test README</a></td>
 </tr>
 </tbody>
 </table></div>
@@ -464,12 +465,13 @@
 </table></div>
 <p>建议总分达到 80，并且不能在正确性上存在关键误解，例如错误跨模型复用 KV、提前释放在途 buffer、把外部查询命中当作设备就绪。</p>
 <h2 id="8-五项口头验收">8. 五项口头验收</h2>
+<p>每一项后面的链接是可以对照的正文；口头讲完之后，用它检查自己漏了哪一步。</p>
 <ul>
-<li>10 分钟讲清一次请求，以及 Prefill、Decode、分页、前缀复用。</li>
-<li>从入口跟到 Scheduler、ModelRunner 和缓存。</li>
-<li>独立计算给定模型的 KV 体积和传输下界。</li>
-<li>用实验解释一个优化为什么有效，以及何时失效。</li>
-<li>比较 HiCache + Mooncake、LMCache 和直接重算的适用条件。</li>
+<li>10 分钟讲清一次请求，以及 Prefill、Decode、分页、前缀复用（<a href="../../../02-runtime/implementations/sglang/runtime.html#3-一次请求的运行时序">运行时 §3</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html#5-radix-tree-示例">Radix 演练</a>）。</li>
+<li>从入口跟到 Scheduler、ModelRunner 和缓存（<a href="../../../02-runtime/implementations/sglang/runtime.html#9-源码阅读路线">源码阅读路线</a>）。</li>
+<li>独立计算给定模型的 KV 体积和传输下界。以 §5.5 的配置为例：Qwen2.5-1.5B 每 token 28 KiB，4,096 token 的共享前缀为 112 MiB（约 117.4 MB）；公式见<a href="../../../01-foundations/concepts.html#3-容量公式面试中要真的会算">容量公式</a>，线速换算见<a href="../../../05-transfer/transport-and-lifetime.html#4-1-line-rate-bounds">线速下界</a>。</li>
+<li>用实验解释一个优化为什么有效，以及何时失效（先按 <a href="#55-结果">§5.5</a> 写预测，再运行）。</li>
+<li>比较 HiCache + Mooncake、LMCache 和直接重算的适用条件（<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#6-三种组件如何选型">三种组件如何选型</a>、<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#7-什么时候加载缓存比重算划算">什么时候加载比重算划算</a>）。</li>
 </ul>
 <h2 id="9-简历与面试表达">9. 简历与面试表达</h2>
 <p>推荐：</p>

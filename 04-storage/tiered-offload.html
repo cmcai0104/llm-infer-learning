@@ -449,32 +449,6 @@
 <p>本节开头那个故障的镜像形态同样值得记住：<strong>读计数器全零也可能是假象</strong>。一份对 LMCache 的块设备层刻画（预印本，作者自述是<strong>观察性对比而非因子实验</strong>）报告，旧路径在四组负载下 SSD 块层只看到 0–0.05 MB 的读，但这完全依赖 page cache 是热的；做一次 <code>flush_ram</code> 把页缓存清掉之后，同一条路径立刻发出约 1 GB 的顺序读、耗时 683 ms。换成 <code>O_DIRECT</code> 之后，读成本从隐藏变成显式而稳定，代价是某组负载的 warm TTFT 从 27 ms 升到 93 ms——因为 99 个 warm 请求每次都要从 SSD 重读同一个约 12 MB 的部分 chunk。所以这里的判别动作和第 7 节那个 <code>/flush_cache</code> 实验是同一类：<strong>先把上一级缓存清掉，再看同一条路径的计数器会不会动</strong>。</p>
 <p>这条结论的边界很窄，不能读成“<code>O_DIRECT</code> 一定更慢”。两个快照之间同时换了版本与硬件（旧：2025 年 9 月归档，vLLM 0.9.0 + LMCache 0.3.0、Samsung 980 SSD；新：2026 年 3–4 月，vLLM 0.11.0 + LMCache 0.3.16.dev11、RTX 5090 工作站），四组负载各 100 个<strong>无状态</strong>请求、全部落在不到两个完整 256-token chunk 的短上下文区间，压的是不完整尾块而不是长前缀。去重的收益也只在精确重复那一组上显著（写入从 1.62 GB 压到 11.75 MB），另外三组仍在 2–5 GB。作者还提醒曾观测到约 10.4 GB/s 的尖峰，超过该机 PCIe Gen4 ×4 约 8 GB/s 的上限，不能当作物理吞吐解读——这本身就是“计数器要先核口径”的一个例子。</p>
 
-<!-- APPEND-ROW 04-storage/tiered-offload.html #sources -->
-<tr>
-<td>Range，arXiv 2610.21241（<a href="https://arxiv.org/abs/2610.21241">链接</a>）</td>
-<td>2.6 节对象数单独决定 TTFT 的 Table 3 五列数字；每对象约 67 µs 与两阶段不重叠；五个按对象收费的环节；原生 cuFile 15.61–23.10 GiB/s 对 22.8 GiB/s 阵列上限；对象数 = chunk × 层 × TP rank 的计数式（2.3 节末）</td>
-<td><strong>预印本，未注明会议，未经同行评审。</strong>vLLM 0.25.1 + LMCache 0.5.2、Llama-3.1-8B-Instruct、BF16、单张 H100 NVL、两块 NVMe 组 ext4 阵列、<strong>TP=1 且一次只服务一个请求</strong>；固定请求 65,280 token、命中 49,152 token（恢复 6 GiB）、新算后缀 2,016 MiB、每次 2 个输出 token；每格 3 次重复取中位，作者明示不支持分布模型与置信区间；并发服务是其未来工作。§2.2 动机诊断（192/6,144/逐层为 2.713–2.774 / 3.738–3.810 / 4.455–4.620 s）与 Table 3 的最终扫描<strong>不是同一批测量</strong>，不可相减或互相替代。42% 与 68.0/66.6 µs 是本页复算。与 vLLM canonical 布局的对应关系是本页推导，原文未讨论。</td>
-</tr>
-<tr>
-<td>LMCache SSD 卸载块层刻画，arXiv 2610.21249（<a href="https://arxiv.org/abs/2610.21249">链接</a>）</td>
-<td>第 7 节“读计数器全零可能是 page cache 假象”；<code>flush_ram</code> 后约 1 GB 顺序读 / 683 ms；去重只在精确重复负载上把写入从 1.62 GB 压到 11.75 MB；<code>O_DIRECT</code> 下 warm TTFT 27 ms → 93 ms</td>
-<td><strong>预印本；原文自述是观察性对比而非因子实验。</strong>两个快照之间同时更换了版本与硬件（vLLM 0.9.0 + LMCache 0.3.0 / Samsung 980 对 vLLM 0.11.0 + LMCache 0.3.16.dev11 / RTX 5090 + Crucial P310）；四组负载各 100 个无状态请求，全部落在不足两个完整 256-token chunk 的短上下文区间；<strong>不能据此断言 <code>O_DIRECT</code> 一定更慢</strong>。原文另提醒观测到约 10.4 GB/s 尖峰超过该机 PCIe Gen4 ×4 上限，不可作物理吞吐。</td>
-</tr>
-<tr>
-<td>py-kvcache，arXiv 2609.11744（<a href="https://arxiv.org/abs/2609.11744">链接</a>）</td>
-<td>4.2 节交叉点的第二个维度：同一 trace 换快 GPU 可能整体落到 break-even 之下，外部 KV 缓存应作准入决策；2.0× / 1.34× / 1.66× / 1.23× / 约 4% 的对照倍数</td>
-<td><strong>预印本，学生项目（2026 年 1–7 月完成，两位导师指导）。</strong>本页只读其摘要与引言，<strong>未核测试床规格与 LongBench / SCBench 细节</strong>；倍数各自绑定其实现与硬件，不作为选型依据；“H100 上落在 break-even 以下”是该 trace 与该部署的结论。</td>
-</tr>
-<tr>
-<td>OasisKV，arXiv 2608.08097（<a href="https://arxiv.org/abs/2608.08097">链接</a>）</td>
-<td>第 1 节末：下沉还有另一类目的——单请求 decode 期的容量扩展；HBM 只驻留 2,048 个 KV token 时平均精度与全注意力相差 0.61 分</td>
-<td><strong>预印本；本页只读其摘要与引言。</strong>这是<strong>有损</strong>方法，精度结论绑定 LongBench v2、AIME24–25、GPQA-Diamond 这组基准；本页只用它说明“目的不同”，不引用其吞吐倍数，也不把它的机制套到前缀复用型下沉上。</td>
-</tr>
-<tr>
-<td>vLLM 新基线源码 <code>vllm/v1/kv_offload/</code>（本机 <code>_baseline-20261116/vllm</code>）与 RFC <a href="https://github.com/vllm-project/vllm/issues/54777">#54777</a>、<a href="https://github.com/vllm-project/vllm/issues/38260">#38260</a></td>
-<td>5.3 节末：<code>tiering/base.py</code> 的指标名、<code>_initiate_promotion()</code> 用 <code>ref_cnt = −1</code> 占位去重、主层满时计一次分配失败并按不可用处理、提升落地经 <code>complete_write()</code> 变为 <code>ref_cnt = 0</code> 即可被淘汰；第 1 节末：<code>OffloadingWorker</code> 已接收 <code>device_ptrs</code>、存在 <code>FSOffloadingWorker</code> 基类但无使用者、<code>factory.py</code> 只注册 CPU 与 Tiering 两种 spec、无 cuFile/GDS 后端</td>
-<td>按文件内容直接核对，<strong>未执行任何命令，因此未独立验证该工作副本的 commit 哈希</strong>；结论随版本变化。源码里有某个指标名或某段注释<strong>不等于</strong>对应风险已被消除；是否会在真实负载下抖动需要实测，本页没有实测。RFC #54777 与 #38260 均为 open，<strong>不得写成已实现行为</strong>。</td>
-</tr>
 <h2 id="gains-and-versions">8. 收益怎么说，以及为什么数字会过期</h2>
 
 <p>卸载的收益在不同指标上放大倍数完全不同，这一点必须连基线一起说。vLLM 团队在 Llama-3.1-8B-Instruct + H100 上的两个微基准给了一个干净的对照：单请求 TTFT 随 prompt 大小不同降低 2 到 22 倍；而 10,000 个独立的 512-token 请求的并发吞吐，随 CPU 命中率升高最多提升 9 倍——<strong>在同样的 512 token 这个长度上 TTFT 只降了约 2 倍，吞吐却是 9 倍</strong>。原文据此明说：KV 卸载的主要收益是吞吐最大化，而不是单请求时延。这组测试刻意关闭了 GPU 前缀缓存以便观察 CPU 命中的效果，这个前提不能省略。</p>
@@ -614,6 +588,31 @@ vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <stro
 <td>SGLang issue #12092（<a href="https://github.com/sgl-project/sglang/issues/12092">链接</a>）</td>
 <td>“写路径全绿、读回为零”的故障形态；写/存在性/读三个计数器的比例；维护者给的三个候选原因与 <code>/flush_cache</code> 判别方法</td>
 <td>SGLang 0.5.2rc2 + Mooncake Transfer Engine 0.3.6.post1、4 张 H100、DeepSeek-R1-Distill-Llama-8B、TP=4、<code>page_first_direct</code>、<code>direct</code> I/O 后端、<code>timeout</code> 预取策略、RDMA 四张网卡、输入 16000/输出 10000、QPS 8–64。<strong>根因未定</strong>，issue 因不活跃关闭，另有人数月后跟帖称遇到同样现象；只能作为“候选原因 + 判别方法”使用，不能写成某组合不能读回。“查得到但没取”的解读是本页基于计数器比例的推论。</td>
+</tr>
+<tr>
+<td>Range，arXiv 2610.21241（<a href="https://arxiv.org/abs/2610.21241">链接</a>）</td>
+<td>2.6 节对象数单独决定 TTFT 的 Table 3 五列数字；每对象约 67 µs 与两阶段不重叠；五个按对象收费的环节；原生 cuFile 15.61–23.10 GiB/s 对 22.8 GiB/s 阵列上限；对象数 = chunk × 层 × TP rank 的计数式（2.3 节末）</td>
+<td><strong>预印本，未注明会议，未经同行评审。</strong>vLLM 0.25.1 + LMCache 0.5.2、Llama-3.1-8B-Instruct、BF16、单张 H100 NVL、两块 NVMe 组 ext4 阵列、<strong>TP=1 且一次只服务一个请求</strong>；固定请求 65,280 token、命中 49,152 token（恢复 6 GiB）、新算后缀 2,016 MiB、每次 2 个输出 token；每格 3 次重复取中位，作者明示不支持分布模型与置信区间；并发服务是其未来工作。§2.2 动机诊断（192/6,144/逐层为 2.713–2.774 / 3.738–3.810 / 4.455–4.620 s）与 Table 3 的最终扫描<strong>不是同一批测量</strong>，不可相减或互相替代。42% 与 68.0/66.6 µs 是本页复算。与 vLLM canonical 布局的对应关系是本页推导，原文未讨论。</td>
+</tr>
+<tr>
+<td>LMCache SSD 卸载块层刻画，arXiv 2610.21249（<a href="https://arxiv.org/abs/2610.21249">链接</a>）</td>
+<td>第 7 节“读计数器全零可能是 page cache 假象”；<code>flush_ram</code> 后约 1 GB 顺序读 / 683 ms；去重只在精确重复负载上把写入从 1.62 GB 压到 11.75 MB；<code>O_DIRECT</code> 下 warm TTFT 27 ms → 93 ms</td>
+<td><strong>预印本；原文自述是观察性对比而非因子实验。</strong>两个快照之间同时更换了版本与硬件（vLLM 0.9.0 + LMCache 0.3.0 / Samsung 980 对 vLLM 0.11.0 + LMCache 0.3.16.dev11 / RTX 5090 + Crucial P310）；四组负载各 100 个无状态请求，全部落在不足两个完整 256-token chunk 的短上下文区间；<strong>不能据此断言 <code>O_DIRECT</code> 一定更慢</strong>。原文另提醒观测到约 10.4 GB/s 尖峰超过该机 PCIe Gen4 ×4 上限，不可作物理吞吐。</td>
+</tr>
+<tr>
+<td>py-kvcache，arXiv 2609.11744（<a href="https://arxiv.org/abs/2609.11744">链接</a>）</td>
+<td>4.2 节交叉点的第二个维度：同一 trace 换快 GPU 可能整体落到 break-even 之下，外部 KV 缓存应作准入决策；2.0× / 1.34× / 1.66× / 1.23× / 约 4% 的对照倍数</td>
+<td><strong>预印本，学生项目（2026 年 1–7 月完成，两位导师指导）。</strong>本页只读其摘要与引言，<strong>未核测试床规格与 LongBench / SCBench 细节</strong>；倍数各自绑定其实现与硬件，不作为选型依据；“H100 上落在 break-even 以下”是该 trace 与该部署的结论。</td>
+</tr>
+<tr>
+<td>OasisKV，arXiv 2608.08097（<a href="https://arxiv.org/abs/2608.08097">链接</a>）</td>
+<td>第 1 节末：下沉还有另一类目的——单请求 decode 期的容量扩展；HBM 只驻留 2,048 个 KV token 时平均精度与全注意力相差 0.61 分</td>
+<td><strong>预印本；本页只读其摘要与引言。</strong>这是<strong>有损</strong>方法，精度结论绑定 LongBench v2、AIME24–25、GPQA-Diamond 这组基准；本页只用它说明“目的不同”，不引用其吞吐倍数，也不把它的机制套到前缀复用型下沉上。</td>
+</tr>
+<tr>
+<td>vLLM 新基线源码 <code>vllm/v1/kv_offload/</code>（本机 <code>_baseline-20261116/vllm</code>）与 RFC <a href="https://github.com/vllm-project/vllm/issues/54777">#54777</a>、<a href="https://github.com/vllm-project/vllm/issues/38260">#38260</a></td>
+<td>5.3 节末：<code>tiering/base.py</code> 的指标名、<code>_initiate_promotion()</code> 用 <code>ref_cnt = −1</code> 占位去重、主层满时计一次分配失败并按不可用处理、提升落地经 <code>complete_write()</code> 变为 <code>ref_cnt = 0</code> 即可被淘汰；第 1 节末：<code>OffloadingWorker</code> 已接收 <code>device_ptrs</code>、存在 <code>FSOffloadingWorker</code> 基类但无使用者、<code>factory.py</code> 只注册 CPU 与 Tiering 两种 spec、无 cuFile/GDS 后端</td>
+<td>按文件内容直接核对，<strong>未执行任何命令，因此未独立验证该工作副本的 commit 哈希</strong>；结论随版本变化。源码里有某个指标名或某段注释<strong>不等于</strong>对应风险已被消除；是否会在真实负载下抖动需要实测，本页没有实测。RFC #54777 与 #38260 均为 open，<strong>不得写成已实现行为</strong>。</td>
 </tr>
 </tbody>
 </table></div>

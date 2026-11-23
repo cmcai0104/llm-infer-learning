@@ -399,6 +399,7 @@ H2D      每 rank 256 MiB ÷ 25 GiB/s = 10 ms
 <p>P7 型回答应能把一条方案讲到接口、状态、预算和验证的闭环。P8 型回答还应比较资源组织和协议边界的替代方案，识别组织与演进成本，提出分阶段目标及退出条件。</p>
 <p>只画“引擎 → 缓存 → 存储”三个框是不够的，至少还要画出职责图、部署故障域图、正常与失败时序、资源状态图，并说明哪些是方案假设、哪些已有证据。</p>
 <h2 id="5-编码与工程深度不能省略">5. 编码与工程深度不能省略</h2>
+<p>KV 存储岗位的编码题，考的很少是算法技巧，考的是资源生命周期：一块 buffer 由谁分配、被谁持有、在哪个完成事件之后才能释放，失败和取消发生时等待者怎样被唤醒。下表列出五个常见练习和每个练习要证明的不变量。表后先给其中两个的接口骨架和状态机，再给其余三个的最小判据。骨架是教学写法，不是某个框架的源码，语言用接近 Python 的伪代码；换成 C++ 时，锁、引用和析构的语义要按 RAII 重新落实。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -435,6 +436,82 @@ H2D      每 rank 256 MiB ÷ 25 GiB/s = 10 ms
 </tr>
 </tbody>
 </table></div>
+<h3 id="51-同-key-在途加载合并">5.1 同 key 在途加载合并：接口骨架</h3>
+<p>先看这道题为什么值得做。8 个请求在 50 ms 内先后命中同一段 1 GiB 的热门前缀。如果每个请求各自发起一次远端读取，同一条 20 GiB/s 的有效链路上要搬 8 GiB，全部完成至少要 8 ÷ 20 = 400 ms，主机侧还要准备 8 GiB 的接收 buffer。合并之后只搬 1 GiB，约 50 ms，接收 buffer 也只要 1 GiB。合并带来的复杂度在失败和取消路径上：第一个请求发起的任务失败了，后来的 7 个都得被唤醒；其中一个请求取消，不能连带取消其他人。</p>
+<pre><code class="language-text">class InflightLoads:
+    def __init__(self, backend):
+        self.mu = Lock()                     # 只保护 tasks 这张表和 Task 的标记
+        self.tasks = {}                      # key -&gt; Task
+        self.backend = backend
+
+    def get(self, key, waiter):
+        with self.mu:
+            t = self.tasks.get(key)
+            first = t is None
+            if first:
+                t = Task(key)                # 分配 t.buf，任务持有一份引用；t.done = False
+                self.tasks[key] = t
+            t.waiters.add(waiter)
+        if first:                            # 在锁外发起 I/O
+            self.backend.submit(key, t.buf, on_done=lambda ok: self.finish(t, ok))
+        return waiter.future
+
+    def cancel(self, key, waiter):
+        with self.mu:
+            t = self.tasks.get(key)
+            if t is None or waiter not in t.waiters:
+                return                       # 已完成或从未加入：取消是空操作
+            t.waiters.remove(waiter)
+            last = not t.waiters
+            if last:
+                del self.tasks[key]          # 之后到达的请求会建新任务
+        waiter.wake(CANCELLED)               # 只唤醒取消者自己
+        if last:
+            t.request_cancel()               # 只置取消标记，不碰 t.buf；可能早于 submit，
+                                             # submit 看到标记可以不发 I/O，但仍须回调 finish，
+                                             # buffer 统一由 finish 回收
+
+    def finish(self, t, ok):
+        with self.mu:
+            if t.done:
+                return                       # 重复完成是空操作，保证 t.buf 只释放一次
+            t.done = True
+            if self.tasks.get(t.key) is t:   # 旧任务不能删掉同 key 的新任务
+                del self.tasks[t.key]
+            waiters, t.waiters = t.waiters, set()
+        for w in waiters:                    # 失败也要逐个唤醒
+            w.wake(OK if ok else FAILED, t.buf.share() if ok else None)
+        t.buf.release()                      # 释放任务自己那份；读者各持一份
+</code></pre>
+<p>这段骨架里有五处是题目真正要考的。第一，锁只保护表和任务标记，提交 I/O 和唤醒都在锁外进行；持锁做网络调用，会让所有 key 的查询排在一次慢读后面。第二，最后一个等待者离开时，只是从表里摘掉条目并请求取消，buffer 仍归任务所有，要等 <code>finish</code> 被完成事件调用时才释放。底层 DMA 或 RDMA 可能不可取消，提前释放就会让迟到的写入落进已被复用的内存。取消也可能发生在 <code>get</code> 释放锁之后、<code>submit</code> 执行之前，这时 <code>submit</code> 可以根据取消标记不再发起 I/O，但仍要回调 <code>finish</code>，所以不论取消发生在哪一刻，释放 buffer 的只有完成路径这一条。第三，<code>finish</code> 在持锁时检查并置位 <code>t.done</code>：底层回调重复触发时，第二次调用直接返回，<code>t.buf.release()</code> 对同一个任务至多执行一次，不会把仍在读取的消费者那份引用扣掉。第四，<code>finish</code> 删除条目前先核对 <code>is t</code>：任务 A 被取消后，同一个 key 可能已经建了任务 B，A 迟到的完成不能把 B 从表里删掉，这就是“旧回调无权操作新代际”在这道题里的具体形式。第五，成功时每个读者拿到自己的一份引用，buffer 在最后一个读者释放之后才回收。</p>
+<p>测试至少覆盖七条路径：任务失败时所有等待者都收到 <code>FAILED</code>，表中条目被移除；一个等待者取消，其余等待者仍拿到结果；最后一个等待者取消之后、完成到达之前，同 key 的新请求建立的是新任务；旧任务迟到的完成不影响新任务；同一个任务的完成回调触发两次，第二次是空操作，<code>t.buf.release()</code> 只执行一次，已拿到引用的读者仍能读到数据；取消发生在 <code>submit</code> 之前，buffer 仍只在 <code>finish</code> 里释放一次；最后一个等待者的取消与完成并发交错时，取消路径从不释放 buffer。专家问答 <a href="expert-qa.html#q15-手写同-key-在途加载合并">Q15</a> 给出了同一题的口头回答要点。</p>
+<h3 id="52-异步-buffer-所有权">5.2 异步 buffer 所有权：状态机</h3>
+<p>把一块接收 buffer 的一生写成状态机，每一步都标出由谁触发。代际编号（generation）在 buffer 每次被重新分配时加一，提交给传输层的每个任务都带着当时的代际。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>状态</th><th>进入条件（触发者）</th><th>允许的下一步</th></tr></thead>
+<tbody>
+<tr><td>空闲</td><td>初始，或最后一个持有者释放</td><td>被分配，代际加一，进入“已预留”</td></tr>
+<tr><td>已预留（代际 g）</td><td>调度器或缓存控制器为某次加载分配</td><td>提交传输，进入“在途”；放弃时直接回到“空闲”（此时还没有任何硬件访问）</td></tr>
+<tr><td>在途（g）</td><td>传输任务已提交</td><td>完成事件到达，进入“已完成”；调用方超时或取消，进入“隔离”</td></tr>
+<tr><td>隔离（g）</td><td>调用方不再等待，但硬件可能仍在写</td><td>只有完成事件或取消确认到达，才能回到“空闲”</td></tr>
+<tr><td>已完成（g）</td><td>完成事件带回状态码</td><td>成功且校验通过，进入“可读”；失败，回到“空闲”并上报失败</td></tr>
+<tr><td>可读</td><td>交给消费者，每个读者一份引用</td><td>最后一个读者释放，回到“空闲”</td></tr>
+</tbody></table></div>
+<p>这张表只有一条核心规则：离开“在途”和“隔离”的唯一途径是完成证据，超时只改变等待者的状态，不改变 buffer 的状态。完成回调到达时，先比较回调携带的代际与 buffer 当前代际，不一致就丢弃，因为这块内存可能已经在隔离结束后分给了别的请求。隔离区要单独记账：按 <a href="#44-失败">§4.4</a> 的假设，1% 的加载超时、每条 1 GiB、10 s 后才拿到完成证据，稳态约隔离 15 GiB。用 C++ 实现时，持有 buffer 的句柄在析构时如果发现状态仍是“在途”，要把所有权转交给隔离列表，而不是直接释放；用 Python 实现时，不能依赖对象析构来证明硬件访问已经停止。vLLM 里对应的行为是：请求在 <code>WAITING_FOR_REMOTE_KVS</code> 期间被取消，块要等 connector 上报接收结束才归还，见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-cancel-timeline">请求源码：取消时间线</a>。</p>
+<p>测试用故障注入完成三件事：在 buffer 被重新分配之后投递一次旧代际的完成回调，断言它被丢弃；先取消再完成，断言 buffer 在完成之后才回到空闲；同一个完成事件投递两次，断言只释放一次。</p>
+<h3 id="53-其余三个练习">5.3 其余三个练习的最小判据</h3>
+<p><strong>带容量限制的对象缓存。</strong>每个条目记录状态和 pin 计数，淘汰只在 pin 为 0、状态为可读的条目里按 LRU 或价值分数挑选。每个读者拿到一个句柄，句柄自带“已释放”标记，重复调用 <code>release()</code> 只生效一次，这样完成回调重复触发也不会把 pin 计数减成负数。容量按字节记账，不按条目数记账：一个 128K token 的前缀与一个 1K token 的前缀差了上百倍。追问锁粒度时，可以说明按 key 哈希分片能缓解热点竞争，但淘汰需要全局视图，常见做法是分片各自维护 LRU，再用近似的全局水位触发淘汰。</p>
+<p><strong>分组命中折叠。</strong>输入是每个 rank、每个 KV 组一张按 chunk 排列的加载结果位图，输出是可以跳过的连续 chunk 数。全注意力组要求 [0, p) 全部到齐；滑动窗口组只要求紧挨着 p 的最后 w 个 chunk 到齐：</p>
+<pre><code class="language-text">def usable_chunks(full_bitmaps, window_bitmaps, w):
+    # 每行对应一个 rank × 一个组；1 表示该 chunk 已加载成功
+    # 前提：full_bitmaps 非空，即至少有一个全注意力组
+    p = min(first_zero(b) for b in full_bitmaps)     # 全注意力：[0, p) 必须齐
+    while p &gt; 0 and not all(all_ones(b, max(0, p - w), p) for b in window_bitmaps):
+        p -= 1                                       # 窗口组只要求 [p - w, p) 齐
+    return p
+</code></pre>
+<p>要能当场算出：4 个 rank、每个 6 个 chunk，只有一个 rank 缺了第 2 个 chunk 时，对象命中率是 23 ÷ 24 ≈ 95.8%，可跳过的却只有 1 ÷ 6 ≈ 16.7%（<a href="../01-foundations/design-atlas.html#d5--从逻辑前缀到物理对象">设计图册 D5</a>）。追问“结果消费一次”时，可以引 LMCache 的 L2 adapter 契约：同一个任务的查询结果只返回一次非空值，调用方必须自己保存（LMCache <code>bcafb031</code>，<code>lmcache/v1/distributed/l2_adapters/base.py:274-292</code>、<code>lmcache/v1/distributed/l2_adapters/base.py:344-362</code>），所以折叠逻辑不能假设可以再查一遍。</p>
+<p><strong>有界重试与背压。</strong>沿用 <a href="#42-容量账">§4.2</a> 的对象率：正常 19,200 对象/s，单 worker 上限 50,000/s。假设一台存储节点退出，25% 的对象读取开始失败，即 4,800 对象/s。如果每个失败都原地重试 3 次，重试本身就是 14,400 对象/s，总量升到 33,600 对象/s，是正常值的 1.75 倍，占单 worker 上限的 67%，而对着已经退出的节点重试几乎都会再失败。给重试设一个预算，例如不超过正常操作数的 10%，即 1,920 次/s，总量就只到 21,120 对象/s（1.1 倍），超出预算的失败立即改走重算。重算这一侧同样要有上限，按 <a href="#44-失败">§4.4</a> 的令牌桶限速。重试优先换副本，而不是重试同一个位置；重试的操作必须幂等，写入类操作要靠 key 与版本保证重复提交不会产生两份不同的数据。</p>
 <p>实现语言随岗位选择。C++ 重点理解 RAII、move、原子与锁、内存模型和线程生命周期；Python/native 边界重点理解 buffer 所有权、跨进程地址、GIL 的适用范围和设备异步性。用清晰协议和可测不变量解释代码，不用“无锁一定快”代替分析。</p>
 <h2 id="6-准备四份可被追问的材料">6. 准备四份可被追问的材料</h2>
 <ol>
@@ -481,7 +558,7 @@ H2D      每 rank 256 MiB ÷ 25 GiB/s = 10 ms
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-专家回答的六层结构">1. 专家回答的六层结构</a><a class="level-2" href="#2-必修能力矩阵">2. 必修能力矩阵</a><a class="level-3" href="#21-能力判据">2.1 每个能力域的 1–3 级判据</a><a class="level-2" href="#3-kv-存储必须能展开的十组问题">3. KV 存储必须能展开的十组问题</a><a class="level-3" href="#a-身份命名空间与格式">A. 身份、命名空间与格式</a><a class="level-3" href="#b-发布不可变对象与多对象完整性">B. 发布、不可变对象与多对象完整性</a><a class="level-3" href="#c-资源生命周期与并发">C. 资源生命周期与并发</a><a class="level-3" href="#d-缓存策略与调度协同">D. 缓存策略与调度协同</a><a class="level-3" href="#e-副本放置与故障域">E. 副本、放置与故障域</a><a class="level-3" href="#f-控制面扩展">F. 控制面扩展</a><a class="level-3" href="#g-传输布局与完成">G. 传输、布局与完成</a><a class="level-3" href="#h-故障隔离和回源">H. 故障、隔离和回源</a><a class="level-3" href="#i-成本slo-与实验">I. 成本、SLO 与实验</a><a class="level-3" href="#j-接口与平台演进">J. 接口与平台演进</a><a class="level-2" href="#4-一道专家系统设计题">4. 一道专家系统设计题</a><a class="level-3" href="#41-需求">4.1 需求</a><a class="level-3" href="#42-容量账">4.2 容量账</a><a class="level-3" href="#43-数据流">4.3 数据流</a><a class="level-3" href="#44-失败">4.4 失败</a><a class="level-3" href="#45-指标">4.5 指标</a><a class="level-2" href="#5-编码与工程深度不能省略">5. 编码与工程深度不能省略</a><a class="level-2" href="#6-准备四份可被追问的材料">6. 准备四份可被追问的材料</a><a class="level-2" href="#7-专家自评方法">7. 专家自评方法</a><a class="level-2" href="#8-怎样使用学习计划">8. 怎样使用学习计划</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-专家回答的六层结构">1. 专家回答的六层结构</a><a class="level-2" href="#2-必修能力矩阵">2. 必修能力矩阵</a><a class="level-3" href="#21-能力判据">2.1 每个能力域的 1–3 级判据</a><a class="level-2" href="#3-kv-存储必须能展开的十组问题">3. KV 存储必须能展开的十组问题</a><a class="level-3" href="#a-身份命名空间与格式">A. 身份、命名空间与格式</a><a class="level-3" href="#b-发布不可变对象与多对象完整性">B. 发布、不可变对象与多对象完整性</a><a class="level-3" href="#c-资源生命周期与并发">C. 资源生命周期与并发</a><a class="level-3" href="#d-缓存策略与调度协同">D. 缓存策略与调度协同</a><a class="level-3" href="#e-副本放置与故障域">E. 副本、放置与故障域</a><a class="level-3" href="#f-控制面扩展">F. 控制面扩展</a><a class="level-3" href="#g-传输布局与完成">G. 传输、布局与完成</a><a class="level-3" href="#h-故障隔离和回源">H. 故障、隔离和回源</a><a class="level-3" href="#i-成本slo-与实验">I. 成本、SLO 与实验</a><a class="level-3" href="#j-接口与平台演进">J. 接口与平台演进</a><a class="level-2" href="#4-一道专家系统设计题">4. 一道专家系统设计题</a><a class="level-3" href="#41-需求">4.1 需求</a><a class="level-3" href="#42-容量账">4.2 容量账</a><a class="level-3" href="#43-数据流">4.3 数据流</a><a class="level-3" href="#44-失败">4.4 失败</a><a class="level-3" href="#45-指标">4.5 指标</a><a class="level-2" href="#5-编码与工程深度不能省略">5. 编码与工程深度不能省略</a><a class="level-3" href="#51-同-key-在途加载合并">5.1 同 key 在途加载合并：接口骨架</a><a class="level-3" href="#52-异步-buffer-所有权">5.2 异步 buffer 所有权：状态机</a><a class="level-3" href="#53-其余三个练习">5.3 其余三个练习的最小判据</a><a class="level-2" href="#6-准备四份可被追问的材料">6. 准备四份可被追问的材料</a><a class="level-2" href="#7-专家自评方法">7. 专家自评方法</a><a class="level-2" href="#8-怎样使用学习计划">8. 怎样使用学习计划</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

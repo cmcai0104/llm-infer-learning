@@ -126,6 +126,8 @@
 <li>P1：能完成合理设计并分析代价。副本与放置、SSD 分层、HA、热点、TP 布局、路由、配额、RDMA 调优。</li>
 <li>P2：知道解决什么问题及阅读入口。TENT、Store-RS、P2P Store、EP/PG、权重重分片、RL 数据流、其他加速器后端。</li>
 </ul>
+<p><strong>本页用到的编号</strong>：面试题 Q1–Q12、Q13–Q27、Q28–Q39、Q40–Q50 分别在<a href="questions.html#一基础与容量q1q12">面试题第一部分</a>、<a href="questions.html#二mooncake-store-与-teq13q27">第二部分</a>、<a href="questions.html#三lmcache-与集成q28q39">第三部分</a>、<a href="questions.html#四性能可靠性与系统设计q40q50">第四部分</a>。实验 A–G 在 Mooncake 实验页：<a href="../../../07-practice/implementations/mooncake/labs.html#实验-a容量与带宽预算">A 容量与带宽</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-blinux-tcp-双进程对象读写">B TCP 读写</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-cte-与-store-分层测量">C 分层测量</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-d选择一条推理集成路线">D 集成路线</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-e故障租约与资源压力">E 故障与租约</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-fslo-与性能报告">F SLO 报告</a>、<a href="../../../07-practice/implementations/mooncake/labs.html#实验-g没有-gpu-的策略模拟">G 无 GPU 模拟</a>。D14 的“故障与租约实验”就是实验 E；D27 的毕业项目按<a href="system-design.html#6-毕业项目验收">系统设计 §6</a>验收。</p>
+
 <h2 id="第一周从-attention-到可计算的缓存模型">第一周：从 Attention 到可计算的缓存模型</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -266,15 +268,17 @@
 <tr>
 <td>D15</td>
 <td style="text-align:right">2h</td>
-<td>阅读 LMCache 架构、MP L1/L2 与旧模式；画数据所有权</td>
+<td>阅读 LMCache MP 架构：独立 MP server、L1/L2 与 adapter；旧进程内模式在 LMCache <code>bcafb031</code> 已删除，只作版本对照</td>
 <td>两张架构图和版本矩阵</td>
 </tr>
+
 <tr>
 <td>D16</td>
 <td style="text-align:right">2h</td>
-<td>比较 vLLM 原生 Store Connector、TE Connector、LMCache Connector</td>
+<td>比较 vLLM 的三条 connector：<code>MooncakeStoreConnector</code>（共享对象池）、<code>MooncakeConnector</code>（经 TE 的点对点 PD 交接）、<code>LMCacheMPConnector</code>（经 LMCache MP server），注册名见 vLLM <code>dadf740edf</code> 的 <code>vllm/distributed/kv_transfer/kv_connector/factory.py:194-198</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-257</code>。vLLM 仍注册旧的 <code>LMCacheConnectorV1</code>（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-192</code>），但与 LMCache <code>bcafb031</code> 配合只确认了 <code>LMCacheMPConnector</code></td>
 <td>按需求选型的决策表</td>
 </tr>
+
 <tr>
 <td>D17</td>
 <td style="text-align:right">2h</td>
@@ -369,6 +373,14 @@
 </tr>
 </tbody>
 </table></div>
+<p><strong>第四周验收</strong>：</p>
+<ol>
+<li>按<a href="system-design.html#2-容量带宽与元数据演算">系统设计 §2</a>的输入，不看答案算出：新增唯一 KV 20 GiB/s、300 秒工作集 6,000 GiB、两副本 12,000 GiB、每节点 358.4 GiB、容量下界 34 个节点；聚合流量 80 + 40 = 120 GiB/s，单端 20 GiB/s 时读侧至少 4 个等效服务端；对象键 1,536,000 个，按 512 B/项计元数据约 0.73 GiB。同时说出每个数的前提，例如 512 GiB 指已扣除其他占用的 segment 预算，而不是整机内存。</li>
+<li>用 Little 定律算一次在途量：远端读 80 GiB/s、每次读取从提交到释放 buffer 平均 0.1 s（教学假设），在途 buffer 约 80 × 0.1 = 8 GiB，要计入主机内存预算。</li>
+<li>对<a href="system-design.html#5-故障设计矩阵">故障设计矩阵</a>的六行，各说出保护行为、恢复路径和能证明它生效的证据，并指出哪一行在缓存全冷时会把重算压到 GPU 上。</li>
+<li>毕业报告至少包含一个负结果，例如远端命中不值得拉取，并说明它在哪个参数区间成立。</li>
+</ol>
+
 <h2 id="预算不足时如何裁剪">预算不足时如何裁剪</h2>
 <p>每天只有 1 小时、周末每天 2 小时时，总共 36 小时。保留第一周核心公式、第二周 Store/TE 主路径、第三周一条集成路线、第四周一份设计报告；舍弃多种硬件、多个推理引擎和 P2P/EP 实操。</p>
 <p><strong>不要舍弃</strong>正确性、性能基线、一次失败分析和面试表达。只运行一个“hello world”不足以支持“熟悉分布式 KV Cache”的面试表述。</p>

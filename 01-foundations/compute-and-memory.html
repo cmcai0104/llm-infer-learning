@@ -415,45 +415,13 @@ GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 <p>量级：假设取消发生在一次 1 GiB 远端加载开始后的 10 ms。网络有效带宽 20 GiB/s 需要 50 ms，H2D 25 GiB/s 需要 40 ms，串行共 90 ms，所以这 1 GiB（128 块）至少还要被占约 80 ms，再加上调度器处理那一轮输出的时间。超时也是同样的道理：调用方超时只是不再等待，目标块必须先隔离，等完成或取消确认后才能复用；迟到的回调靠代际编号识别并丢弃，见<a href="design-atlas.html#d10--远端加载超时与租约到期">设计图册 D10</a>。vLLM 中加载失败和加载期间取消这两条失败时间线（带源码行号）见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-load-timeline">源码精读：失败时间线 A</a> 与<a href="../02-runtime/implementations/vllm/request-walkthrough.html#fail-cancel-timeline">时间线 B</a>。</p>
 <p><strong>失败怎样退化</strong>：可重算的前缀出错时，正确的退法是缩短复用范围，而不是让请求整体失败或吞下坏数据，也就是从第一个失效位置截断，之后的 token 交给本地 Prefill。vLLM 外部加载失败时，默认 <code>kv_load_failure_policy=fail</code>，请求以错误结束；改为 <code>recompute</code> 才会从截断点重算（<code>vllm/config/kv_transfer.py:117-120</code>）。调度器怎样截断进度，见<a href="../02-runtime/implementations/vllm/architecture.html#7-外部缓存如何加入运行链路">vLLM 设计图 §7</a>。活跃 Decode 的状态丢失（例如持有它的 GPU 故障）不是普通的 cache miss：对于已经流式返回给用户的 token，要么连同 prompt 一起重放再接着算，要么终止请求。另一类退化发生在整体层面：缓存大面积失效时，原本靠命中省掉的 Prefill 会一起回来，需要限速和准入，否则重算会压垮 Prefill 能力，见<a href="design-atlas.html#d2--计算缓存与共享存储部署">设计图册 D2</a>。</p>
 <h2 id="9-gpu-执行优化">9. GPU 执行优化</h2>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>技术</th>
-<th>主要优化对象</th>
-<th>代价与限制</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>CUDA Graph</td>
-<td>CPU 发射大量 kernel 的开销</td>
-<td>shape、地址与控制流约束；capture 与额外内存</td>
-</tr>
-<tr>
-<td>CPU/GPU overlap</td>
-<td>调度与结果处理产生的 GPU 空隙</td>
-<td>依赖和资源生命周期更复杂</td>
-</tr>
-<tr>
-<td>算子融合</td>
-<td>中间张量读写与 launch</td>
-<td>寄存器压力、可维护性与 shape 适用范围</td>
-</tr>
-<tr>
-<td>FlashAttention</td>
-<td>Attention 的 HBM 流量与中间矩阵</td>
-<td>硬件、dtype、head dimension 与 backend 限制</td>
-</tr>
-<tr>
-<td>高效 Attention backend</td>
-<td>针对 Prefill/Decode 的算法与 kernel</td>
-<td>不同模型、形状和模式的兼容性</td>
-</tr>
-</tbody>
-</table></div>
-<p>FlashAttention 使用分块与在线 softmax 等方法，避免完整 Attention 矩阵落地，数学上保持原 Attention。浮点计算顺序变化可能导致数值差异，不应默认 bitwise 一致。</p>
-<p>FlashInfer 等库提供一系列推理 kernel；在 SGLang 中应区分上层接口、backend 选择和底层 kernel。</p>
-<p>Kernel 学习路线：shape 与布局 → 数据流量 → launch → 向量化/分块 → 融合 → 数值验证 → 端到端验证。</p>
+<p>这一节沿着一次 Decode 步骤的时间往下拆：GPU 等的是 CPU 发射 kernel，还是 CPU 自己的调度与结果处理，还是 HBM 上的数据往返。每种优化各对准其中一项。下面的 kernel 数和单次发射耗时是教学假设，其余数字沿用 §3 的 H100 与 8B 模型。</p>
+<p><strong>CUDA Graph 对准 kernel 发射开销。</strong>CPU 每发射一个 kernel 都有微秒级开销。设每层约 10 个 kernel，32 层约 320 个，每次发射约 5 μs，一步的发射总共约 1.6 ms。发射是异步的，只要 GPU 上每个 kernel 跑得比 CPU 发射得慢，CPU 就能一直跑在前面，这部分开销被藏住。单卡 batch 64 的 Decode 一步约 4.8 ms（§3），平均每个 kernel 约 15 μs，比 5 μs 长，发射基本被藏住。把同一个模型切到 TP=8，每张卡每步只读约 2 GB 权重，约 0.6 ms，平均每个 kernel 约 1.9 μs，比发射还短，于是这一步被 CPU 发射拖到约 1.6 ms，GPU 有一大半时间空着；TP 的 all-reduce 还会再加 kernel。CUDA Graph 把一串 kernel 预先录制下来，一次提交、整段重放，正好解决这种情况。代价来自“录制”：录下的是固定的 shape 和地址，所以要按 batch 大小分档录制，实际 batch 向上补齐到某一档（例如 37 补到 40）；动态控制流不能放进图里；每一档图都要额外的显存。</p>
+<p><strong>CPU/GPU 重叠对准每一步之间的 CPU 工作。</strong>每步之间，CPU 要调度下一批、准备元数据、处理上一步的输出。假设这些工作每步需 1 ms：单卡时一步变成 4.8 + 1 = 5.8 ms，GPU 忙碌约 83%；TP=8 时变成 0.6 + 1 = 1.6 ms，GPU 忙碌只有约 37%。重叠调度在 GPU 执行第 n 步时就准备第 n+1 步。它不能消除自回归依赖：第 n+1 步的输入 token 要等第 n 步采样，只能留在 GPU 上直接衔接；停止条件也要在第 n 步结果处理完才知道，所以一个已经结束的请求可能被多算一步再丢弃。这多出的一步还在写这个请求的 KV 块，块要等它处理完才能归还，这就是 §8 取消时间线第 3 条的来源。逐步演示见<a href="../02-runtime/advanced-animations.html#6-重叠调度让-gpu-不再等-cpu">进阶动态图解 §6</a>，SGLang 的实现见<a href="../02-runtime/implementations/sglang/runtime.html#51-重叠循环改变了什么">SGLang 运行时 §5.1</a>。</p>
+<p><strong>算子融合对准中间张量的 HBM 往返。</strong>两个相邻 kernel 之间的中间结果，要写回 HBM 再读出来，融合成一个 kernel 就省掉这次往返。省多少取决于中间张量相对主流量有多大。Decode batch 64 时，一个 4,096 维的中间张量只有 64 × 4,096 × 2 B = 512 KiB，与每步 16 GB 的权重读取相比可以忽略，融合在这里的收益主要是少发射 kernel。8K prompt 的 Prefill 中，同样的中间张量是 8,192 × 4,096 × 2 B = 64 MiB，一次写加读是 128 MiB，约 40 μs；每层省掉两次、32 层共约 2.56 ms，相对约 150 ms 的 Prefill 下界不到 2%。融合的代价是寄存器压力、可维护性和 shape 的适用范围变窄。</p>
+<p><strong>FlashAttention 对准注意力矩阵本身。</strong>朴素实现会把每个头的 S × S 注意力分数写回 HBM。8K prompt 时，每层每头的分数矩阵是 8,192² × 2 B = 128 MiB，32 层 × 32 头共 128 GiB；写一次、读一次约 275 GB，按 3.35 TB/s 至少约 82 ms，已经接近 Prefill 计算下界 150 ms 的一半，而且还没算 softmax 的中间读写。FlashAttention 按块计算，用在线 softmax 把分块结果合并，分数只在片上存储里出现，不落地。HBM 流量因此降到与 Q、K、V、O 本身同一量级：每层读 Q、K、V 各一次、写 O 一次约 160 MiB，全模型约 5 GiB，约 1.6 ms（K、V 按查询分块重复读取会再多一些）。数学上它保持原 Attention，但浮点计算顺序变了，不应默认与朴素实现 bitwise 一致。逐步演示见<a href="../02-runtime/advanced-animations.html#5-flashattention分块与在线-softmax">进阶动态图解 §5</a>。</p>
+<p><strong>Attention backend 的差别在 Prefill 与 Decode 的形状。</strong>Prefill 是很多查询对很多键，适合大块矩阵计算；Decode 每个请求只有一个查询，batch 小、上下文长时，按请求和头切分的并行度不够填满 GPU，常见做法是沿序列方向把 KV 切成几段并行计算，再合并结果（split-KV）。所以同一个模型，Prefill 和 Decode 往往走不同的 kernel，不同 backend 对 dtype、head 维和模型结构的支持范围也不同。FlashInfer 等库提供一系列推理 kernel；在 SGLang 中应区分上层接口、backend 选择和底层 kernel。</p>
+<p>学习 kernel 可以按这个顺序：shape 与布局 → 数据流量 → launch → 向量化/分块 → 融合 → 数值验证 → 端到端验证。带宽、异步完成和分析工具的展开见 <a href="../06-serving/gpu-kernel-basics.html#3-kernel-为什么要融合">GPU 与 kernel 基础</a>。</p>
 <h2 id="10-量化与投机解码">10. 量化与投机解码</h2>
 <h3 id="101-量化">10.1 量化</h3>
 <p>量化作用在哪类数据上，主要就省哪一份成本。权重量化减少权重容量和每步要读的字节：8B 模型从 BF16 的约 16 GB 降到 FP8 的约 8 GB，小 batch Decode 每步读权重的下界从约 4.8 ms 降到约 2.4 ms。激活量化会改变算子路径和数值范围。KV 量化减少缓存容量和读取字节：每 token 从 128 KiB 降到约 64 KiB，但 scale 等元数据会多占一点空间，量化格式也成为缓存兼容性的一部分，见<a href="../03-kv-cache/model-variants.html#6-kv-量化省一半也多一层格式">KV 量化</a>。实际收益还取决于硬件有没有对应的 kernel、反量化成本以及 batch 大小，压缩倍率不等于速度倍率。验证至少要包括任务质量、logprob 或合理的数值检查、显存、吞吐和尾延迟。</p>
@@ -507,48 +475,15 @@ GPU： [Prefill chunk][Decode][Prefill chunk][Decode]...
 <h2 id="12-moe">12. MoE</h2>
 <p>MoE 的每个 token 只激活少数专家，减少的是每个 token 的部分计算量，下面这些成本依然存在：全部专家权重都要驻留并分布到各张卡上；token 路由会让专家负载不均；跨 GPU 的 dispatch/combine 依赖 All-to-All，受拓扑影响；分到每个专家的 batch 变小，GEMM 效率下降。所以分析 MoE 时，要同时说清激活参数、总参数、专家并行、路由负载和通信；只看激活参数，会低估显存与通信开销。KV 的大小由注意力层决定，与专家数无关，见<a href="../03-kv-cache/model-variants.html#5-moe专家不改变-kv">MoE：专家不改变 KV</a>。逐步演示见<a href="../02-runtime/advanced-animations.html#2-专家并行token-怎样找到专家">进阶动态图解 §2</a>。</p>
 <h2 id="13-生产系统能力">13. 生产系统能力</h2>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>能力</th>
-<th>需要解决的问题</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>限流与背压</td>
-<td>防止排队失控与资源耗尽</td>
-</tr>
-<tr>
-<td>超时与取消</td>
-<td>保证用户离开后资源仍能正确清理</td>
-</tr>
-<tr>
-<td>路由</td>
-<td>平衡缓存局部性、排队时间和负载</td>
-</tr>
-<tr>
-<td>可观测性</td>
-<td>请求、调度、缓存、模型、网络的统一关联</td>
-</tr>
-<tr>
-<td>灰度与版本</td>
-<td>模型升级后旧缓存不能误复用</td>
-</tr>
-<tr>
-<td>多租户</td>
-<td>访问控制、配额、缓存命名空间与隐私</td>
-</tr>
-<tr>
-<td>故障恢复</td>
-<td>区分可重算前缀与丢失的活跃状态</td>
-</tr>
-<tr>
-<td>容量规划</td>
-<td>围绕 SLO 和 Goodput，而不是只看 GPU 利用率</td>
-</tr>
-</tbody>
-</table></div>
+<p>前面各节讲的是一张卡上的一个请求，生产系统还要回答四个问题：请求太多时谁来挡，用户离开后谁来收尾，模型升级时旧缓存怎么办，出故障时哪些状态能重算。下面沿用 §4–§5 的那组数字（每个请求 8,192 token prompt、前 4,096 token 命中、平均停留 6.76 s、每个在途请求约 1.016 GiB KV、KV 预算 40 GiB、Prefill 教学值 20,000 token/s），把这些能力串起来。</p>
+<p><strong>限流与背压</strong>防止排队失控。KV 预算决定最多约 40 ÷ 1.016 ≈ 39.4 个请求同时在途，按 Little 定律对应到达率上限约 39.4 ÷ 6.76 ≈ 5.8 req/s；Prefill 算力决定的上限是 20,000 ÷ 4,096 ≈ 4.9 req/s，还没扣 Decode 的份额。两者取较紧的一个，所以入口限流要设在 4.9 req/s 以下，超出的请求在入口排队或被拒绝，而不是放进来触发抢占。§5 已经说明，超过这个点之后 <var>W</var> 变长、<var>N</var> 继续增大，会形成正反馈。</p>
+<p><strong>超时与取消</strong>保证用户离开后资源仍能正确清理：取消只让请求不再被调度，块要等在途的计算或传输上报完成后才归还，见 <a href="#8-准入回退与取消">§8</a>。</p>
+<p><strong>路由</strong>要在缓存局部性、排队时间和负载之间权衡。命中最长的节点不一定最快，一个具体的两节点代入见<a href="../03-kv-cache/capacity-and-reuse.html#10-调度与排队">调度与排队</a>。</p>
+<p><strong>可观测性</strong>要求请求、调度、缓存、模型和网络的记录能用同一个请求标识关联起来，才能把一次慢请求的 TTFT 拆成分段，见<a href="../05-transfer/transport-and-lifetime.html#7-1-six-timestamps">搬运与就绪 7.1</a>。</p>
+<p><strong>灰度与版本</strong>首先是正确性问题：模型升级后，旧缓存不能被新模型误复用，所以模型 revision 要进入缓存身份。它同时也是容量问题：新版本上线时缓存是冷的，原本命中的 4,096 token 都要重算，每个请求需要 8,192 token 的 Prefill，4 req/s 时需要 32,768 token/s，是 20,000 token/s 的 1.64 倍。先灰度 10% 的流量，Prefill 需求是 0.9 × 16,384 + 0.1 × 32,768 ≈ 18,022 token/s，约 90%，紧但放得下；等新版本的缓存预热后再扩大比例。更大规模的灰度算例见<a href="design-atlas.html#d13--模型格式升级与多租户隔离">设计图册 D13</a>。</p>
+<p><strong>多租户</strong>要同时处理访问控制、配额、缓存命名空间与隐私。命名空间只负责隔离，不等于授权；谁能用哪个命名空间，由认证与授权决定，见<a href="../08-career/expert-interview-guide.html#a-身份命名空间与格式">专家总纲 A 组</a>。</p>
+<p><strong>故障恢复</strong>要区分可重算的前缀与丢失的活跃状态：前者截断复用范围后本地重算，后者要么重放、要么终止，见 <a href="#8-准入回退与取消">§8</a> 末段。</p>
+<p><strong>容量规划</strong>围绕 SLO 和 goodput，而不是只看 GPU 利用率。goodput 只计满足延迟约束的请求，计数例子见<a href="../07-practice/implementations/vllm/walkthrough.html#题-5延迟与-goodput">实践题 5</a>。</p>
 <h2 id="14-常用排查顺序">14. 常用排查顺序</h2>
 <p>排查性能问题时，顺序比工具更重要。先固定版本、输入和负载，让问题能够复现。再确认请求量是否充足、是否被客户端限流（见 §5 的 offered rate）。接着把 TTFT、ITL 和排队时间分开（见 §4）。然后看 CPU、GPU、拷贝和通信之间谁在等谁，§3 的上界告诉你“最好能多快”。如果开了缓存，还要检查命中来自哪一层、实际少算了多少 token。每次只改变一个主要变量，最后同时比较端到端指标和输出正确性。</p>
 <p>具体实践见 <a href="../07-practice/implementations/sglang/labs.html#9-%E5%AE%9E%E9%AA%8C%E4%B8%83%E5%88%86%E6%9E%90-trace-%E5%B9%B6%E5%86%99%E6%8A%A5%E5%91%8A">实验七</a>。</p>

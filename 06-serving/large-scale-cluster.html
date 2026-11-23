@@ -205,14 +205,27 @@ D 池需求（教学假设：每请求输出 256 token、每 GPU 解码 2,560 to
 <tr><td>版本发布</td><td>新旧模型或新旧 KV 格式同时存在，缓存不能混用</td><td>按命名空间隔离、灰度发布、可回滚；见<a href="../01-foundations/design-atlas.html#d13--模型格式升级与多租户隔离">设计图 D13</a></td></tr>
 <tr><td>异构硬件</td><td>不同代际、不同厂商的卡混在一起，性能和支持的特性不同</td><td>按硬件分池；Prefill 和 Decode 可以用不同的卡</td></tr>
 </tbody></table></div>
+<h3 id="51-缓存冷启动">5.1 缓存冷启动的量级</h3>
+<p>上表里的“冷启动”指的是权重。对 KV 缓存主线更重要的是另一种冷启动：缓存服务重建，或者模型、KV 格式升级后换了 namespace，共享层从空开始。这时要回答两个问题：命中率要多久回到稳态，这期间要多付多少 Prefill。沿用 §2 的 D2 规模，再加一条<strong>教学假设</strong>：可复用的请求均匀落在 N 个不同的 8K 前缀上，N = 32 TiB ÷ 1 GiB = 32,768；这类请求的到达率 λ = 150 req/s（另外 25% 的请求本来就不复用）；每个前缀第一次被请求时重算并写回，之后都命中。</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>h</mi><mo>(</mo><mi>t</mi><mo>)</mo><mo>=</mo><msub><mi>h</mi><mi>&#8734;</mi></msub><mo>(</mo><mn>1</mn><mo>&#8722;</mo><msup><mi>e</mi><mrow><mo>&#8722;</mo><mi>t</mi><mo>/</mo><mi>&#964;</mi></mrow></msup><mo>)</mo><mo>,</mo><mspace width="1em"/><mi>&#964;</mi><mo>=</mo><mfrac><mi>N</mi><mi>&#955;</mi></mfrac></math>
+</div>
+<pre><code class="language-text">h∞ = 75%，τ = 32,768 ÷ 150 ≈ 218 s
+  回到稳态的 50%：τ × ln 2   ≈ 151 s
+  回到稳态的 90%：τ × ln 10  ≈ 503 s
+  回到稳态的 99%：τ × ln 100 ≈ 1,006 s
+额外 Prefill 总量 = λ × τ = N 次完整重算 = 32,768 × 8,192 ≈ 2.68 亿 token
+  按 20,000 token/s/GPU ≈ 13,422 GPU·s ≈ 3.73 GPU·小时
+峰值（t = 0）= 150 × 8,192 = 1,228,800 token/s ≈ 61.44 个 GPU 当量；t = τ 时降到约 22.6 个
+写回峰值 = 150 GiB/s 逻辑字节，两副本即 300 GiB/s，摊到 128 台约 2.34 GiB/s/台</code></pre>
+<p>这组数说明两件事。第一，额外重算的总量由“不同前缀的个数”决定，和流量怎样切换无关。灰度只是在“峰值高、时间短”和“峰值低、时间长”之间做取舍。按 §4.2 的 P 池，26 张卡按 20,000 token/s 计共 520,000 token/s，扣掉稳态需求 409,600 token/s，还剩 110,400 token/s，即 5.52 个 GPU 当量。要让冷启动峰值不超过这份余量，新 namespace 一开始只能接 5.52 ÷ 61.44 ≈ 9% 的流量。若取 8%，λ 降到 12 req/s，τ 变为 32,768 ÷ 12 ≈ 2,731 s，命中率回到稳态的 90% 约需 1.75 小时。额外需求随命中率上升按 <math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>e</mi><mrow><mo>&#8722;</mo><mi>t</mi><mo>/</mo><mi>&#964;</mi></mrow></msup></math> 下降，因此可以逐步加大比例。灰度期间新旧两个 namespace 同时占用容量，存储最多要为 2 × 32 TiB 的逻辑数据留出空间；否则新 namespace 的写入会挤掉旧 namespace 中仍在服务的热点。</p>
+<p>第二，热点前缀会被重复计算。在均匀假设下，每个前缀每秒只被请求约 0.0046 次，同一前缀被同时计算的概率很低。但组件选型场景 D 中那个每秒被读 40 次的热前缀，在第一次重算（409.6 ms）加写回（1 GiB 按 25 GB/s 约 42.95 ms）的约 0.45 s 里，会有约 18 个请求同时去算同一段前缀。只有对热点做请求合并（single-flight：第一个请求去算，后来的请求等它写回），才能省掉这部分重复。真实负载通常比均匀分布更偏斜，热门前缀会先回温，所以命中率曲线的前段一般比上面的估算上升得更快。</p>
+
 
 <h2 id="6-可观测性与成本">6. 可观测性与成本</h2>
-<ul>
-<li><strong>指标规模</strong>：上万个实例、每个实例几十个指标，标签设计不当会让监控系统先崩；不要把请求 id、原文放进标签。</li>
-<li><strong>端到端追踪</strong>：一个请求可能经过路由、Prefill 池、KV 传输、Decode 池、缓存服务，需要跨组件的 trace 才能定位慢在哪里。</li>
-<li><strong>成本</strong>：GPU 费用占大头，衡量指标应该是“满足 SLO 的每百万 token 成本”，而不是单纯的吞吐；电力和散热在这个规模也会成为约束。</li>
-</ul>
-
+<p><strong>指标规模先算序列数。</strong>Prometheus 这类系统按“指标名 × 标签取值组合”计算时间序列。设有 10,000 个实例，每个实例导出 40 个普通指标和 10 个 histogram；每个 histogram 有 12 个显式桶，加上 <code>+Inf</code> 桶、<code>_sum</code> 和 <code>_count</code>，共 15 条序列。总数是 10,000 × (40 + 10 × 15) = 190 万条。如果只给其中 5 个 counter 加一个有 100 个取值的租户标签，就再多出 10,000 × 5 × 99 ≈ 495 万条，总量变为原来的 3.6 倍。请求 id、原文这类取值无界的字段一旦放进标签，序列数会随请求数一起增长，监控系统会比服务先出问题。LMCache 的 <code>cache_salt</code> 标签就属于这种情形，处理办法见 <a href="implementations/lmcache/observability.html#12-四条反直觉的口径">LMCache 可观测 1.2</a>。</p>
+<p><strong>端到端追踪要采样。</strong>一个请求会经过路由、P 池排队、Prefill、缓存查找、KV 传输、D 池和缓存服务，至少产生十个 span。D12 的 200 req/s 放大 100 倍是 2 万 req/s，全量追踪就是每秒 20 万个 span。按 1% 均匀采样，每秒只剩 2,000 个，但 P99 的慢请求恰好最容易被漏掉。常见做法是请求结束后再按耗时决定是否保留，即尾部采样：慢于 SLO 的全部保留，其余按比例保留。</p>
+<p><strong>成本要按达标的 token 算。</strong>沿用 §4.2 的 D 池（每 GPU 解码 2,560 token/s）和 <a href="implementations/vllm/performance-and-parallelism.html#容量和成本">vLLM 性能 P10</a> 的成本单位（1 GPU·小时 = 1 单位）。如果 90% 的 token 满足 ITL 目标，每 GPU 每小时有 2,560 × 3,600 × 0.9 ≈ 829 万个达标 token，每百万达标 token 约 0.121 单位。如果为了提高吞吐把 batch 加大到 3,200 token/s，但达标比例降到 60%，就只剩 691 万个达标 token，约 0.145 单位：吞吐高了 25%，单位成本反而高了约 20%。到了这个规模，电力和散热也要算进成本。</p>
 <h2 id="7-面试怎么答">7. 面试怎么答</h2>
 <p><strong>问</strong>：把一个 KV 缓存方案从 100 张卡扩到 1 万张卡，会遇到什么问题？</p>
 <p>每一点都按“量级 → 瓶颈 → 做法 → 怎样验证”展开。下面以本库两套现成算例为起点，按卡数线性放大 100 倍。<strong>教学假设</strong>：负载与工作集随卡数线性增长，模型仍为 128 KiB/token。两套算例的并行口径不同（Mooncake 专项为 TP8，D12 为 TP4），这里只取量级。</p>
@@ -227,7 +240,7 @@ D 池需求（教学假设：每请求输出 256 token、每 GPU 解码 2,560 to
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景万卡推理集群长什么样">1. 全景：万卡推理集群长什么样</a><a class="level-2" href="#2-故障从偶尔变成每天都有">2. 故障：从偶尔变成每天都有</a><a class="level-2" href="#3-网络最贵的瓶颈">3. 网络：最贵的瓶颈</a><a class="level-3" href="#31-收敛比算例">3.1 收敛比：平均够用，热点不够</a><a class="level-2" href="#4-调度与路由从选一台机器到全局优化">4. 调度与路由：从选一台机器到全局优化</a><a class="level-3" href="#41-第三个调度信号网络代价">4.1 第三个调度信号：网络代价</a><a class="level-3" href="#42-pd-配比怎样调">4.2 PD 配比怎样调：信号、周期和防抖</a><a class="level-2" href="#5-弹性与发布">5. 弹性与发布</a><a class="level-2" href="#6-可观测性与成本">6. 可观测性与成本</a><a class="level-2" href="#7-面试怎么答">7. 面试怎么答</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景万卡推理集群长什么样">1. 全景：万卡推理集群长什么样</a><a class="level-2" href="#2-故障从偶尔变成每天都有">2. 故障：从偶尔变成每天都有</a><a class="level-2" href="#3-网络最贵的瓶颈">3. 网络：最贵的瓶颈</a><a class="level-3" href="#31-收敛比算例">3.1 收敛比：平均够用，热点不够</a><a class="level-2" href="#4-调度与路由从选一台机器到全局优化">4. 调度与路由：从选一台机器到全局优化</a><a class="level-3" href="#41-第三个调度信号网络代价">4.1 第三个调度信号：网络代价</a><a class="level-3" href="#42-pd-配比怎样调">4.2 PD 配比怎样调：信号、周期和防抖</a><a class="level-2" href="#5-弹性与发布">5. 弹性与发布</a><a class="level-3" href="#51-缓存冷启动">5.1 缓存冷启动的量级</a><a class="level-2" href="#6-可观测性与成本">6. 可观测性与成本</a><a class="level-2" href="#7-面试怎么答">7. 面试怎么答</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

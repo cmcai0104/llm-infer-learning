@@ -219,7 +219,10 @@ TP=4 且 KV 均匀切分、无复制 → 每 rank 的 chunk = 8 MiB
 每请求 32 个 chunk × 4 个 rank = 128 个存储对象
 128 × 8 MiB = 1 GiB
 </code></pre>
-<p>这里没有 allocator、元数据和副本开销。TP=4 的除法有明确前提；不能直接套到 KV head 复制、MLA、滑窗或混合状态模型。引擎最终跳过的 token 还受边界与首 token 处理影响。</p>
+<p>这里没有计入 allocator、元数据和副本的开销。TP=4 下的除法有明确前提，不能直接套到 KV head 复制、MLA、滑窗或混合状态模型上。</p>
+<p>命中了 1 GiB，也不等于引擎跳过全部 8,192 token。引擎必须为最后一个 token 算出 logits 才能采样下一个 token，所以本地前缀缓存的命中上界是 <code>num_tokens − 1</code> = 8,191（vLLM 的 <code>Request.get_max_cache_hit_length()</code>，<code>vllm/v1/request.py:352-356</code>）。本地命中还只能按完整 block 计。block = 64 时（新基线的 <code>DEFAULT_BLOCK_SIZE</code>，<code>vllm/config/cache.py:186</code>；没有显式设定时，可能被 attention 后端调整），8,191 向下对齐到 127 × 64 = 8,128，最后 64 个 token 要重算。源码注释写明了这一点：这里会重算一整块，而不只是一个 token（<code>vllm/v1/core/kv_cache_manager.py:317-327</code>）。按本库教学值 20,000 token/s，64 个 token 约 3.2 ms；block = 16 时只重算 16 个，约 0.8 ms。</p>
+<p>如果经外部连接器加载，对齐粒度就换成外部缓存的 chunk。LMCache MP 连接器要求命中长度是 chunk 的整数倍（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:776-779</code>）。调度器先把本地命中按 block 对齐，再交给连接器，由外部补齐之后的部分（<code>vllm/v1/core/sched/scheduler.py:1140-1153</code>）。如果外部报告的命中覆盖了全部 8,192 token，加载完成后，调度器会把已计算长度改回 8,191，只重算 1 个 token（<code>vllm/v1/core/sched/scheduler.py:3598-3611</code>）。对一个 8,192 token 的 prompt，LMCache 服务端是否报告整段命中，本页未核。对应的练习见 <a href="../07-practice/implementations/vllm/walkthrough.html#题-4全命中仍重算">vLLM 实验题 4</a>。</p>
+
 <h2 id="3-不可变对象与完整发布">3. 不可变对象与完整发布</h2>
 <p><img src="../01-foundations/diagrams/d06-object-protocol.svg" alt="对象协议" /></p>
 <p>写入可分成保留空间、填充、验证完成、发布四步。重复写同一个内容 key 可以设计成幂等，但需要处理两个写者同时写、一个写者失败、已有 key 内容不一致等情况。</p>

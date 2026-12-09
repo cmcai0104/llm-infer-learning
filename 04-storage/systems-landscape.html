@@ -1,0 +1,1178 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>业界 KV Cache 存储方案横向对比：同一套问题看十个系统和十篇论文 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+</details>
+<details open><summary>04 分布式存储</summary>
+<a href="index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="systems-landscape.html" aria-current="page">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">04 分布式存储 · 专注 KV Cache 存储</div>
+<article>
+<section id="learner-content">
+<h1 id="systems-landscape">业界 KV Cache 存储方案横向对比：同一套问题看十个系统和十篇论文</h1>
+
+<p><strong>本页定位</strong>：这一页不深讲任何一个系统，只做横向对照。业界的 KV Cache 存储方案和相关论文都要回答同样十个问题：</p>
+<ul>
+<li>在哪一层接入；</li>
+<li>用什么当 KV 的身份；</li>
+<li>写完后何时让别人看到；</li>
+<li>读的时候靠什么防止被回收；</li>
+<li>别人从哪里知道它在哪里；</li>
+<li>其余五问见第 1 节的表。</li>
+</ul>
+<p>本页把各家的回答放进同一张框架里比较。已讲过的内容放在下面几页，本页不重讲：</p>
+<ul>
+<li>LMCache 与 Mooncake 在本页只作参照行，机制见 <a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache 概览</a> 和 <a href="implementations/mooncake/architecture.html">Mooncake 知识地图与设计图</a>。</li>
+<li>对象发布、租约、写寿命这些通用原理见 <a href="kv-cache-storage.html">KV Cache 存储详解</a>。</li>
+<li>分层卸载的保存、加载、预取（含 CachedAttention 的重叠判据与预取窗口）见 <a href="tiered-offload.html">KV 分层卸载</a>。</li>
+<li>路由视图和 llm-d 事件索引的重放窗口见 <a href="../06-serving/cache-aware-scheduling.html">缓存感知调度</a>。</li>
+<li>CacheGen 的编码机制见 <a href="../03-kv-cache/compression-and-selection.html#7-wire-format-coding">KV 压缩与选择第 7 节</a>。</li>
+</ul>
+
+<p>证据有三种写法：</p>
+<ul>
+<li>“文档自述”“论文自述”：原文的说法。</li>
+<li>源码结论：写成 <code>路径:行</code>（基线短 SHA），基线列在第 8 节。</li>
+<li>“推导”或 △：本页从机制或数字推出、原文没写的结论。</li>
+</ul>
+<p>厂商和论文的性能数字一律是作者自报，必须连同硬件、模型、负载和基线一起读。本项目没有在 GPU 或 RDMA 上复现其中任何一个。</p>
+
+<h2 id="ten-questions">1. 用来对照的十个问题</h2>
+
+<p>厂商文档各讲各的重点，直接并排读很难对上。本页给每个系统问同样十个问题。资料没有回答的就写“未述”，不替它补。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>问题</th><th>为什么要问它</th></tr></thead>
+<tbody>
+<tr><td>1 定位与集成点</td><td>组件挂在哪一层，决定它看得到什么信息（调度队列、块表，还是只有字节），也决定失败时谁来兜底。</td></tr>
+<tr><td>2 KV 身份</td><td>会改变 KV 字节的因素有模型、并行布局、前文、LoRA、多模态输入、隔离用的 salt。key 里漏掉任何一个，都可能把别人的 KV 当成自己的。</td></tr>
+<tr><td>3 层次与放置</td><td>要看哪些层之间能直接搬，以及上下层是否保存同一份数据。这决定容量怎么配、命中后走哪条提升路径。</td></tr>
+<tr><td>4 写入与发布</td><td>字节写完和别人能查到，如果不是同一时刻，半成品就可能被读到。</td></tr>
+<tr><td>5 读取与加载</td><td>命中后数据怎样回到 GPU、能否与计算重叠、请求等待期间处于什么状态。</td></tr>
+<tr><td>6 元数据与索引</td><td>谁知道“哪段 KV 在哪”，这份信息离真实状态有多远、多旧。</td></tr>
+<tr><td>7 准入与淘汰</td><td>什么值得往下写、满了先丢谁。它决定命中率、写放大和 SSD 寿命。</td></tr>
+<tr><td>8 传输</td><td>用什么搬字节、有没有中间拷贝、内存注册的代价付在什么时候。</td></tr>
+<tr><td>9 生命周期与失败</td><td>读到一半被回收、节点故障、事件丢失时会发生什么，由谁恢复。</td></tr>
+<tr><td>10 公开数字</td><td>有没有可复算的数字，条件是什么，相对什么基线。</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="five-positions">1.1 五类定位</h3>
+
+<p>第一问的答案限定了后面九问：一个组件只能根据它看得到的信息做决定。按挂在请求路径的哪一层，本页把各系统分成五类。分类和“看得到 / 看不到”两列都是本页按各家定位做的整理，不是某份文档的原话。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>类别</th><th>看得到什么</th><th>看不到什么</th><th>本页涉及的系统</th></tr></thead>
+<tbody>
+<tr><td>引擎内块管理器</td><td>块表、调度队列、每块的引用计数</td><td>其他实例的状态</td><td>TensorRT-LLM KVCacheManager；vLLM BlockPool（本页只讲它发出的 KV 事件）</td></tr>
+<tr><td>挂在引擎 connector 上的分层管理器</td><td>connector 回调给出的保存、加载时机和块布局</td><td>connector 接口没有暴露的调度细节</td><td>Dynamo KVBM、AIBrix Offloading Connector</td></tr>
+<tr><td>独立缓存服务或存储</td><td>对象或文件，以及调用方给的 key</td><td>块表、请求排队</td><td>LMCache MP、Mooncake Store、InfiniStore、3FS（文件系统，本身没有 KV 语义）</td></tr>
+<tr><td>统一缓存层</td><td colspan="2">资料只给了定位</td><td>华为 UCM</td></tr>
+<tr><td>路由层事件索引</td><td>引擎发出的块存入、移除事件</td><td>字节本身，以及引擎内部真实的淘汰时刻</td><td>llm-d KV-Cache Indexer</td></tr>
+</tbody>
+</table></div>
+
+<p>SGLang HiCache 是引擎内建的分层管理器，分 L1 GPU、L2 host、L3 存储后端三层。本页只看它的 HF3FS 后端，HiCache 本身已在资料库的 SGLang 页面讲过。</p>
+
+<h2 id="overview-table">2. 工业系统总对照表</h2>
+
+<p>表格读法：</p>
+<ul>
+<li>每格一句话；“未述”表示所读资料没有写；带 △ 的内容是本页推导。</li>
+<li>“参照”两行取自资料库已审页面，本页没有重新核对。</li>
+<li>华为 UCM 只有定位，第 2–9 问都未述，放在 4.1 节单独说明，不进下表；vLLM 事件发布端并入 llm-d 一行。</li>
+<li>表格较宽，窄屏可以横向滚动。</li>
+</ul>
+
+<div class="table-scroll"><table>
+<thead><tr><th>系统</th><th>1 定位 / 集成点</th><th>2 KV 身份</th><th>3 层次与放置</th><th>4 写入与发布</th><th>5 读取与加载</th><th>6 元数据与索引</th><th>7 准入与淘汰</th><th>8 传输</th><th>9 生命周期与失败</th><th>10 公开数字</th></tr></thead>
+<tbody>
+<tr><td>Dynamo KVBM</td><td>引擎 connector（vLLM <code>DynamoConnector</code>；TRT-LLM <code>DynamoKVBMConnectorLeader/Worker</code>），leader/worker 经 ZMQ 协调，etcd 做发现</td><td><code>sequence_hash</code>，带 <code>salt_hash</code>，按 page</td><td>G1 GPU / G2 pinned host / G3 NVMe / G4 远端；write-through，容量须逐层递增</td><td><code>Complete → register()</code> 之后才可见</td><td>onboard 走 H→D、Disk→D；<code>inter</code> 异步（默认）或 <code>intra</code> 逐层</td><td>每池一个注册表，外加远端 block set registry；NATS/ZMQ 事件平面</td><td>写盘前有频次过滤（两份文档默认值不一致）；淘汰算法未述</td><td>CUDA 拷贝；NIXL（UCX、POSIX、GDS）；MLA 可 NCCL 广播</td><td>RAII 句柄被 drop 即发 Remove；容器内 cuFile 注册失败时 Disk→D 挂起</td><td>未给性能数字</td></tr>
+<tr><td>TensorRT-LLM</td><td>引擎内 KVCacheManager（V2 为默认）；对外有 buffered 和 streaming 两种事件</td><td>32 token 块；SHA-256 key，salt 混入 hash，只比 digest；多模态用 BLAKE3</td><td>GPU → host → disk（disk 仅 V2，容量都按字节配）</td><td>填满即进 radix 树；GPU→host 在淘汰时回写；可选写盘 write-through</td><td>radix 匹配后拷回 GPU；disk→host 预取；逐层重叠未述</td><td>每 rank 一棵本地 radix 树；streaming 事件带序号和 replay</td><td>优先级 LRU（0–100，默认 35）；低于 30 不下沉、直接丢</td><td>本机拷贝和磁盘 I/O 线程；V2 不支持按请求选 GDS</td><td>事件尽力交付，序号有洞须重同步；节点故障未述</td><td>未给性能数字</td></tr>
+<tr><td>3FS + DeepSeek API</td><td>3FS：跑在 RDMA 上的分布式文件系统，原生接口 USRBIO；API：盘上上下文缓存</td><td>文件系统没有 KV 身份；API 以“前缀单元”为身份，必须整单元匹配</td><td>SSD 单层，chunk 多副本；与 DRAM/GPU 的配合未述</td><td>3FS：CRAQ 链尾提交；API：三种时机持久化，构建需秒级</td><td>USRBIO 批量提交、深 iodepth；重叠未述</td><td>文件元数据在 FoundationDB；KV 索引未公开</td><td>3FS 无 KV 淘汰；API 不再使用后数小时到数天自动清除</td><td>RDMA，Iov 由客户端注册，零拷贝</td><td>心跳续租、链版本；API 尽力而为</td><td>聚合读约 6.6 TiB/s；单个客户端节点峰值 40 GiB/s（自报）</td></tr>
+<tr><td>SGLang HiCache-HF3FS</td><td>HiCache 的 L3 后端，注册名 <code>hf3fs</code></td><td>按页的前缀链 hash，加 <code>extra_key</code>/salt 种子；key 里没有模型名</td><td>host 池 → 每 rank 一个 1 TiB 文件，切成页槽；TP 相同才能共享 △</td><td>reserve → 写 → <code>confirm_write</code> 后才进索引</td><td><code>batch_exists</code> 取连续前缀 → 锁外批量读，按字节数判成功</td><td>进程内本地索引，或全局 HTTP metadata server（每 60 s 存一次 JSON）</td><td>每 rank 一个 <code>OrderedDict</code> LRU；页用尽时立刻把最旧页给新写者；无准入</td><td>USRBIO；host 池与 Iov 之间每个方向多一次 memcpy</td><td>失败返回 False，由 HiCache 重算；读路径无租约和校验，存在覆写窗口 △</td><td>无</td></tr>
+<tr><td>AIBrix</td><td>云原生平台；接入 vLLM 的是 Offloading Connector；SGLang 有 <code>aibrix</code> 后端</td><td>沿用引擎块大小；L2 key 默认 <code>ROLLING_HASH</code>；可选 token 复核</td><td>L1 引擎内 DRAM + 可选的 L2 远端缓存</td><td>L2 写入默认 <code>HOT</code>，同步写</td><td><code>prefetch</code> / <code>exists</code> / <code>mget</code>；缺块多时发二次 get</td><td>直连缓存服务器，或经 meta service（每 30 s 刷新成员）</td><td>L1 用 S3FIFO（默认）/ LRU / FIFO</td><td>RDMA、GDR、同机共享内存</td><td>只有按 token 计的超时；其余未述</td><td>Bird-SQL、4×A10：吞吐 +51.6%，P99 TTFT −77.3%（自报，模型未述）</td></tr>
+<tr><td>InfiniStore</td><td>与 vLLM 部署在同一台机器上的独立 KV 服务</td><td>变长 key（可放 model_id、request、token hash）；粒度未述</td><td>DRAM + SSD；SSD 怎么组织未述</td><td>prefill 阶段逐层写；可见性未述</td><td>decode 前由单独线程下载，完成后通知调度器</td><td>未述</td><td>未述（分配器可选 bitmap / jemalloc）</td><td>本地 GPU 拷贝、RDMA 读写；启动时预注册内存池</td><td>未述</td><td>网络开销 ≤1%（资料未给条件）</td></tr>
+<tr><td>llm-d Indexer（含 vLLM 事件发布端）</td><td>Router EPP 里的索引，消费 vLLM/SGLang/TRT-LLM 的事件；vLLM 每个调度步发布一批</td><td>Router 自己分词并重新推导块 key，块大小须与引擎一致；LoRA、多模态进 key</td><td>事件带介质（vLLM <code>medium</code>：GPU/CPU/STORAGE）；打分权重 gpu 1.0 / cpu 0.8</td><td>索引只由事件写入；推测条目 TTL 2 s；vLLM 默认模式下命中不发 Stored</td><td>按从第 0 块起的连续命中数打分，再和负载打分组合</td><td>内存两级 LRU / Ristretto / Redis；删除按引用计数去重</td><td>索引自己按 LRU 淘汰；vLLM 的 Removed 要等块被重新分配时才发</td><td>ZMQ PUB/SUB；vLLM 可另开 ROUTER replay（保留 10,000 批）</td><td>Router 只能单副本；重启后 replay 窗口之前的块缺失；vLLM 发送失败的批无法 replay △</td><td>P90 TTFT 0.542 s，approximate 为 31.083 s（自报，条件见路由页）</td></tr>
+<tr><td>参照：LMCache MP</td><td>独立 MP 服务 + 引擎侧 <code>LMCacheMPConnector</code></td><td><code>ObjectKeyIdentity</code> 六字段，chunk 粒度</td><td>L1 + L2 adapter（可接 Mooncake）</td><td>staging → 完成发布 → resident</td><td>lookup 加读锁 → prefetch → retrieve</td><td>各 server 自管；多 server 时取命中数最小值</td><td>按水位淘汰</td><td>服务端做 D2H/H2D</td><td>读保留；多余的尾部锁退还</td><td>见资料库</td></tr>
+<tr><td>参照：Mooncake Store</td><td>独立存储服务：Master + Transfer Engine（TE）</td><td>对象 key（由上层构造）</td><td>远端 DRAM 段，另有磁盘/DFS</td><td>PutStart（PROCESSING）→ PutEnd（COMPLETE）之后才可读</td><td><code>GetReplicaList</code> 取副本和读租约，读完复核</td><td>集中式 Master；新基线按 key 加锁</td><td>高水位触发、按比例淘汰；有租约和 soft pin 的豁免</td><td>TE 直接搬字节，RDMA/TCP，不经过 Master</td><td>读租约；写失败走 PutRevoke</td><td>见资料库</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="four-threads">3. 四条主线</h2>
+
+<p>总表适合查，不适合理解。下面沿一份 KV 的生命周期挑出四个问题，把各系统的做法放在一起讲因果：</p>
+<ul>
+<li>3.1：用什么当身份。</li>
+<li>3.2：写完后何时让别人看到，读的时候靠什么不被回收。</li>
+<li>3.3：放在哪一层，什么时候往下写。</li>
+<li>3.4：别人从哪里知道它在哪里。</li>
+</ul>
+
+<h3 id="identity">3.1 KV 身份：哪些条件必须进 key</h3>
+
+<p>所有系统都在回答同一个问题：两份 KV 字节什么时候可以互相替代。差别在三处：</p>
+<ul>
+<li>哪些条件写进 key；</li>
+<li>哪些靠命名空间、路径或布局登记来隔离；</li>
+<li>匹配时只比 digest（hash 摘要），还是还要复核 token。</li>
+</ul>
+<p>会改变 KV 字节的因素总要在其中某一处出现：模型与权重版本、并行切分与布局、前面的全部 token、LoRA、多模态输入、隔离用的 salt。</p>
+
+<p><strong>块 hash 链</strong>是最常见的做法。第 i 块的 key 由第 i 块的 token 和第 i−1 块的 key 一起算出，所以一个 key 代表“从开头到这一块为止的整段前缀”。查找从第 0 块开始逐块比，第一次不匹配就停。几家的具体写法：</p>
+<ul>
+<li><strong>vLLM</strong>：对外发布的 <code>BlockStored</code> 事件带 <code>parent_block_hash</code>，每块还有一个 <code>extra_keys</code> 元组，依次是 LoRA 名、多模态的 <code>(mm_identifier, offset)</code>、<code>cache_salt</code> 和 prompt embedding 摘要（<code>vllm/distributed/kv_events.py:31-150</code>（<code>dadf740edf</code>））。这几项就是 vLLM 认为会改变字节、必须混进块 hash 的额外条件。</li>
+<li><strong>KVBM</strong>：用 <code>sequence_hash</code>，salt 经 <code>init_sequence(salt_hash)</code> 带入（Dynamo KVBM 设计文档 v1.4.1）。</li>
+<li><strong>SGLang HF3FS 后端</strong>：按页算 <code>get_hash_str(token_ids, prior_hash, page_size)</code>；命名空间种子由 <code>extra_key</code> 与 <code>cache_salt</code> 经 SHA-256 加长度前缀派生（<code>python/sglang/srt/mem_cache/utils.py:95-118</code>（<code>8f44124e60</code>））。</li>
+</ul>
+
+<p>同样用块 hash，各家<strong>对 digest 的信任程度</strong>不同。</p>
+<ul>
+<li><strong>TensorRT-LLM</strong> 文档写得最明确：salt 混进 hash 的输入，前缀匹配只看 digest 是否相等，不逐 token 复核。所以 block key 必须是抗碰撞的 256 位密码学 hash（SHA-256）。salt 本来是为了防 prompt theft（通过缓存命中推断别人请求的内容）；文档的理由是，换成非密码学 hash 会让人构造碰撞、绕过 salt 隔离，因此明令禁止（TensorRT-LLM KV Cache System 文档 §KV Cache Salting）。V2 管理器把完整的 UTF-8 salt 串放进复用范围，空串和不传是两个不同的范围；多模态输入的 digest 由 UUID 和内容一起算，即 <code>BLAKE3(UUID‖Content)</code>。</li>
+<li><strong>AIBrix</strong> 给了另一种选择：<code>TOKEN_VALIDATION_ENABLED</code>（默认 0）打开时在 L2 复核 token；关闭时可以用更紧凑的布局。</li>
+</ul>
+<p>两者的取舍很直接。只信 digest，省掉存 token 和比 token 的开销，正确性全押在 hash 的抗碰撞性上；复核 token，用空间和比较时间换一层保险。</p>
+
+<p><strong>对象 key 把分片和模型也写进去。</strong>LMCache MP 的 <code>ObjectKeyIdentity</code> 有六个字段：<code>chunk_hash</code>、<code>kv_rank</code>、<code>model_name</code>、<code>object_group_id</code>、<code>cache_salt</code>、<code>tags</code>。除了前缀内容，第几个 KV 分片、哪个模型、同一 chunk 的哪组对象，都算身份的一部分。</p>
+<p>HF3FS 后端正好可以拿来对照，它的 key 里没有模型名：</p>
+<ul>
+<li>MHA 零拷贝布局下，每个 key 拆成 <code>{k}-k</code> 和 <code>{k}-v</code>；</li>
+<li>混合模型的附属池用 <code>{key}_{pool}</code>（<code>python/sglang/srt/mem_cache/storage/hf3fs/storage_hf3fs.py:621-626, 788-792</code>（<code>8f44124e60</code>））；</li>
+<li>MLA 加 Mamba 的混合模型，附属池的 key 再加上 <code>tp_rank_tp_size</code>，并行切分在这种情况下写进了 key；</li>
+<li>每个 rank 写自己的文件 <code>{file_path_prefix}.{rank}.bin</code>；例外是 MLA 模型，所有 rank 共用 rank 0 的文件，rank ≠ 0 跳过写入。</li>
+</ul>
+<p>由此推出（△）两点：</p>
+<ul>
+<li>模型隔离靠文件路径和 metadata server 实例，不靠 key。</li>
+<li>多节点要共享，各节点必须同一个 rank 写同一个 3FS 路径，所以 TP 规模不同的实例不能互相复用（MLA 共用 rank 0 文件时另当别论）。</li>
+</ul>
+
+<p><strong>前缀单元整匹配</strong>是 DeepSeek API 的做法，它放弃了“任意块边界都能命中”。文档说，因为滑动窗口注意力（SWA），每个缓存前缀都是独立、完整的单元，后续请求必须完整匹配某个单元才算命中（DeepSeek API 文档 §Cache Persistence and Hit Rules）。SWA 为什么推出这种设计，见第 6 节。</p>
+
+<p><strong>在路由器侧重新推导 key</strong>是 llm-d 的做法：它不碰字节，却要知道哪个 pod 有哪段前缀。步骤是：</p>
+<ol>
+<li>Router 调 vLLM 的 <code>/v1/*/render</code> 拿 token ID。SGLang 没有这个接口，要单独部署一个 vLLM render 池。</li>
+<li>Router 自己算块 key，所以块大小必须与引擎一致，部署指南里是 64。</li>
+<li>LoRA 名代替基础模型名参与推导；多模态 hash 通过解析 vLLM 的 <code>extra_keys</code> 折进 key 链。</li>
+<li>索引里存的是“topic 里的模型 + 引擎报出的 hash”再 hash 一次，所以不同模型报出相同的 hash 也不会混在一起（llm-d KV-Cache Indexer dev 文档、llm-d v1.0 精确前缀路由文档）。</li>
+</ol>
+<p>llm-d 究竟怎样复算出与 vLLM 完全相同的块 hash（算法、种子、是否用 <code>parent_block_hash</code>），本页未核。</p>
+
+<p>放在一起看，身份信息分布在三个地方：</p>
+<ul>
+<li><strong>key 本身</strong>：vLLM 的 <code>extra_keys</code>、TRT-LLM 的 salt、LMCache 的六个字段。</li>
+<li><strong>命名空间或路径</strong>：HF3FS 的文件路径和 metadata server 实例。</li>
+<li><strong>布局登记</strong>：LMCache 的 dtype 与 shape 不在 key 里，按 <code>(model_name, world_size)</code> 登记（资料库 LMCache 概览第 5 节）；KVBM 做远端访问时交换 <code>LayoutConfig</code>、基址与 stride，用来桥接 TP=4 与 TP=8 这类布局差异。</li>
+</ul>
+<p>放进 key 最不容易漏，代价是 key 变长，跨配置共享也更难。放在路径或登记里，key 更简单，但正确性要靠部署者把路径和配置对齐。这个归纳是本页的整理。</p>
+
+<h3 id="publish-and-protect">3.2 发布与读者保护</h3>
+
+<p>“写完再发布”几乎是各家共有的不变量，只是落在不同位置。真正拉开差距的是发布之后：读者拿到位置、还没读完时，这块空间会不会被别人回收重写。前者防的是读到半成品，后者防的是读到一半被换掉，两件事要分开问。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>系统</th><th>“写完再发布”落在哪里</th><th>发布前读者看到什么</th><th>依据</th></tr></thead>
+<tbody>
+<tr><td>KVBM</td><td>块状态机 Reset → Partial → Complete → Registered。Complete 表示已填满但对他人不可见；调用 <code>register()</code> 之后才进入去重缓存</td><td>查不到</td><td>设计文档 v1.4.1 §Block State Machine</td></tr>
+<tr><td>SGLang HF3FS</td><td><code>_batch_set</code> 先用 <code>reserve_and_allocate_page_indices</code> 拿页号（已存在的 key 跳过），分批写完后由 <code>confirm_write</code> 把成功的 key 放进索引，失败页归还</td><td>查不到 key</td><td><code>storage_hf3fs.py:436-514</code>；<code>mini_3fs_metadata_server.py:42-81</code>（<code>8f44124e60</code>）</td></tr>
+<tr><td>3FS</td><td>CRAQ：写请求从链头沿链传到链尾，链尾提交后逐级 ack。节点可能同时存 committed（v）和 pending（u = v+1）两个版本</td><td>读到带 pending 版本的 chunk 时返回特殊状态码，客户端可以重试或做宽松读</td><td>3FS design notes §Data replication</td></tr>
+<tr><td>DeepSeek API</td><td>前缀单元“已持久化”之后才能命中；文档说构建缓存需要秒级时间</td><td>未命中</td><td>API 文档 §Cache Persistence and Hit Rules、§Additional Notes</td></tr>
+<tr><td>Mooncake Store（参照）</td><td>PutStart 分配空间，以 PROCESSING 状态插入元数据；PutEnd 置为 COMPLETE</td><td>只有 COMPLETE 的副本会返回给读者</td><td>资料库 Mooncake 设计图第 4 节</td></tr>
+<tr><td>LMCache MP（参照）</td><td>staging → 完成发布 → resident</td><td>查不到</td><td>资料库 LMCache 概览第 6 节</td></tr>
+<tr><td>MemServe（论文）</td><td><code>transfer_with_insert</code>：接收方收齐全部数据、通知发送方之后，才在本地 <code>insert</code></td><td>—</td><td>MemServe §4.3</td></tr>
+</tbody>
+</table></div>
+
+<p>读者保护的差别要大得多：</p>
+<ul>
+<li><strong>Mooncake</strong>：读者调用 <code>GetReplicaList</code> 拿副本列表时，同时拿到读租约（新基线默认 KV lease TTL 10000 ms，<code>mooncake-store/include/types.h:94-102</code>（<code>7a34af83</code>））。淘汰会跳过有租约的对象，读完后再复核租约是否仍有效。</li>
+<li><strong>LMCache MP</strong>：lookup 时就给命中的 chunk 加读锁；多 server 时取各自命中数的最小值，超出部分的尾部锁退还。</li>
+<li><strong>KVBM</strong>：在进程内用 RAII（资源随句柄的生命周期自动释放）。<code>PublishHandle</code> 被 drop 时自动发 Remove 事件、从 NIXL 反注册、从远端注册表移除，持有句柄就等于持有这个块（设计文档 §Ownership Handles）。</li>
+</ul>
+<p>三家手段不同，共同点是读者正在用的时候，负责淘汰的一方知道。</p>
+
+<p>SGLang HF3FS 后端是对照组。代码里能看到三件事（SGLang <code>8f44124e60</code>）：</p>
+<ol>
+<li>写者调用 <code>reserve_and_allocate_page_indices</code> 时，如果空闲页用尽，直接 <code>popitem(last=False)</code> 弹出最旧的 key，把它的页交给新写者（<code>python/sglang/srt/mem_cache/storage/hf3fs/mini_3fs_metadata_server.py:42-66</code>）。代码注释说，要等 HiCache 支持传递前缀信息后再实现淘汰。</li>
+<li>读者调用的 <code>get_page_indices</code> 只返回页号，不登记读者（同文件 <code>:101-111</code>）。</li>
+<li><code>_batch_get</code> 先取页号，再在锁外批量读，只要读回的字节数等于 <code>bytes_per_page</code> 就判成功（<code>python/sglang/srt/mem_cache/storage/hf3fs/storage_hf3fs.py:383-434</code>）。</li>
+</ol>
+<p>所以读路径上没有租约、没有引用计数，也没有内容校验。由代码推出存在一个覆写窗口：读者拿到页号之后、真正读之前，另一个写者因空闲页用完拿到同一页并写入，读者读回的字节数仍然完整。</p>
+<p>这个窗口没有经过运行验证，本页也没有查 HiCache 上层是否另有防护（例如对读回内容做校验），所以只能说“存在窗口”，不能说“会读到错误数据”。</p>
+<p>同一个后端的全局 metadata server 每 60 s 把索引写成一次 JSON（先写临时文件再 rename，<code>mini_3fs_metadata_server.py:114-199, 316-332, 427-492</code>）。由此推出（△）：服务端崩溃最多丢 60 s 的索引更新，丢失的 key 占用的页会被当成空闲页重新分配。</p>
+
+<p>这组对照说明，“写完再发布”和“读者保护”是两层协议。3FS 的 CRAQ 在文件系统层保证一个 chunk 不会被读到一半新、一半旧，但它不知道上层哪个 KV 页正被谁读；KV 层的回收是否安全，要由 KV 层自己的元数据负责。通用原理见 <a href="kv-cache-storage.html#4-读保护租约和-buffer-所有权">KV Cache 存储详解第 4 节</a>。</p>
+
+<h3 id="tiers-and-write-policy">3.3 层次与写策略</h3>
+
+<p>分层的关键选择不是“有几层”，而是“什么时候往下写”。三种时机各有代价：</p>
+<ul>
+<li><strong>写得早（write-through）</strong>：下层随时有副本，淘汰时不用等写盘；代价是写得多，而且下层必须装得下上层的全部内容。</li>
+<li><strong>写得晚（淘汰时回写，write-back）</strong>：只写被挤出去的块；代价是淘汰路径上多一次拷贝。</li>
+<li><strong>只写热数据</strong>：写放大最小；代价是第一次出现的前缀没有跨实例的副本。</li>
+</ul>
+
+<p><strong>KVBM：write-through，包含式。</strong>指南（v1.4.0）把 KVBM 定位为 write-through cache，配置说明要求每开一层容量都要递增：CPU 层 ≥ GPU 层分给 KV 的容量，盘 ≥ CPU。CPU 层小于 GPU 层时 KVBM 没有收益，很多情况下性能还会下降，因为每次 forward 之后都要把块从 GPU 卸到 CPU，来回搬运。</p>
+<p>原因可以从“包含式”推出来（△）：</p>
+<ul>
+<li>write-through 下，上层的每个块在下层都有副本，所以下层额外贡献的命中只来自不在上层的那部分，额外容量约等于下层减上层。</li>
+<li>下层比上层小时，这部分为零；下层还会挤掉仍在上层的块的副本，下一步又得重写。</li>
+</ul>
+<p>四层是 G1 GPU、G2 pinned host、G3 本地 NVMe、G4 远端。D→H 由 connector scheduler 显式请求触发；H→Disk 由已注册的 host 块或显式请求触发。</p>
+<p>写盘前还有一道默认开启的频次过滤：频次初值 1，每次命中翻倍，每个衰减步减 1，≥ 2 才下沉到盘。换句话说，块要在衰减之前至少被命中过一次（△）。这道过滤的默认值两份文档不一致：指南 v1.4.0 写频次 ≥ 2，配置参考 v1.6.2 的 <code>presence_lfu.min_lfu_count</code> 默认 8。可能是两套配置系统各有各的默认值，本页未核源码。SSD 写寿命为什么需要这类过滤，见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4 节</a>。</p>
+
+<p><strong>TensorRT-LLM：淘汰时回写，优先级决定下沉还是丢弃。</strong>块一填满就进 radix 树，立刻可以复用。块从 GPU 主层被淘汰时，KV 拷到 host 上的一个块；这个块留在搜索树里继续可复用，直到它在 host 上也被淘汰（TensorRT-LLM KV Cache System 文档 §Reuse Across Requests）。</p>
+<p>淘汰规则有两条：</p>
+<ul>
+<li><strong>顺序</strong>：带优先级的 LRU。优先级 0–100，默认 35；最低一级全部淘汰完才动下一级，同级按 LRU。</li>
+<li><strong>下沉门槛</strong>：<code>cold_tier_offload_min_priority</code>（默认 30）。低于它的未引用块直接从 GPU 丢掉，不进冷层。</li>
+</ul>
+<p>两条合起来看（△）：默认优先级 35 高于 30，所以普通块被淘汰时会下沉，只有被显式调低的块才直接丢。例如开启 SWA 端点保留后，sink 块和靠近 prompt 末尾窗口的 SWA 块设为 70，其余 SWA 页设为 0；这些 0 优先级的页被淘汰时不会占用 host。</p>
+<p>盘层只在 V2 有，相关配置：</p>
+<ul>
+<li><code>disk_cache_size</code>：按字节、按 rank 计。</li>
+<li><code>disk_write_through</code>（可选）：GPU→host 淘汰时顺带后台写盘，只用盘上的空闲空间。</li>
+<li><code>disk_keep_copy_after_restore</code>（可选）：从盘恢复后保留盘上副本。</li>
+<li><code>disk_protected_copy_fraction</code>（默认 1.0）：在“冗余副本”和“只在盘上的块”之间分配盘空间。</li>
+</ul>
+
+<p><strong>AIBrix：L2 只写热数据。</strong>两层的配置：</p>
+<ul>
+<li><strong>L1</strong>：引擎内 DRAM，默认开启，10 GB（文档没说是 10⁹ 还是 2³⁰ 字节）。淘汰默认用 S3FIFO（small 队列容量比例 0.3，晋升阈值 1），可换 LRU 或 FIFO。</li>
+<li><strong>L2</strong>：可选的远端分布式缓存。写入类型 <code>INGESTION_TYPE</code> 可选 <code>ALL</code>/<code>HOT</code>/<code>EVICTED</code>，默认 <code>HOT</code>；<code>INGESTION_MAX_INFLIGHT_TOKENS</code> 默认 0，表示同步写入。</li>
+</ul>
+<p>论文的说法是“用扫描抵抗的淘汰策略选择性持久化热 KV”。<code>HOT</code> 的精确定义资料未述，推测与 S3FIFO 从 small 队列晋升到 main 队列有关（△）。代价同样是推导（△）：第一次出现的前缀不会进 L2，另一个实例要复用它，得等它在本实例里先变热。</p>
+
+<p>另外两家：</p>
+<ul>
+<li><strong>SGLang HF3FS 后端</strong>：文档示例用 <code>--hicache-write-policy write_through</code>；L3 内部是纯 LRU，满了立刻复用最旧页，没有准入过滤。</li>
+<li><strong>DeepSeek API</strong>：在三种时机持久化前缀单元：
+  <ul>
+  <li>请求边界：用户输入结束处和模型输出结束处各一个；</li>
+  <li>检测到多个请求的公共前缀时；</li>
+  <li>长输入或长输出按固定 token 间隔切分时。</li>
+  </ul>
+  缓存不再使用后，通常在数小时到数天内自动清除。</li>
+</ul>
+
+<div class="table-scroll"><table>
+<thead><tr><th>写策略</th><th>代表</th><th>下层何时被写</th><th>省了什么</th><th>付出什么</th></tr></thead>
+<tbody>
+<tr><td>write-through，包含式</td><td>KVBM</td><td>块注册后，由 scheduler 请求下沉</td><td>淘汰时不必等写；下层随时有副本</td><td>写入量最大；下层容量须 ≥ 上层</td></tr>
+<tr><td>淘汰时回写</td><td>TensorRT-LLM（GPU→host）</td><td>块被挤出主层时</td><td>只写被挤出的块</td><td>淘汰路径上多一次拷贝；优先级低于 30 的块直接丢</td></tr>
+<tr><td>只写热数据</td><td>AIBrix L2（默认 <code>HOT</code>）</td><td>数据变热之后</td><td>网络与下层写放大</td><td>新前缀没有跨实例副本（△）</td></tr>
+<tr><td>准入过滤（叠加在上面几种之上）</td><td>KVBM 写盘频次过滤；DeepSeek API 的三种持久化时机</td><td>满足条件之后</td><td>SSD 写入量</td><td>命中率依赖判据和切分点（△）</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="index-staleness">3.4 索引从哪里来，为什么会陈旧</h3>
+
+<p>记录“哪段 KV 在哪”的元数据有三种来源：本地树、集中目录、事件流汇聚。离真实状态越远，覆盖面越广，信息也越旧。事件流汇聚出来的索引在所有系统里都只能当提示，命中与否以引擎（或存储）实际查表为准。</p>
+
+<ul>
+<li><strong>本地树</strong>最准，但只看得到自己：TensorRT-LLM 每个 rank 一棵 radix 树；vLLM BlockPool 维护一张 hash 表；SGLang HiCache 的 HiRadixTree 管 L1/L2，L3 不留常驻元数据，每次实时问后端。</li>
+<li><strong>集中目录</strong>覆盖整个池：
+  <ul>
+  <li>Mooncake Master 管对象元数据，新基线按 key 加锁。</li>
+  <li>HF3FS 后端的全局 metadata server 是一个 FastAPI 进程（默认端口 18000）；另有一个只在进程内、不能跨实例共享的本地版本，MLA 模型不能用它。</li>
+  <li>3FS 的 FoundationDB 管的是文件元数据，不是 KV 索引；DeepSeek 生产环境的 KV 索引怎样实现，没有公开。</li>
+  </ul></li>
+<li><strong>事件流汇聚</strong>让索引离开存储本身：引擎或缓存层在块存入、移除时发事件，订阅方自建索引。</li>
+</ul>
+
+<div class="table-scroll"><table>
+<thead><tr><th>事件发布方</th><th>事件内容</th><th>交付与补偿</th><th>文档或代码写明的缺口</th></tr></thead>
+<tbody>
+<tr><td>vLLM</td><td><code>BlockStored</code> / <code>BlockRemoved</code> / <code>AllBlocksCleared</code>；<code>medium</code> 取 GPU/CPU/STORAGE</td><td>每批带 8 字节大端序号；replay 走 ZMQ ROUTER，<code>replay_endpoint</code> 默认为 None（不开），开启后保留 <code>buffer_steps</code>（默认 10,000）批（<code>vllm/config/kv_events.py:10-54</code>）</td><td>见下表和其后的交付语义</td></tr>
+<tr><td>TensorRT-LLM</td><td>buffered（<code>get_kv_cache_events()</code> 或 trtllm-serve 的 <code>/kv_cache_events</code>，attention DP 下汇到 rank 0），或 streaming 原型（每个 rank 一个 ZMQ PUB）</td><td>streaming 带 8 字节序号；replay ROUTER 只保留最近 <code>buffer_steps</code> 批；尽力交付</td><td>序号有洞时订阅方必须重新同步。文档写明 Dynamo 的 TRT-LLM sidecar 目前只记录洞、不自动重同步，丢失的 reset 标记会让路由索引一直陈旧</td></tr>
+<tr><td>SGLang</td><td>有 KV 事件</td><td>没有 replay（llm-d v1.0 文档）</td><td>Router 重启后只能从实时事件重建索引</td></tr>
+<tr><td>KVBM</td><td>StoreEvent / RemoveEvent，每条约 100 B，字段有 <code>sequence_hash</code>、<code>prefix_hash</code>、<code>block_size</code>、<code>storage_location</code>、<code>event_type</code>、<code>extra_metadata</code></td><td>经 NATS/ZMQ 发布；<code>KVBM_EVENTS_ENABLED</code> 默认 false</td><td>批处理间隔两份文档不一致（设计文档 v1.4.1 举例约每 10 s，配置参考 v1.6.2 写 10 ms），未核</td></tr>
+</tbody>
+</table></div>
+
+<p>vLLM 新基线发布端的时机，按块的生命周期排列（源码 <code>dadf740edf</code>）：</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>时机</th><th>事件</th><th>源码</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>块被填满、登记进前缀缓存（<code>cache_full_blocks</code>）</td><td><code>BlockStored</code>，一批块一个事件，带 parent 和 token 区间</td><td><code>vllm/v1/core/block_pool.py:203-329</code></td><td>调用发生在 <code>allocate_slots</code> 里，即调度阶段，按“已算 + 本步要算”的 token 数登记（<code>vllm/v1/core/kv_cache_manager.py:632-647</code>）。远端 KV 正在加载的请求会延迟登记（<code>delay_cache_blocks</code>）</td></tr>
+<tr><td>部分块登记（<code>cache_partial_block</code>）</td><td>单块 <code>BlockStored</code>，替换或提升时先发 <code>BlockRemoved</code></td><td><code>block_pool.py:459-578</code></td><td>块内更细的前缀边界</td></tr>
+<tr><td>前缀缓存命中</td><td>默认不发；只有请求的 <code>kv_cache_report_mode</code> 为 <code>"full"</code> 时，才对命中块补发 <code>BlockStored</code>（parent 为 None，从第 0 块开始）</td><td><code>kv_cache_manager.py:330-338</code>；<code>block_pool.py:378-457</code>；<code>vllm/v1/request.py:130-134</code></td><td>“命中不发事件”只在默认的 <code>incremental</code> 模式下成立</td></tr>
+<tr><td>块被淘汰</td><td><code>BlockRemoved</code></td><td><code>block_pool.py:681-722, 751-772</code></td><td>请求结束释放块时不发。块仍在空闲队列里、仍可命中，要等 <code>get_new_blocks</code> 把它分给别人时才删 hash 并发 Removed（惰性淘汰）。connector 主动调用 <code>evict_blocks</code> 时也会发（<code>:841-859</code>）</td></tr>
+<tr><td>重置前缀缓存</td><td><code>AllBlocksCleared</code></td><td><code>block_pool.py:861-901</code></td><td>只有除 null 块之外的所有块都已释放、重置成功时才发；重置失败返回 False，不发事件</td></tr>
+<tr><td>收集与发布</td><td>本步所有事件合成一个 <code>KVEventBatch</code></td><td><code>vllm/v1/core/sched/scheduler.py:2641-2655</code></td><td>在 <code>update_from_output</code> 末尾合并 <code>kv_cache_manager.take_events()</code> 与 <code>connector.take_events()</code>。由此推出（△）：调度阶段登记的块，要等本步模型输出回来后才对外发布。这一点没有跟到 engine core 主循环逐行验证</td></tr>
+</tbody>
+</table></div>
+
+<p>发布器 <code>ZmqEventPublisher</code> 的交付语义，以下由代码推出，未实测（<code>vllm/distributed/kv_events.py:392-397, 499-512</code>）：</p>
+<ul>
+<li><code>publish()</code> 用阻塞式 <code>Queue.put</code>。队列满时会卡住调度线程，形成反压，而不是丢弃。另外队列元素是批而不是事件，配置文档里写的“事件数”与此对不上。</li>
+<li>发送异常时，序号已经用掉，但这一批没有进入 replay 缓冲区。订阅方能从序号洞发现丢失，却无法通过 replay 补回。</li>
+<li>ZMQ PUB 超过 HWM 后，对慢订阅方会丢消息；这些批次仍在缓冲区里，可以 replay。</li>
+</ul>
+<p>卸载 connector 拿不到元数据时会发占位事件：<code>token_ids=[]</code>、<code>block_size=0</code>、<code>parent_block_hash=None</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/events.py:492-522</code>）。订阅方要能容忍这种事件。</p>
+
+<p>llm-d 是这些事件最完整的消费方，它的设计可以看成对上面几类缺口的逐项补偿：</p>
+<ul>
+<li><strong>时延</strong>：<code>speculativeIndexing</code> 在做出路由决定后立即插入预测条目，TTL 默认 2 s，等确认的 BlockStored 到达或过期。</li>
+<li><strong>顺序</strong>：<code>kvevents.Pool</code> 按分片 key 把事件分给 worker，保证同一块的事件按顺序处理。</li>
+<li><strong>重复删除</strong>：删除事件按引用计数去重，所有声明都撤回后才真正从索引删除。</li>
+<li><strong>补不上的部分</strong>：Router 重启后的 replay 有上限，每进程最多 8 个并发，每次尝试 2 s，端到端 2 min。replay 窗口之前存入的块，要等引擎淘汰后再次存入才会回到索引。v1.0 文档明说 Router 只能单副本：in-flight 计数是进程本地的，索引也不是 HA 安全的。</li>
+</ul>
+
+<p>所以“路由索引只能当提示”不是一句笼统的谨慎话，而是由上面这些具体机制决定的：</p>
+<ul>
+<li>发布比登记晚一步；</li>
+<li>Removed 是惰性发出的，“在 GPU 上”的块随时可能被回收；</li>
+<li>默认模式下命中不发事件；</li>
+<li>发送失败、序号洞、没有 replay，都会造成永久缺口。</li>
+</ul>
+<p>“路由以为命中、实例上已被淘汰”会带来什么后果，以及怎样用指标发现它，见 <a href="../06-serving/cache-aware-scheduling.html#stale-view">缓存感知调度 4.2 节</a>。</p>
+
+<h2 id="system-cards">4. 系统卡片</h2>
+
+<p>每张卡按十问压缩，资料没写的写“未述”，最后给一个面试里值得讲的取舍。第 3 节讲过的机制在卡片里只留结论。</p>
+
+<details><summary><strong>NVIDIA Dynamo KVBM</strong>（设计文档 v1.4.1、指南 v1.4.0、配置参考 v1.6.2；没有源码）</summary>
+<ul>
+<li><strong>定位与集成</strong>：统一内存层 + write-through cache，可以 <code>pip install kvbm</code> 单独使用。
+  <ul>
+  <li>vLLM：在 <code>--kv-transfer-config</code> 里设 <code>kv_connector:"DynamoConnector"</code>、<code>kv_connector_module_path:"kvbm.vllm_integration.connector"</code>、<code>kv_role:"kv_both"</code>。</li>
+  <li>TRT-LLM：用 <code>DynamoKVBMConnectorLeader</code> / <code>DynamoKVBMConnectorWorker</code>，只支持 PyTorch backend，要求 ≥ v1.2.0rc2。</li>
+  <li>分工：Leader（scheduler 侧）编排 offload/onboard 并生成元数据；Worker 在 forward 结束时异步执行。多 worker 时 leader 经 ZMQ 协调，etcd 负责注册与发现。</li>
+  </ul></li>
+<li><strong>KV 身份</strong>：<code>sequence_hash</code>，带 <code>salt_hash</code>；事件里另有 <code>prefix_hash</code>，用于查询级聚合。每块是二维数组 <code>[num_layers][page_size × inner_dim]</code>。LoRA、多模态是否进 key：未述。</li>
+<li><strong>层次与放置</strong>：G1–G4 四层。直接路径有 D→H、H→Disk、H→D、Disk→D（可走 GDS）；另有实验性的 disk-only 模式，GPU 直接写盘。G4 的定义各文档不一致，见 8.2。</li>
+<li><strong>写入与发布</strong>：<code>Complete → register() → Registered</code>；写盘前有频次过滤；<code>DYN_KVBM_HOST_OFFLOAD_PREFIX_MIN_PRIORITY</code> 可以提高下沉到 host 的门槛。</li>
+<li><strong>读取与加载</strong>：onboard 有 H→D 和 Disk→D 两条，完成后注册为不可变块；<code>onboard.mode</code> 可选 <code>inter</code>（异步，默认）或 <code>intra</code>（同步、逐层）。加载期间请求处于什么状态：未述，这取决于引擎 connector 的语义。</li>
+<li><strong>元数据</strong>：每个 pool 有按 sequence hash 的注册表，外加用于远端 lookup 和 import/export 的 block set registry。事件平面见 3.4；存储厂商可以订阅事件，自建前缀树做冷热分层。</li>
+<li><strong>准入与淘汰</strong>：分 ActivePool 和 InactivePool（空闲表）。<code>offload.g1_to_g2</code>、<code>offload.g2_to_g3</code> 的策略可以组合 <code>pass_all</code> / <code>presence</code> / <code>presence_lfu</code>，按 AND 计算。具体淘汰算法：未述。</li>
+<li><strong>传输</strong>：
+  <ul>
+  <li>D↔H 用 CUDA 拷贝或自定义 kernel；H→Disk 走 NIXL 的 POSIX 写，可用时走 GDS；NIXL 默认 backend 是 UCX 和 POSIX。</li>
+  <li>跨节点时交换序列化布局（<code>LayoutConfig</code>、基址、stride、设备 ID）。</li>
+  <li>MLA 模型可以只让 rank 0 加载，再用 NCCL 广播（<code>DYN_KVBM_NCCL_MLA_MODE</code>）。</li>
+  <li>G4 用 S3 时，<code>max_concurrent_requests</code> 默认 16。</li>
+  </ul></li>
+<li><strong>生命周期与失败</strong>：RAII 句柄见 3.2。leader/worker 初始化超时的默认值文档间不一致（1800 s 对 unset）。已知问题：容器里 cuFile 注册失败时，Disk→Device onboarding 会无限挂起，请求被阻塞。节点故障与回退重算：未述。</li>
+<li><strong>公开数字</strong>：没有性能数字，只给了用 LMBenchmark 做对比的方法。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：KVBM 选择 write-through 加包含式分层，换来下层随时有副本、提升路径简单。代价是每层容量都不能小于上层，否则没有收益，还会因为每次 forward 后都搬运而变慢（指南 v1.4.0 的配置说明）。</p>
+</details>
+
+<details><summary><strong>TensorRT-LLM KV 复用与卸载</strong>（文档页生成自 TRT-LLM commit <code>ab2dfeb</code>，2026-11-16 更新；没有源码）</summary>
+<ul>
+<li><strong>定位</strong>：引擎内块管理器，有 KVCacheManager V1（C++）和 V2 两个实现，V2 是默认。V1 自 TRT-LLM 1.4（2026-11）起弃用，3 个月迁移期后移除；sleep_config、RocketKV、skip-softmax 仍需要 V1。事件通道见 3.4。</li>
+<li><strong>KV 身份</strong>：<code>tokens_per_block</code> 默认 32，必须是大于 1 的 2 的幂。每种“注意力窗口 × head 数”组合各有一个 pool，各层打包在同一块里。block key 是 SHA-256，salt 混入 hash，只比 digest。多模态用 <code>BLAKE3(UUID‖Content)</code>。事件 hash 可选 <code>v1_block_key</code> / <code>v2_sha256</code> / <code>v2_sha256_64</code>。LoRA 是否进 key：未述。</li>
+<li><strong>层次与放置</strong>：GPU（primary）→ host（secondary，<code>host_cache_size</code> 以字节计）→ disk（仅 V2，<code>disk_cache_size</code> 以字节、按 rank 计，另配 <code>disk_cache_path</code>）。允许只配 disk 不配 host；从盘上复用要先经 host 再拷回 GPU。可选 <code>host_cache_bind_to_gpu_numa_node</code>。文档示例的字节数可以复算：
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>171798691840</mn><mtext>&#160;B</mtext><mo>=</mo><mn>160</mn><mo>&#215;</mo><msup><mn>2</mn><mn>30</mn></msup><mtext>&#160;B</mtext><mo>=</mo><mn>160</mn><mtext>&#160;GiB</mtext><mo>,</mo><mspace width="1.5em"/><mn>1099511627776</mn><mtext>&#160;B</mtext><mo>=</mo><msup><mn>2</mn><mn>40</mn></msup><mtext>&#160;B</mtext><mo>=</mo><mn>1</mn><mtext>&#160;TiB</mtext></math>
+</div></li>
+<li><strong>写入与发布</strong>：块填满即进 radix 树，立刻可复用；GPU→host 在淘汰时回写；盘相关选项见 3.3。</li>
+<li><strong>读取与加载</strong>：
+  <ul>
+  <li>新请求加入时搜 radix 树，host 或 disk 上命中的块先拷回 GPU。</li>
+  <li><code>disk_prefetch_num_reqs</code> 让排队中的 context 请求提前做 disk→host。</li>
+  <li><code>disk_io_threads</code>（0–256）的服务顺序是：读，然后淘汰写，最后后台写。</li>
+  <li>调度侧的 <code>enable_prefix_aware_scheduling</code>（默认 true）按复用估计推迟重复的首块请求，并给 token 预算记账。</li>
+  <li>逐层与计算重叠：未述。</li>
+  </ul></li>
+<li><strong>元数据</strong>：每个 rank 一棵本地 radix 树。</li>
+<li><strong>准入与淘汰</strong>：
+  <ul>
+  <li>带优先级的 LRU，见 3.3。</li>
+  <li><code>TokenRangeRetentionConfig</code> 按 token 区间设优先级，可带 <code>duration_ms</code>，过期后回到 35；生成段用 <code>decode_retention_priority</code>。</li>
+  <li>V1 只能淘汰叶子块，文档自述对受限窗口层不友好。</li>
+  </ul></li>
+<li><strong>传输</strong>：层间拷贝和磁盘文件 I/O 线程。按请求设 <code>transfer_mode</code> 时，V2 只支持默认的 DRAM，拒绝 GDS。跨节点存储复用：未述；PD 分离用的 NIXL transceiver 不属于存储复用。</li>
+<li><strong>生命周期与失败</strong>：retention 有时效；prefix-cache reset 成功后发 <code>AllBlocksCleared</code>；streaming 事件尽力交付。节点故障：未述。</li>
+<li><strong>公开数字</strong>：没有性能数字。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：只按 SHA-256 digest 判定前缀相同、不逐 token 复核，换来匹配成本低、存储紧凑。代价是 hash 必须抗碰撞，否则 salt 隔离可能被构造碰撞绕过，所以文档明确禁止换成非密码学 hash。</p>
+</details>
+
+<details><summary><strong>DeepSeek 3FS 与 DeepSeek API “Context Caching on Disk”</strong>（3FS 设计说明与 README 主分支，issue #109，API 文档；没有源码）</summary>
+<p>先说明一点：DeepSeek API 文档没有说明底层用的是 3FS，3FS README 也没有提到这个 API。本页把两者放在同一张卡里，只因为它们出自同一家公司、都讲盘上的 KV 缓存；两者的机制要分开看。</p>
+<ul>
+<li><strong>定位</strong>：3FS 是分布式文件系统，由 cluster manager、metadata service、storage service、client 四部分组成，全部跑在 RDMA（IB/RoCE）网络上。README 把它定位为“比 DRAM 缓存成本更低、容量大得多的 KV 缓存替代品”。客户端有 FUSE 和原生客户端两种；原生 API USRBIO 的设计参考 io_uring：Iov 是共享内存区，Ior 是环形队列。</li>
+<li><strong>KV 身份</strong>：文件系统本身没有 KV 身份。3FS 协作者 2025-03-11 在 issue #109 回复：KV 存成“数据部分 + 元数据部分”，元数据负责把数据和 token 对应起来，可以全放内存；建议把整段 prompt 切成大的定长块。API 侧的身份是前缀单元，见 3.1。</li>
+<li><strong>层次</strong>：资料描述的是 SSD 单层，chunk 复制到多块 SSD 上。DRAM、GPU 层怎样与 3FS 配合：未述。</li>
+<li><strong>写入与发布</strong>：CRAQ 见 3.2，chunk 更新采用 COW；API 的三种持久化时机见 3.3。</li>
+<li><strong>读取</strong>：USRBIO 批量读，深度由 <code>io_depth</code> 控制；协作者建议把所有块的读请求一次备好，用深 iodepth 提交。逐层重叠：未述。</li>
+<li><strong>元数据</strong>：文件元数据存在 FoundationDB（SSI 事务）里，meta service 无状态。客户端打开文件后自己算 chunk 位置，meta service 不在读的关键路径上。KV 索引的实现：未公开。</li>
+<li><strong>淘汰</strong>：3FS 没有 KV 淘汰策略；README 有一张 GC 删除 IOPS 的图。API 的清除时间见 3.3。</li>
+<li><strong>传输</strong>：RDMA。USRBIO 的 Iov 由客户端管理 IB 注册，实现零拷贝。FUSE 有内核/用户态拷贝和自旋锁瓶颈，约 40 万次 4 KiB 读每秒，再加并发也不提升；按 400×10³ × 4096 B ≈ 1.64×10⁹ B/s 算，约 1.53 GiB/s（推导）。</li>
+<li><strong>失败</strong>：
+  <ul>
+  <li>心跳相当于续租：超过 T 秒没有心跳就判失败，失联 T/2 秒的服务自行退出。</li>
+  <li>chain version 递增；目标有 serving / syncing / waiting / lastsrv / offline 五种公开状态；恢复时做整 chunk 替换同步。</li>
+  <li>KV 层面，API 文档明说“尽力而为、不保证 100% 命中”。</li>
+  </ul></li>
+<li><strong>公开数字（自报）</strong>：
+  <ul>
+  <li>180 个存储节点（每节点 2×200 Gbit/s IB、16 块 14 TiB NVMe）、500 多个客户端（每台 1×200 Gbit/s），带训练背景流量时聚合读约 6.6 TiB/s。</li>
+  <li>KVCache 客户端节点（1×400 Gbit/s）读吞吐峰值 40 GiB/s。README 原文写的是“all KVCache clients”的读吞吐图；协作者在 issue 里澄清，这是任一时刻单个客户端节点的峰值。</li>
+  </ul></li>
+</ul>
+<p>两个数字都可以和线速对一下（推导）。单个客户端节点：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>400</mn><mtext>&#160;Gbit/s</mtext></mrow><mn>8</mn></mfrac><mo>=</mo><mn>50</mn><mtext>&#160;GB/s</mtext><mo>=</mo><mfrac><mrow><mn>50</mn><mo>&#215;</mo><msup><mn>10</mn><mn>9</mn></msup><mtext>&#160;B/s</mtext></mrow><msup><mn>2</mn><mn>30</mn></msup></mfrac><mo>&#8776;</mo><mn>46.57</mn><mtext>&#160;GiB/s</mtext><mo>,</mo><mspace width="1em"/><mfrac><mn>40</mn><mn>46.57</mn></mfrac><mo>&#8776;</mo><mn>85.9</mn><mo>%</mo></math>
+</div>
+<p>聚合读：存储侧网卡总线速是 180 × 2 × 200 Gbit/s = 72 Tbit/s，6.6 TiB/s 折算为 6.6 × 2⁴⁰ × 8 ≈ 58.05 Tbit/s，约为存储侧线速的 80.6%；客户端侧至少 500 × 200 Gbit/s = 100 Tbit/s。原文没有说瓶颈在哪一侧。</p>
+<p><strong>面试里值得讲的一个取舍</strong>：在 SWA 架构下，DeepSeek API 放弃按块的任意前缀复用，改为在请求边界、公共前缀和固定间隔处持久化“前缀单元”，并要求整单元匹配。好处是不必为每个块都保存窗口状态；代价是命中率依赖切分点，而且新前缀要等秒级的持久化完成后才能命中（后半句是推导）。</p>
+</details>
+
+<details><summary><strong>SGLang HiCache 的 HF3FS 存储后端</strong>（源码 SGLang <code>8f44124e60</code>）</summary>
+<ul>
+<li><strong>定位</strong>：HiCache 的 L3 存储后端 <code>HiCacheHF3FS</code>，注册名 <code>hf3fs</code>。工厂按 host 内存布局算 <code>bytes_per_page</code>：
+  <ul>
+  <li><code>page_first</code> 和 <code>page_first_direct</code> 用 <code>get_ksize_per_token()×page_size</code>，只算 K 那一半，因为 MHA 下 K、V 分开存；</li>
+  <li><code>layer_first</code> 用 <code>get_size_per_token()×page_size</code>。</li>
+  </ul>
+  依据 <code>python/sglang/srt/mem_cache/storage/backend_factory.py:196-214, 264-268</code>。文档示例的启动参数是 <code>--page-size 64 --hicache-write-policy write_through --hicache-storage-backend hf3fs</code>。</li>
+<li><strong>KV 身份</strong>：见 3.1。</li>
+<li><strong>层次与放置</strong>：
+  <ul>
+  <li>每个 rank 一个大文件，默认 <code>/data/hicache.{rank}.bin</code>，大小 <code>1&lt;&lt;40</code> = 1 TiB，按 <code>bytes_per_page</code> 切成页槽。</li>
+  <li>MLA 模型的所有 rank 共用 rank 0 的文件，rank ≠ 0 跳过写入（<code>storage_hf3fs.py:225-227, 311-328, 364-368, 441-443</code>）。</li>
+  <li>多节点共享的前提是：各节点同一 rank 写同一个 3FS 路径，并共用全局 metadata server（<code>docs/deploy_sglang_3fs_multinode.md:9-47</code>）。</li>
+  </ul></li>
+<li><strong>写入与发布</strong>：reserve → 分批写 → <code>confirm_write</code>，见 3.2。</li>
+<li><strong>读取与加载</strong>：<code>batch_exists</code> 返回从头开始连续存在的页数，MHA 零拷贝时除以 2；<code>_batch_get</code> 换算偏移后按 <code>entries</code> 一批提交到线程池（<code>storage_hf3fs.py:383-434, 523-537, 894-902</code>）。</li>
+<li><strong>元数据</strong>：<code>Hf3fsLocalMetadataClient</code> 在进程内、每 rank 一份，MLA 不能用；<code>Hf3fsGlobalMetadataClient</code> 通过 HTTP 访问 <code>mini_3fs_metadata_server</code>，每 60 s 持久化一次。</li>
+<li><strong>准入与淘汰</strong>：每 rank 一个 <code>OrderedDict</code> 做 LRU，读和重复写都会 <code>move_to_end</code>；空闲页用完时直接弹出最旧的 key；没有准入过滤（<code>mini_3fs_metadata_server.py:27-66</code>）。</li>
+<li><strong>传输</strong>：
+  <ul>
+  <li>USRBIO：<code>register_fd</code>，读写方向各有一块 <code>bs×entries</code> 的共享内存 Iov 和一个 ioring。</li>
+  <li>写时先用 <code>write_shm</code> 把 host 页拷进 Iov 再提交；读时提交后用 <code>read_shm</code> 从 Iov 拷到目标张量。所以 host 池和 Iov 之间每个方向都多一次 memcpy。</li>
+  <li><code>is_zero_copy</code> 只表示 host 页布局可以直接当页张量用，不表示和 3FS 之间零拷贝。</li>
+  <li>默认 <code>numjobs=16</code> 个客户端轮转，<code>entries=8</code>，超时 5 s（<code>hf3fs_usrbio_client.py:62-118, 120-188</code>；<code>storage_hf3fs.py:239-253, 572-580</code>）。</li>
+  </ul></li>
+<li><strong>生命周期与失败</strong>：读写失败只返回 False 并记日志，由 HiCache 回退重算。读路径的覆写窗口见 3.2（由代码推出，未经运行验证）。</li>
+<li><strong>公开数字</strong>：源码里没有性能数字。日志把 <code>file_size/2**30</code> 标成 “GB”，实际单位是 GiB（<code>storage_hf3fs.py:231-237</code>）。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：用一个大文件加页槽、一张内存 LRU 索引，换来实现简单、单次读写开销低。代价有三：页满时立刻复用最旧页；读路径没有租约和内容校验，代码上存在覆写窗口；全局索引每 60 s 才持久化一次。</p>
+</details>
+
+<details><summary><strong>AIBrix KVCache Offloading Framework</strong>（论文 arXiv 2504.03648、设计文档 latest）</summary>
+<ul>
+<li><strong>定位</strong>：AIBrix 是云原生推理平台，组件包括网关路由、自动扩缩、LoRA、AI Runtime sidecar。KV 部分是 v0.3.0 引入的 KVCache Offloading Framework，通过 AIBrix Offloading Connector 接入 vLLM，用优化过的 CUDA kernel 做 GPU↔CPU 搬运。SGLang 新基线里也有 HiCache 后端 <code>aibrix</code>（<code>python/sglang/srt/mem_cache/storage/aibrix_kvcache/aibrix_kvcache_storage.py:26-67</code>（<code>8f44124e60</code>））。</li>
+<li><strong>KV 身份</strong>：
+  <ul>
+  <li><code>AIBRIX_KV_CACHE_OL_BLOCK_SIZE</code> 是最细的 I/O 粒度，默认 -1，表示沿用引擎块大小；<code>CHUNK_SIZE</code> 默认 512。</li>
+  <li>L2 key 生成器可选 <code>RAW</code> / <code>ROLLING_HASH</code> / <code>SIMPLE_HASH</code>，默认 <code>ROLLING_HASH</code>。</li>
+  <li><code>ConnectorConfig</code> 带 <code>namespace</code>、<code>partition_id</code>、<code>block_spec_signature</code>、<code>key_builder_signature</code>、<code>layout_signature</code>。</li>
+  <li>token 复核开关见 3.1。</li>
+  </ul></li>
+<li><strong>层次</strong>：L2 后端有 InfiniStore、HPKV、PrisKV、EIC；RocksDB 和 Mock 只用于测试。放置策略 <code>PLACEMENT_POLICY</code> 默认 <code>SIMPLE</code>，只在接了 meta service 时生效。</li>
+<li><strong>写入</strong>：默认 <code>HOT</code>，见 3.3。</li>
+<li><strong>读取</strong>：有 <code>prefetch</code>、<code>exists</code>、<code>get</code>/<code>mget</code> 接口。<code>DOUBLE_GET_THRESHOLD</code>（默认 "4,0.1"）控制何时对 L2 发第二次 get：第一个值是最少缺失块数，第二个是比例阈值。L2 超时按 token 计，<code>PER_TOKEN_TIMEOUT_MS</code> 默认 20。逐层重叠：未述。</li>
+<li><strong>元数据</strong>：不配 meta service 时直连给定的缓存服务器；配了之后从 meta service 获取成员信息组成 L2 集群，每 30 s 刷新。论文提到的“异步元数据更新”的具体协议：未述。</li>
+<li><strong>淘汰</strong>：L1 用 S3FIFO（默认）/ LRU / FIFO。</li>
+<li><strong>传输</strong>：connector 能力位有 <code>mput_mget</code>、<code>prefetch</code>、<code>rdma</code>、<code>gdr_put</code>、<code>gdr_get</code>，使用 GDR 时传 MR 列表；InfiniStore 后端默认 <code>CONNECTION_TYPE=RDMA</code>、<code>LINK_TYPE=Ethernet</code>；缓存与引擎同机时用共享内存交换数据。</li>
+<li><strong>失败</strong>：只有按 token 计的超时；节点故障与一致性：未述。</li>
+<li><strong>公开数字（作者自报，论文 Table 1）</strong>：Bird-SQL 负载，4×A10，对比 vLLM 自带的 prefix caching，模型资料未述。“分布式 KV 缓存 + Prefix Caching”：
+  <ul>
+  <li>总吞吐 3,703.26 → 5,615.71 tok/s；</li>
+  <li>平均 TTFT 999.95 → 349.39 ms；</li>
+  <li>P99 TTFT 5,744.27 → 1,306.05 ms；</li>
+  <li>P99 ITL −72.40%。</li>
+  </ul>
+  复算：5,615.71 ÷ 3,703.26 = 1.5164（+51.64%）；(999.95 − 349.39) ÷ 999.95 = 65.06%；(5,744.27 − 1,306.05) ÷ 5,744.27 = 77.26%，与表格一致。正文把它们概括成“约 50% / 60% / 70%”，引用时以表格为准。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：L1 用 S3FIFO、L2 只写热数据，换来更少的网络和下层写放大。代价是第一次出现的前缀不进 L2，跨实例复用要等它先变热（推导）。</p>
+</details>
+
+<details><summary><strong>ByteDance InfiniStore</strong>（设计文档，篇幅很短）</summary>
+<ul>
+<li><strong>定位</strong>：独立的 KV 服务进程，和 vLLM 部署在同一台服务器上，复用本机 CPU 和内存。功能包括 PD 分离、DRAM/SSD 上的历史 KV、跨主机复用。</li>
+<li><strong>KV 身份</strong>：传统 key-value 结构，支持变长 key，方便把 model_id、request、token hash 放进 key。粒度：未述。</li>
+<li><strong>层次</strong>：DRAM 和 SSD（列在功能里），SSD 怎样组织：未述。同机读写建议走本地 GPU 拷贝，比 RDMA 快。</li>
+<li><strong>写入</strong>：prefill 阶段 vLLM 逐层写入 KV。可见性语义：未述。</li>
+<li><strong>读取</strong>：decode 阶段由 vLLM 里单独的线程下载 KV，完成后通知调度器开始 decode，目的是不让网络阻塞 GPU。</li>
+<li><strong>元数据</strong>：未述。</li>
+<li><strong>淘汰</strong>：未述。内存分配器支持 bitmap（默认）和 jemalloc。</li>
+<li><strong>传输</strong>：本地 GPU 拷贝、RDMA write、RDMA read。RDMA 内存注册很慢，所以启动时预注册内存，再用内存池管理。</li>
+<li><strong>失败</strong>：未述。</li>
+<li><strong>公开数字</strong>：逐层写入时 prefill 阶段的网络开销增加不超过 1%。资料没有给硬件、模型或负载条件，不能拿来和其他系统比较。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：与引擎同机部署，同机走 GPU 本地拷贝、跨机走 RDMA，启动时一次性预注册内存，换来热路径上不付注册开销。代价是固定占用本机内存。</p>
+</details>
+
+<details><summary><strong>llm-d KV-Cache Indexer 与 vLLM 事件发布端</strong>（indexer dev 文档、kvevents README、v1.0 精确前缀路由文档、2025-09-24 博客；vLLM 源码 <code>dadf740edf</code>）</summary>
+<ul>
+<li><strong>定位</strong>：路由层，位于 llm-d Router 的 EPP 里。它订阅模型服务器的 KV 事件，维护一份近实时视图，用于 filter → score → pick 流程。由 Index、Token Producer、Precise Prefix Cache Producer、Scorer 四个部件组成。</li>
+<li><strong>KV 身份</strong>：见 3.1。vLLM 发布的 <code>extra_keys</code> 不带来源标签，计算块 hash 时则带标签；订阅方解析时要按位置理解。</li>
+<li><strong>层次</strong>：事件带介质层级；打分按层加权，默认 gpu = 1.0、cpu = 0.8，同一块在多层上时取最大权重。vLLM BlockPool 默认发 <code>GPU</code>（<code>vllm/v1/core/block_pool.py:129-141</code>），卸载 connector 发 <code>CPU</code>/<code>STORAGE</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/events.py:67-70, 507-629</code>）。</li>
+<li><strong>写入</strong>：索引只由事件写入，另有推测条目（TTL 2 s）。</li>
+<li><strong>读取（打分）</strong>：计算每个 pod 从第 0 块开始连续命中的块数，断链之后的命中不算，再归一化到 [0,1]，和负载类打分组合。</li>
+<li><strong>元数据</strong>：
+  <ul>
+  <li>事件投递有两种模式：集中式（各 pod 的 PUB 连到 EPP）和 pod discovery（每个 pod 自己 bind，每个 EPP 副本各自订阅）。</li>
+  <li>索引后端有三种：内存两级 LRU（默认，1 亿个 key × 每 key 10 个 pod 条目）、Ristretto（按字节预算）、Redis/Valkey。</li>
+  </ul></li>
+<li><strong>淘汰</strong>：索引自身按 LRU 或成本淘汰；KV 本身的淘汰由引擎决定。</li>
+<li><strong>传输</strong>：ZMQ。vLLM 发布器默认 <code>endpoint tcp://*:5557</code>、<code>hwm 100_000</code>、<code>max_queue_size 100_000</code>，replay 默认不开；指南里另开 5559 端口做 replay。多 DP rank 时端口按 rank 偏移。</li>
+<li><strong>一致性与失败</strong>：
+  <ul>
+  <li>Router 只能单副本（v1.0 文档）。要做 active-active，得依赖实验性的 vLLM 快照（vllm#57789，尚未进入正式发布）；新基线 <code>kv_events.py</code> 里搜不到 <code>snapshot</code>，与“尚未发布”一致。</li>
+  <li>2025-09 的博客和 dev 文档对高可用的说法更乐观，以 v1.0 为准，见 8.2。</li>
+  <li>vLLM 侧的交付语义见 3.4。</li>
+  </ul></li>
+<li><strong>公开数字（自报）</strong>：集群对比实验（8 个 vLLM pod、共 16×H100，KV 总需求约占集群容量 73%）中，precise 调度的 P90 TTFT 为 0.542 s，approximate 为 31.083 s，random 为 92.551 s。负载条件与完整表格已在 <a href="../06-serving/cache-aware-scheduling.html#cache-views">缓存感知调度 4.1 节</a>，本页不重复。博客另给了一个单实例对照：约 10,000 token 的 prompt 在 Qwen3-32B 上第二次请求，TTFT 从 4.3 s 降到 0.6 s。</li>
+</ul>
+<p><strong>面试里值得讲的一个取舍</strong>：用引擎事件建精确索引，代替按路由历史推测，换来能看到实例内部的真实淘汰。代价是索引只能单副本，重启后看不见 replay 窗口之前的块，于是又加了 2 s 的推测条目来弥补事件延迟。发布端的对应取舍是：vLLM 的 Removed 惰性发出，释放后仍可命中的块在索引里继续算“驻留”，与引擎当时的真实可命中状态一致；但这也意味着索引里“在 GPU 上”的块随时可能被回收。</p>
+</details>
+
+<h3 id="thin-sources">4.1 资料较薄的方案：华为 UCM</h3>
+
+<p>UCM（Unified Cache Management）的两份资料只给了定位：</p>
+<ul>
+<li>它是推理引擎和存储之间的统一 KV Cache 层，负责复用、放置、迁移；</li>
+<li>把 PD 传输看作缓存迁移的一种形式；</li>
+<li>检索与加载策略可插拔，文档说“同时支撑稀疏注意力”；</li>
+<li>全局 KV Store 把文件系统、内存池等后端统一成一套存储抽象，保留、回收和可靠性由各后端自己处理；</li>
+<li>集成对象是 vLLM、vLLM-Ascend、SGLang。</li>
+</ul>
+<p>文档给了一个“推理延迟降低 3–10 倍”的说法，但没有给条件。KV 身份、写入发布、元数据、淘汰、传输、失败这几问在资料里全部未述。面试里可以讲它的定位，即“把 PD 传输和缓存复用放进同一套生命周期”，但没有机制证据可以支撑更多。</p>
+
+<h2 id="papers">5. 论文：各自改变了哪个环节</h2>
+
+<p>工业系统大多在“块怎么存、怎么取”上做工程；论文更常改变的是某一个环节的前提：</p>
+<ul>
+<li>复用范围从前缀变成会话或文档；</li>
+<li>淘汰依据从最近使用变成代价或未来访问；</li>
+<li>加载从整块变成部分 KV；</li>
+<li>调度开始为 I/O 让路。</li>
+</ul>
+<p>下表先给分类，再逐篇给简卡。论文数字都是作者自报，只在各自的实验设置下成立。</p>
+
+<h3 id="paper-map">5.1 分类表</h3>
+
+<p>● 表示主要贡献，○ 表示次要或附带，空白表示不涉及或资料未述。归类是本页按论文主贡献做的整理。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>论文</th><th>身份 / 复用范围</th><th>层次与放置</th><th>加载与重叠</th><th>压缩与选择性加载</th><th>调度协同</th><th>元数据</th><th>与 LMCache / Mooncake 的差别</th></tr></thead>
+<tbody>
+<tr><td>CachedAttention（ATC'24）</td><td>○ 会话粒度，不跨用户；位置解耦截断</td><td>● HBM/DRAM/SSD，按队列预取与淘汰</td><td>● 逐层预加载 + 读写缓冲</td><td>○ 可接受外部给的丢 token 列表</td><td>● 用调度队列定预取/淘汰窗口</td><td></td><td>后两者按前缀块或 chunk、可跨用户；它按会话，并借调度器预知未来访问</td></tr>
+<tr><td>Pensieve（EuroSys'25）</td><td>○ 会话粒度</td><td>● GPU+CPU，按代价与空闲时间、从前端淘汰</td><td>● 逐层换入；提前换出；换入优先</td><td></td><td>○ 挂起最晚到达的请求</td><td></td><td>从前端淘汰与前缀 hash 链/radix 的连续性冲突</td></tr>
+<tr><td>RAGCache（arXiv 2404.12457）</td><td>● 按文档序列建前缀树</td><td>● GPU/host 分段，PGDSF</td><td>○ 只换出一次</td><td></td><td>● 缓存感知重排、推测流水</td><td>○ knowledge tree</td><td>单机、以文档为节点；按代价/大小淘汰，不是 LRU</td></tr>
+<tr><td>IMPRESS（FAST'25）</td><td></td><td>● 盘为主，GPU/CPU 互斥缓存，按重要性打分</td><td></td><td>● probe head 选重要 KV，节点内重排</td><td></td><td>○ 节点内 mapping list</td><td>有损，只加载部分 KV</td></tr>
+<tr><td>Strata（arXiv 2508.18572）</td><td></td><td>○ GPU layer-first 与 host page-first 布局解耦</td><td>● GPU 辅助 I/O，逐层重叠</td><td></td><td>● delay hit、负载均衡的批组建、填泡</td><td>○ HiRadixTree 加 transient 节点</td><td>把 PCIe 带宽当作一等调度资源；对比的是 LMCache v0.2.1</td></tr>
+<tr><td>MemServe（arXiv 2406.17565）</td><td>○ 按 token ID 建索引</td><td>○ 实例内 HBM+DRAM 池</td><td>○ 按请求聚合块</td><td></td><td>● 全局前缀树路由、传输/重算代价模型</td><td>● 全局树 + TTL 处理陈旧</td><td>把 PD 分离和缓存放进同一个池化 API；未实现 RDMA</td></tr>
+<tr><td>CacheGen（SIGCOMM'24）</td><td></td><td>○ 远端存储</td><td>● 逐 chunk 流式 + 解码流水</td><td>● 有损编码，按带宽选级别，可退回发文本</td><td></td><td></td><td>改变的是 KV 的传输表示，不是存储系统本身</td></tr>
+<tr><td>CacheBlend（EuroSys'25）</td><td>● 非前缀 chunk 复用</td><td>○ 单层 RAM 或 SSD，按代价选设备</td><td>● 逐层加载与重算重叠</td><td>● 选择性重算 HKVD token</td><td></td><td></td><td>LMCache 新基线 blend 写的是“chunk 边界重算”，与论文机制不能等同</td></tr>
+<tr><td>Mooncake（FAST'25）</td><td>○ 前缀 hash 块</td><td>● 集群分离式池 + 热点复制</td><td>○ 逐层流式传到 decode</td><td></td><td>● TTFT 估计、阈值判断、429 拒绝</td><td>○ 块 key → 地址</td><td>资料库已深讲，这里作参照</td></tr>
+<tr><td>LMCache 技术报告（arXiv 2510.09665）</td><td>○ 256 token chunk</td><td>● 多后端</td><td>● 批量 chunk、逐层流水、异步预取</td><td>○ 提供压缩 API</td><td>○ 可让请求回等待队列</td><td>● 中心化控制器</td><td>描述的是 v0.3.6 进程内架构，不是新基线</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="paper-cards">5.2 论文简卡</h3>
+
+<details><summary><strong>CachedAttention / AttentionStore</strong>（USENIX ATC'24）</summary>
+<p>保存、加载、预取窗口与位置解耦已在 <a href="tiered-offload.html#scheduler-aware">KV 分层卸载</a>讲过，这里只留横向对比需要的部分。</p>
+<p><strong>问题与动机数据</strong>：</p>
+<ul>
+<li>ShareGPT 中 73% 的会话是多轮。在 Mistral-7B、1×A100 上，新一轮里历史 token 占比可以超过 99%，重算占 prefill 时间的 99%。</li>
+<li>LLaMA-65B 在 4×A100 上 prefill 2K token 约 360 ms，产生 5 GB KV。按 2 × 80 层 × 8192 × 2 B = 2.5 MiB/token、× 2048 复算，正好是 5 GiB，所以原文的“5 GB”数值上就是 5 GiB（推导）。</li>
+</ul>
+<p><strong>核心观察</strong>：同一会话的 KV 要么全用、要么全不用；作业调度器的等待队列提供了未来访问的信息。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>一个条目就是一个会话的全部 KV，这也是取回和淘汰的最小粒度，不跨用户共享。</li>
+<li>层次是 HBM（执行缓冲 + 读写缓冲）、host DRAM、SSD。</li>
+<li>预取窗口内的条目豁免淘汰；会话 TTL 设为 1 小时。</li>
+<li>截断上下文时存位置编码之前的 K，加载时重新施加位置编码，要求模型使用相对位置编码。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：LLaMA-65B 每 token KV 较大，命中率只有 71%；只用 HBM 时命中率近 0%，HBM+DRAM 也只有 1.7%–19.1%，收益依赖 SSD 容量。</li>
+<li>推导：会话粒度意味着跨用户的公共系统提示无法共享；可预知的队列越短、抢占越多，预取窗口越没用（IMPRESS 也这样评价它）。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：4×A100-80GB、128 GB DRAM、10 TB SSD；ShareGPT 9K 会话；基线是每轮重算。</li>
+<li>按 LLaMA-13B / 65B / 70B / Falcon-40B 顺序：TTFT 降低 85% / 61% / 87% / 86%，命中率 86% / 71% / 89% / 90%。</li>
+<li>128G/10T 配置下，命中率 CachedAttention 86%、LRU 58%、FIFO 48%。</li>
+</ul>
+<p><strong>开源对应</strong>：IMPRESS 称 AttentionStore 未开源，是它自行复现的。逐层加载在机制上对应 vLLM connector 的 <code>wait_for_layer_load</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:382</code>（<code>dadf740edf</code>））；位置解耦截断在四个基线里没有找到对应，属于有限搜索。</p>
+</details>
+
+<details><summary><strong>Pensieve</strong>（EuroSys'25；arXiv 首版 2023-12）</summary>
+<p><strong>问题与动机数据</strong>：无状态服务每一轮都要重新处理对话历史。13B GPT-3 每 token 的 KV 是 2 × 40 × 5120 × 2 B = 819,200 B，即 0.78 MiB（原文写 0.78 MB，推导）。</p>
+<p><strong>核心观察</strong>：由于因果注意力，越靠后的 token 重算越贵，所以应当从会话的<strong>前端</strong>开始丢 KV。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>GPU KV 池兼作存储，CPU 是第二层。</li>
+<li>以 32 token 为一个 chunk，保留值为：
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>V</mi><mo>=</mo><mfrac><mrow><mi>Cost</mi><mo>(</mo><mi>s</mi><mo>,</mo><mi>l</mi><mo>)</mo></mrow><mi>T</mi></mfrac></math>
+</div>
+其中 T 是会话自上次活跃以来的时间；Cost 按 2 的幂次上下文长度离线测出，其余长度插值。</li>
+<li>GPU 空闲槽低于阈值（例如 25%）时提前换出到 CPU。</li>
+<li>换入逐层流水；有换入在进行时推迟 GPU→CPU 拷贝，因为双向并发会让两个方向的吞吐都下降 18%–20%。</li>
+<li>被丢弃的前端 token 从持久存储取回原文，拼在新 prompt 前面重算，为此写了非连续 KV 上的多 token 注意力 kernel。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：用户思考时间越长吞吐越低（到 600 s 仍优于 vLLM）；请求率低于 3 req/s 时与 LRU 效果相近；只用 GPU 缓存的变体在 OPT-13B 上不如 TensorRT-LLM。</li>
+<li>推导：从前端丢弃会破坏前缀连续性，与 radix 树或前缀 hash 的跨请求共享不兼容；没有持久层，进程重启后缓存全丢。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：Azure NC A100 v4，每 GPU 配 220 GB CPU 内存、KV 分配 40 GB；基线是 vLLM v0.2.0 和 TRT-LLM v0.12.0；用户思考时间均值 60 s。</li>
+<li>ShareGPT + OPT-13B 在 120 ms/token 时，吞吐是 vLLM 的 1.36 倍、TRT-LLM 的 1.14 倍；4 GPU + Llama2-70B 在 400 ms/token 时，分别为 3.0 倍和 2.47 倍。</li>
+<li>相对 LRU，CPU 命中率最多高 4.4 个百分点。</li>
+</ul>
+<p><strong>开源对应</strong>：代码地址资料未述。vLLM 新基线的 CPU 卸载只有 LRU 和 ARC 两种策略（<code>vllm/v1/kv_offload/cpu/policies/lru.py</code>、<code>arc.py</code>，只确认了文件存在），没有代价感知的前端淘汰。SGLang 的 <code>TLRUStrategy</code> 出自另一篇论文，不是 Pensieve。</p>
+</details>
+
+<details><summary><strong>RAGCache</strong>（arXiv 2404.12457）</summary>
+<p><strong>问题与动机数据</strong>：</p>
+<ul>
+<li>注入检索文档后，请求长度可以增加到原来的 10 倍以上。</li>
+<li>有前缀缓存时 prefill 延迟最多低 11.5 倍，算上 host→GPU 传输仍低 3.9 倍。</li>
+<li>检索分布偏斜：MMLU 中 3% 的文档被 60% 的请求引用。</li>
+</ul>
+<p><strong>核心观察</strong>：KV 依赖文档顺序，[D1, D2] 与 [D2, D1] 的 KV 不同，而且不能为了缓存去交换顺序；热点文档少，适合缓存。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>knowledge tree 按文档 ID 建前缀树，每个节点是一个文档的 KV，根节点是共享的系统提示，节点内部沿用 vLLM 分页块。GPU 里的节点是 host 里节点的父节点。</li>
+<li>淘汰用 PGDSF，GPU 和 host 各有一个逻辑时钟，只淘汰叶子节点：
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>Priority</mi><mo>=</mo><mi>Clock</mi><mo>+</mo><mi>Frequency</mi><mo>&#215;</mo><mfrac><mi>Cost</mi><mi>Size</mi></mfrac></math>
+</div></li>
+<li>节点第一次从 GPU 淘汰时拷到 host，以后再从 GPU 淘汰就直接释放（swap-out-only-once）。</li>
+<li>调度侧有两项：按“已缓存长度 / 计算长度”做缓存感知重排；在向量检索的中间结果上提前推理（推测流水）。</li>
+<li>失败处理：在 host 复制一部分高频的上层节点；失败请求超时重试。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：每个请求检索到的文档都不同时缓存没有意义；top-k 增大时排列数按阶乘增长，复用率下降。</li>
+<li>推导：只支持前缀匹配；单机，不跨节点共享。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：7B 模型跑在 A10G 24 GiB + 192 GiB host；大模型跑在 2×H800 + 384 GiB host；top-k = 2。</li>
+<li>相对 vLLM+Faiss，TTFT 快 1.2–4 倍、吞吐高 1.3–2.1 倍；相对 SGLang，TTFT 快 1.1–3.5 倍、吞吐高 1.2–1.8 倍。</li>
+</ul>
+<p><strong>开源对应</strong>：原型基于 vLLM v0.3.0 + Faiss，开源情况资料未述。SGLang 新基线的淘汰策略里没有 GDSF 一类的“代价/大小”策略（<code>python/sglang/srt/mem_cache/evict_policy.py:17-137</code>（<code>8f44124e60</code>））。</p>
+</details>
+
+<details><summary><strong>IMPRESS</strong>（FAST'25）</summary>
+<p><strong>问题与动机数据</strong>：前缀 KV 放在 SSD 上时，SSD→GPU 的 I/O 很难被计算掩盖，占 TTFT 的 51%–98%。OPT-30B 的 2600 token 前缀 KV 原文写作 3.4 GB；按 48 层 × 7168 × 2 × 2 B 复算是 3.58 GB，即 3.33 GiB，原文单位不明。</p>
+<p><strong>核心观察</strong>：</p>
+<ul>
+<li>同一层不同 head 选出的“重要 token”下标集合高度相似（OPT-6.7B 中间层的 Jaccard 均值超过 0.95）。</li>
+<li>静态预选重要 token 会漏掉与具体 query 相关的部分。</li>
+<li>加载的 chunk 里平均只有 46% 是重要 KV，读放大 2.2 倍。</li>
+</ul>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>全部前缀 KV 都在盘上，GPU 与 CPU 是彼此互斥的两层缓存。</li>
+<li>只加载 3 个 probe head 的 key 来算注意力，取它们都认为重要的 token；某层 probe head 之间的重合度低于阈值时，这一层退回加载全部 key。</li>
+<li>约每 10 分钟异步按平均重要性在 radix 节点内部重排 chunk。</li>
+<li>淘汰分数 = 访问频率 × 重要 KV 比例。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：probe head 相似度过不了阈值的层省不了 I/O，这类层平均不到 20%。</li>
+<li>推导：这是有损方法，只用部分 KV，与精确前缀缓存的语义不同，必须单独评估质量；实现基于 FlexGen；GQA/MLA 下 head 间是否同样相似，资料未述。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：A100-80GB、128 GB DRAM、2 TB SSD（读约 5 GB/s）；GPU 缓存 10 GB、CPU 缓存 32 GB。</li>
+<li>TTFT 降低 1.2–2.8 倍，平均精度比每次重算低 0.2%。</li>
+<li>对比基线 AS-like 是自行复现的 AttentionStore，并且关闭了 scheduler-aware 优化，不代表 CachedAttention 的完整设计。</li>
+</ul>
+<p><strong>开源对应</strong>：代码地址资料未述；基线中没有发现对应（未系统搜索）。</p>
+</details>
+
+<details><summary><strong>Strata</strong>（arXiv 2508.18572；清单标为 OSDI'26，PDF 正文没有会议信息）</summary>
+<p><strong>问题与动机数据</strong>：</p>
+<ul>
+<li>LooGLE 负载下用 SGLang 卸载到 CPU，74% 的 prefill 时间卡在 KV 传输上，吞吐最多降 4 倍（Qwen2.5-14B）。</li>
+<li>页大小为 32 时加载 8192 token，只达到 PCIe 5.0 理论带宽的约 22%；在 GH200 上低到 5%。</li>
+<li>40 GB HBM 只能放约 30 万 token 的 Llama-8B KV：每 token 32 × 8 × 128 × 2 × 2 B = 131,072 B，40×10⁹ ÷ 131,072 ≈ 30.5 万（推导）。</li>
+</ul>
+<p><strong>核心观察</strong>：按 Little 定律，吞吐</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>X</mi><mo>=</mo><mfrac><mrow><mi>C</mi><mo>&#183;</mo><mi>S</mi></mrow><mi>L</mi></mfrac></math>
+</div>
+<p>其中 C 是并发、S 是每次传输的大小、L 是延迟，最现实的杠杆是增大 S。但大页会降低命中率：页从 1 增到 1024 token 时，TTFT 均值最多升 2 倍（Mistral-24B、ShareGPT、H200）。另外，多个请求会在首次 miss 还没解决时排队等同一份 KV（delay hit）。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>GPU 保持适合计算的 layer-first 布局，host 和外部存储用适合传输的 page-first 布局，布局转换放在 I/O kernel 里做。</li>
+<li>用 CUDA kernel 搬数据：2 个 1024 线程的 block 可达约 50 GB/s，对 prefill 的干扰小于 5%、对 decode 小于 10%（H200）。</li>
+<li>HiRadixTree 加 transient 节点，标记“在队列中”或“在途”。</li>
+<li>调度侧：请求在 transient 节点上匹配的 token 数超过阈值（默认 100）时推迟到下一轮；批的加载量与计算量之比超过阈值时，相关请求降优先级。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：所有端到端基准都没有用盘；局部性完美时不需要分层缓存；只改 I/O 在 GH200 上仍不如完整的 Strata，还需要调度配合。</li>
+<li>推导：GPU 线程搬数据会占用 SM；PD 分离下的效果资料未述。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：8×H200，每 GPU 经 PCIe 5.0×16 连 CPU；基线是 vLLM v0.8.5 + LMCache v0.2.1（chunk 256、vLLM 页 32）、TRT-LLM v0.17.0、SGLang v0.4.5。</li>
+<li>TTFT 相对 vLLM+LMCache 最多快 5 倍，相对 TRT-LLM 最多快 3.75 倍。</li>
+<li>这些对比数字不代表 LMCache 新基线的表现。</li>
+</ul>
+<p><strong>开源对应</strong>：SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>（<code>python/sglang/srt/arg_groups/fields/memory.py:139-160</code>），<code>python/sglang/srt/mem_cache/pool_host/mha.py:67-91</code> 引入了 <code>transfer_kv_per_layer_pf_lf</code> 与 <code>transfer_kv_all_layer_lf_pf</code> 两组 kernel，与论文 §4.2 的机制一致。但论文只在致谢中提到 SGLang 社区，不能据此说这些代码就是 Strata 的实现。delay hit、bundle hit、loading-bound 等调度部分在 <code>sglang/srt</code> 下没有找到。</p>
+</details>
+
+<details><summary><strong>MemServe</strong>（arXiv 2406.17565）</summary>
+<p><strong>问题</strong>：跨请求的上下文缓存与请求内的 PD 分离难以同时使用；按负载或会话路由，也无法最大化跨会话复用。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>用 token ID 而不是会话或文档 ID 建索引，扩展 SGLang 的 radix tree，全局树上加一个字段标明数据在哪个实例；粒度与引擎块对齐（测试中是 vLLM 的 16 token 块）。</li>
+<li>MemPool API 包括 <code>alloc_mem</code>、<code>insert</code>、<code>match</code>、<code>swap_out</code>、<code>transfer_with_insert</code> 等，“收齐数据后才进索引”见 3.2。</li>
+<li>选择传输还是重算按一条代价不等式判断（论文式 2）：把差额前缀跨实例传过来的时间，如果不大于因此省下的 prefill 执行时间，就传输，否则本地重算。这和 Mooncake 论文的阈值判断是同一类思路。</li>
+<li>全局调度器只在响应流经它时更新树，不知道实例本地的淘汰，所以用分钟级 TTL 处理陈旧。</li>
+<li>集群管理模块用心跳检测故障并广播。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：NCCL 没有 gather/scatter；按层传输在高负载下开销大；存在 DRAM 里的历史 KV 必须先换回 HBM。</li>
+<li>推导：只在单机 8×H800 上评估，跨节点网络和 RDMA 都没有实现、也没有评估。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：DGX H800，Llama2-13B，TP=2，vLLM 0.4.0。</li>
+<li>ShareGPT 上，1P2D 分离相对共置使 JCT 平均改善 30%；加缓存后 JCT 平均再改善 17%，TTFT 平均改善 58%。</li>
+<li>前缀树调度相对会话内调度，P99 TTFT 改善 59%。</li>
+</ul>
+<p><strong>开源对应</strong>：代码地址资料未述。“传输还是重算”的阈值判断在 Mooncake 论文的算法 1 里也有。</p>
+</details>
+
+<details><summary><strong>CacheGen</strong>（SIGCOMM'24）</summary>
+<p>编码机制、流式降级与边界已在 <a href="../03-kv-cache/compression-and-selection.html#7-wire-format-coding">KV 压缩与选择第 7 节</a>讲过。这里只说它在横向对比里的位置。</p>
+<ul>
+<li><strong>改变的环节</strong>：KV 离开 GPU 后的传输表示，不是存储系统本身。存储服务器上保存 <code>chunk_id → 编码后 bitstream</code> 的字典，chunk 默认 1.5K token，离线编码成多个压缩级别。</li>
+<li><strong>读取</strong>：逐 chunk 流式发送，按上一个 chunk 测得的吞吐给下一个 chunk 选编码级别；带宽过低时改发文本，让模型重算。</li>
+<li><strong>代价</strong>（推导）：量化有损；多个编码版本额外占存储空间。</li>
+<li><strong>关键数字（自报）</strong>：4×A40；KV 体积比量化基线小 3.5–4.3 倍；3 Gbit/s 下 TTFT 比量化基线快 3.2–3.7 倍。</li>
+<li><strong>开源对应</strong>：论文代码在 UChi-JCL/CacheGen。LMCache <code>bcafb031</code> 保留了算子：<code>csrc/cuda/pybind.cpp:75-78</code> 导出 <code>encode_fast_new</code>、<code>decode_fast_new</code> 等，Python 侧有 <code>lmcache/v1/platform/torch_ops/cachegen_kernels.py</code>。但在 <code>lmcache/</code> 包内没有找到存储路径上的调用方，只能写“保留算子，未见接入”。</li>
+</ul>
+</details>
+
+<details><summary><strong>CacheBlend</strong>（EuroSys'25）</summary>
+<p><strong>问题</strong>：RAG 输入由多个文本 chunk 组成，只有第一个是前缀，前缀缓存只能复用它；直接复用全部 chunk 的 KV 会忽略 chunk 之间的交叉注意力，质量下降。</p>
+<p><strong>核心观察</strong>：约 10%–15% 的 token 的 KV 偏差远高于其他 token（HKVD），重算它们最能降低注意力偏差；这些 token 在相邻层之间高度重合。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>每个文本 chunk 算 hash 去查 KV，方式与 vLLM 的块 hash 相同；hash 表放在 CPU，一百万个 chunk 占 16 MB。</li>
+<li>第一层全量重算以挑出 HKVD token，之后逐层在上一层的候选里渐进筛选。</li>
+<li>逐层的 <code>fetch_kv</code> 与选择性重算并行。重算比例取两者较大值：一个是使重算时间等于加载时间的比例，一个是经验最小值 r* = 15%。</li>
+<li>存储满时按 LRU 淘汰。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：Llama-70B 重算 15% token 每层要 7 ms，而 NVMe 加载一层只要 4 ms，加载掩盖不住重算；即使存储很快，延迟下界也是 15% 的重算时间；没有测试跨节点共享。</li>
+<li>推导：这是近似方法，质量取决于重算比例；非前缀 chunk 的 key 必须与位置无关，身份语义和前缀缓存不同。</li>
+</ul>
+<p><strong>关键数字（自报，以评估部分为准）</strong>：</p>
+<ul>
+<li>设置：2×A40，1 TB NVMe（实测 4.8 GB/s），Mistral-7B、Yi-34B、Llama-70B（后两者做了 8-bit 量化）。</li>
+<li>TTFT 相对全量重算降低 2.2–3.3 倍；吞吐相对全量重算最多 5 倍、相对前缀缓存 3.3 倍。</li>
+<li>相对全量重算，质量下降不超过 0.01–0.03。</li>
+</ul>
+<p><strong>开源对应</strong>：LMCache <code>bcafb031</code> 有 <code>lmcache/v1/multiprocess/modules/blend/</code> 模块，设计文档定义为 non-prefix KV reuse，只对 K 重做 RoPE，计划构建失败时整个请求退回全量重算。用户文档 <code>docs/source/kv_cache_optimizations/cacheblend.rst:4-7</code> 写的是“在 chunk 边界选择性重算一小部分 token”，不能等同于论文基于 KV 偏差的 HKVD 逐层筛选。是否实现了 HKVD，未核。</p>
+</details>
+
+<details><summary><strong>Mooncake</strong>（FAST'25）</summary>
+<p>Store 的发布、租约与淘汰已在 <a href="implementations/mooncake/architecture.html">Mooncake 知识地图与设计图</a>讲过，这里补论文层的判据与数字。</p>
+<ul>
+<li><strong>何时值得复用</strong>：论文的式 (2) 给出加载带宽门槛。LLaMA3-70B、前缀 8192 时，8×A800 需要 KV 加载带宽 B ≥ 6 GB/s，8×H800 需要 19 GB/s。</li>
+<li><strong>身份</strong>：块大小 16–512 token（实验中 256），每块的 hash key 由自身内容和前缀共同决定，同一 key 可以有多个副本。</li>
+<li><strong>调度</strong>：
+  <ul>
+  <li>预估 TTFT = 传输 + 排队 + prefill，SLO 达不到就返回 HTTP 429。</li>
+  <li>只有“远端最佳前缀长度 − 本地前缀长度”超过 <code>kvcache_balancing_threshold</code> 时才拉取，否则本地重算；这个阈值目前手调。</li>
+  </ul></li>
+<li><strong>淘汰的两种口径</strong>：论文写池满时按 LRU 淘汰，正被访问的块除外。新基线源码 <code>7a34af83</code> 的默认值是 KV lease TTL 10000 ms、soft pin TTL 30 分钟、淘汰比例 0.05、高水位 0.90（<code>mooncake-store/include/types.h:94-102</code>），即由水位和比例触发，再加租约和 soft pin。两者描述的是不同版本，引用时要标明。</li>
+<li><strong>赢与输的条件（论文承认的）</strong>：网络带宽低于 100 Gbit/s 时性能明显受损；单节点 3M token 的本地缓存在多数负载下达不到理论命中率的一半，接近理论上限需要约 50M token，即至少 20 个节点的 DRAM。</li>
+<li><strong>关键数字（自报）</strong>：
+  <ul>
+  <li>设置：16 个节点，每节点 8×A800、4×200 Gbit/s RDMA；基线 vLLM v0.5.1。</li>
+  <li>有效请求容量提高 59%–498%；全局缓存相对本地缓存，命中率最多提高 136%。</li>
+  <li>传输 40 GB 时，4×200 Gbit/s 配置下 87 GB/s、8×400 Gbit/s 配置下 190 GB/s。</li>
+  <li>复算（推导）：87 × 8 = 696 Gbit/s，低于 800 Gbit/s；190 × 8 = 1520 Gbit/s，低于 3200 Gbit/s。每 token KV 为 80 × 8 × 128 × 2 × 2 B = 320 KiB，1 TB ÷ 320 KiB ≈ 305 万 token，与原文“约 3M”一致。</li>
+  </ul></li>
+</ul>
+</details>
+
+<details><summary><strong>LMCache 技术报告</strong>（arXiv 2510.09665；描述的是 v0.3.6）</summary>
+<p>报告里的批量搬运、延迟写、Table 1 带宽曲线和加载/prefill 交叉点，已在 <a href="tiered-offload.html#bandwidth-vs-message-size">KV 分层卸载</a>讲过。这里只说版本与横向位置。</p>
+<ul>
+<li><strong>版本</strong>：报告描述的是 v0.3.6 的进程内引擎和中心化 controller（<code>lookup</code> 返回 <code>(inst_id, device, hit_tokens)</code>，实例用 <code>batched_admit</code>/<code>batched_evict</code> 上报）。新基线 <code>bcafb031</code> 已改为多进程 server + <code>LMCacheMPConnector</code>，报告所述的进程内组件已被删除（依据资料库的基线盘点，本页未逐一复核）。</li>
+<li><strong>接口名</strong>：报告 Table 2 写的是 <code>start_load_kv</code>、<code>wait_load_kv</code>、<code>start_store_kv</code>、<code>wait_store_kv</code>。vLLM 实际的 connector 接口是 <code>start_load_kv</code>（<code>:365</code>）、<code>wait_for_layer_load</code>（<code>:382</code>）、<code>save_kv_layer</code>（<code>:396</code>）、<code>wait_for_save</code>（<code>:418</code>）、<code>get_num_new_matched_tokens</code>（<code>:548</code>）等，均在 <code>vllm/distributed/kv_transfer/kv_connector/v1/base.py</code>（<code>dadf740edf</code>）。以源码名称为准。</li>
+<li><strong>赢与输的条件（报告承认的）</strong>：远端存储带宽低时加载可能比 prefill 还慢，32 Gbit/s 时只有输入超过 256K token 才划算；在 SGLang 上与其原生 CPU 卸载性能相当。</li>
+<li><strong>关键数字（自报）</strong>：8×H100，vLLM v0.10.2 / v0.11.0，CPU 卸载上限 500 GB；吞吐提升在摘要里写“最多 15 倍”，§8.2 写 2.3–14 倍，以 §8.2 为准；从 CPU 加载的带宽 LMCache 400 Gbit/s、vLLM 原生 88 Gbit/s，÷ 8 即 50 GB/s 和 11 GB/s（推导）。</li>
+</ul>
+</details>
+
+<h2 id="hybrid-identity">6. 正在变化的一点：混合注意力与 SWA 改变 KV 身份粒度</h2>
+
+<p>下面三条各是一份文档的事实；把它们串成“KV 身份粒度正在变化”，是本页的归纳，不是任何一家的结论，也不能当作业界共识。</p>
+
+<ol>
+<li><strong>DeepSeek API</strong>：文档写明，由于滑动窗口注意力（SWA），缓存前缀的存储和匹配方式与以前不同：每个缓存前缀是独立、完整的单元，后续请求必须完整匹配某个单元才能命中。文档举了一个例子：第一轮是 A + B，第二轮是 A + C，第二轮无法命中；系统检测到公共前缀 A 后把它单独持久化，第三轮的 A + D 才能命中 A（DeepSeek API 文档 §Cache Persistence and Hit Rules）。</li>
+<li><strong>TensorRT-LLM V2</strong>：SWA 层只能复用到 V2 保留了 SWA 窗口的那个位置为止。<code>per_request</code> 和 <code>per_conversation</code> 策略只在 prompt 末尾保留窗口，所以一个请求和更早的请求共享前缀、然后分叉时，无法复用到分叉点；原型选项 <code>block_reuse_config.enable_branch_snapshot</code> 让 V2 在分叉点也保留窗口快照（TensorRT-LLM KV Cache System 文档 §Branch Snapshots）。同一份文档的 SWA 端点保留，按“是否靠近末尾窗口”给 SWA 块设不同优先级（见 3.3）。</li>
+<li><strong>llm-d</strong>：混合注意力的打分仍是“目标设计、开发中”。混合模型把 KV 分成全注意力、滑动窗口、线性/状态空间几个层组，各自独立淘汰；同一段 token 区间里，全注意力块可能还驻留，滑窗块却已经滚出窗口，于是同一个“前缀”在一个组里有、在另一个组里没有。打分需要按模型的窗口大小，把每次前缀匹配分类为完整、部分或未命中（llm-d KV-Cache Indexer dev 文档 §Multimodal, LoRA, and Hybrid Attention）。</li>
+</ol>
+
+<p>引擎这一侧已经把层组信息报出来了：vLLM 新基线的 <code>BlockStored</code> 带 <code>group_idx</code>、<code>kv_cache_spec_kind</code>、<code>kv_cache_spec_sliding_window</code> 三个混合模型字段（<code>vllm/distributed/kv_events.py:31-150</code>（<code>dadf740edf</code>））。路由页记录的 llm-d v1.0 行为是：只索引全注意力类的事件组，滑窗组会被跳过。</p>
+
+<p><strong>本页的归纳</strong>：全注意力下，一段前缀的 KV 完全由它的各个块决定，任何块边界都是合法的复用点，所以“块 hash 链 + 从第 0 块连续匹配”就够了。SWA 层要从位置 p 接着算，需要的是 p 之前最后一个窗口的状态；更早的块可以不要，但这个窗口必须恰好在 p 处被保留过。于是合法的复用点从“任意块边界”收缩成“保留了窗口快照的位置”，身份的单位也从“块”变成“以某个快照点结尾的前缀”。三家的做法可以放在这条线上理解：</p>
+<ul>
+<li>DeepSeek 只在少数切分点持久化，并要求整单元匹配；</li>
+<li>TensorRT-LLM 增加可以保留快照的位置（分叉点）；</li>
+<li>llm-d 要在路由侧区分“全注意力命中、滑窗没命中”的部分命中。</li>
+</ul>
+<p>对存储系统的影响也是推导：</p>
+<ul>
+<li>key 或元数据要能区分层组；</li>
+<li>发布的完整性要按层组判断，而不是只看块齐不齐；</li>
+<li>路由索引不能把滑窗块的驻留算成前缀驻留；</li>
+<li>往 SSD 下沉时，不同层类型的复用价值也不同（写寿命那本账见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4 节</a>）。</li>
+</ul>
+
+<h2 id="interview-use">7. 面试里怎样用这页</h2>
+
+<p>下面十道题大多把两个或几个方案放在一起对比。先自己回答，再展开参考回答。每题最多给一个深挖链接。</p>
+
+<p><strong>问 1</strong>　Dynamo KVBM 的配置说明要求下层容量不小于上层。为什么？如果 CPU 层配得比 GPU 层还小，会看到什么现象？</p>
+<details><summary>参考回答</summary>
+<p>KVBM 是 write-through 的包含式分层：块在 GPU 注册后就被请求下沉到 host，再按过滤条件下沉到盘；在不设准入过滤的层间（如 GPU→host），上层的块在下层都有副本。下层能额外贡献的命中只来自不在上层的那部分块，可用的额外容量约等于下层减上层（推导）。</p>
+<p>CPU 层比 GPU 层小时，这部分为零。指南 v1.4.0 写的是 KVBM 没有收益，很多情况下性能还会下降，因为每次 forward 之后都要把块从 GPU 卸到 CPU，来回搬运。盘层同理要 ≥ CPU 层。</p>
+<p>两点边界：</p>
+<ul>
+<li>这是指南的配置说明，不是测出来的阈值。</li>
+<li>配置参考 v1.6.2 把指南里的例子写成了“CPU ≥ 100 GB 的经验法则”，那是把例子当成了通用规则，不能引用。</li>
+</ul>
+<p>对照 TensorRT-LLM：它在淘汰时才把块写到 host，下层存的主要是被挤出来的块，就没有这条容量约束（推导）。</p>
+</details>
+
+<p><strong>问 2</strong>　TensorRT-LLM 文档规定 block key 必须是 256 位密码学 hash，依据是什么？AIBrix 的 L2 有一个 <code>TOKEN_VALIDATION_ENABLED</code> 开关，它和 hash 强度的要求是什么关系？</p>
+<details><summary>参考回答</summary>
+<p>TRT-LLM 的 salt 隔离完全靠 block key 实现：salt 混进 hash 的输入，前缀匹配只看 digest 相等，不逐 token 复核。digest 相同就会被当成同一段 KV 复用，所以如果 hash 可以被构造碰撞，攻击者就能造出与别人前缀 digest 相同的输入，绕过 salt 隔离。salt 本来就是用来防 prompt theft 的。文档因此要求强抗碰撞的 256 位 hash，并明令禁止换成非密码学 hash。</p>
+<p>如果命中后还复核 token 和 salt，碰撞只会多做一次比较，不会造成错误复用，对 hash 强度的要求就弱得多（推导）。代价是要存 token、多一次比较。AIBrix 的 <code>TOKEN_VALIDATION_ENABLED</code> 就是这个开关，打开时在 L2 复核 token，关闭时换来更紧凑的布局。它默认是 0（关闭），这时正确性同样只靠 key；默认 key 生成器 <code>ROLLING_HASH</code> 的抗碰撞强度资料未述，所以不能说 AIBrix 默认配置下可以放宽要求。</p>
+</details>
+
+<p><strong>问 3</strong>　llm-d 这类路由层的 KV 前缀索引为什么只能当提示？请列出它和引擎真实状态出现偏差的具体来源。</p>
+<details><summary>参考回答</summary>
+<ol>
+<li><strong>发布晚于登记</strong>：vLLM 在调度阶段把块登记进前缀缓存，却在本步模型输出回来后、<code>update_from_output</code> 末尾才把事件打包发布（由代码位置推出）。llm-d 为此加了 TTL 2 s 的推测条目。</li>
+<li><strong>Removed 是惰性的</strong>：请求结束释放块时不发事件，块要等被重新分配时才发 Removed。索引里“在 GPU 上”的块其实随时可能被回收。</li>
+<li><strong>默认模式下命中不发事件</strong>：只有 <code>kv_cache_report_mode="full"</code> 时才补发。所以 replay 窗口之前存入、此后一直被命中的块，Router 重启后看不见，要等它被淘汰后再次存入才会回到索引。</li>
+<li><strong>丢失没法补</strong>：vLLM 发送失败的批，序号已用掉却不在 replay 缓冲区（由代码推出）；TRT-LLM streaming 序号有洞时订阅方必须重同步，而 Dynamo 的 TRT-LLM sidecar 只记录洞、不自动重同步，丢失的 reset 标记会让索引一直陈旧；SGLang 没有 replay。</li>
+<li><strong>Router 只能单副本</strong>：in-flight 计数是进程本地的，索引也不是 HA 安全的（llm-d v1.0 文档）。</li>
+</ol>
+<p>所以命中与否以引擎实际查表为准。路由判断错了的代价是那台实例既要重算、又要排队。深挖见 <a href="../06-serving/cache-aware-scheduling.html#stale-view">缓存感知调度 4.2 节</a>。</p>
+</details>
+
+<p><strong>问 4</strong>　SGLang HiCache 的 HF3FS 后端和 Mooncake Store 都是“写完再发布”。二者在读者保护上差在哪？这个差别可能导致什么？</p>
+<details><summary>参考回答</summary>
+<p>发布这一步两者相似：HF3FS 先 reserve 页号、写完再 <code>confirm_write</code> 才把 key 放进索引；Mooncake 在 PutEnd 之前副本处于 PROCESSING，读者拿不到。</p>
+<p>差别在发布之后：</p>
+<ul>
+<li>Mooncake 的读者通过 <code>GetReplicaList</code> 拿副本时同时拿到读租约，淘汰会跳过有租约的对象，读完还会复核租约。</li>
+<li>HF3FS 的 metadata server 在空闲页用尽时，直接 <code>popitem(last=False)</code> 把最旧 key 的页交给新写者；读者的 <code>get_page_indices</code> 只拿到页号，<code>_batch_get</code> 在锁外读，只按读回字节数等于 <code>bytes_per_page</code> 判成功。读路径没有租约、引用计数或内容校验。</li>
+</ul>
+<p>由代码推出存在一个覆写窗口：读者拿到页号之后、读之前，这一页可能被分给新写者并写入，而字节数检查发现不了。这个窗口没有经过运行验证，也没查 HiCache 上层是否另有防护，所以面试里只能说“存在窗口”，不能说“会读到错误数据”。深挖见 <a href="kv-cache-storage.html#4-读保护租约和-buffer-所有权">KV Cache 存储详解第 4 节</a>。</p>
+</details>
+
+<p><strong>问 5</strong>　KVBM、TensorRT-LLM、AIBrix 分别在什么时候把 KV 写到下一层？各自省了什么、付出了什么？</p>
+<details><summary>参考回答</summary>
+<ul>
+<li><strong>KVBM</strong>：write-through，块注册后由 scheduler 请求下沉；写盘前加频次过滤（指南 v1.4.0 写频次 ≥ 2，配置参考 v1.6.2 的默认值是 8，两份文档不一致）。省掉了淘汰时的等待，下层随时有副本；付出的是写入量大，下层容量必须 ≥ 上层。</li>
+<li><strong>TensorRT-LLM</strong>：GPU→host 在块被淘汰时回写，优先级低于 <code>cold_tier_offload_min_priority</code>（默认 30）的块直接丢；V2 可选 <code>disk_write_through</code> 后台写盘。只写被挤出的块，代价是淘汰路径上多一次拷贝。默认优先级 35，所以普通块都会下沉（推导）。</li>
+<li><strong>AIBrix</strong>：L2 默认只写 <code>HOT</code> 数据，同步写入。写放大最小，代价是新前缀没有跨实例副本、要等它变热（推导；<code>HOT</code> 的精确定义资料未述）。</li>
+</ul>
+<p>写寿命的预算方法见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4 节</a>。</p>
+</details>
+
+<p><strong>问 6</strong>　DeepSeek API 的上下文缓存要求“完整匹配一个前缀单元”。这和 vLLM 按块的前缀匹配有什么不同？为什么要这样设计？</p>
+<details><summary>参考回答</summary>
+<p>vLLM 的块 hash 链让任意块边界都是复用点，从第 0 块开始连续匹配多少就复用多少。DeepSeek API 只在三种时机切出前缀单元：请求边界（用户输入结束处、模型输出结束处各一个）、检测到公共前缀时、长输入或长输出按固定 token 间隔切分时。后续请求必须完整匹配某个单元才算命中。</p>
+<p>文档的例子：先 A + B、再 A + C，第二次不命中；系统发现公共前缀 A 并把它持久化之后，A + D 才能命中。另外缓存构建需要秒级时间、尽力而为，不再使用后数小时到数天内清除。</p>
+<p>文档给的原因是 SWA。本页的解释（推导）：SWA 层从某个位置接着算，需要的是该位置最后一个窗口的状态，只有保留过窗口的位置才是合法复用点，所以身份单位变成“以快照点结尾的前缀”。TensorRT-LLM 的 branch snapshot 是同一问题的另一种解法：多保留几个快照点。</p>
+</details>
+
+<p><strong>问 7</strong>　CachedAttention、Pensieve 和基于 radix 树的前缀缓存，在“一段会话的 KV 先丢哪部分”上各怎么选？依据分别是什么？</p>
+<details><summary>参考回答</summary>
+<ul>
+<li><strong>CachedAttention</strong>：一整个会话是淘汰的最小单元，理由是同一会话的 KV 要么全用、要么全不用；淘汰时豁免预取窗口内的会话，必须往盘里挪时优先选窗口尾部的会话。依据是调度队列透露的未来访问。</li>
+<li><strong>Pensieve</strong>：在会话内部，从<strong>前端</strong>按 32 token 的 chunk 丢。依据是因果注意力下越靠后的 token 重算越贵，前端最便宜；被丢的部分取回原始 token 重算，为此写了专门的 kernel。</li>
+<li><strong>radix 树或前缀 hash 链</strong>：先淘汰叶子，也就是尾部（TensorRT-LLM V1 只能淘汰叶子块，RAGCache 也只淘汰叶子节点）。只有这样剩下的部分才仍然是一段从开头连续的前缀，还能被别的请求匹配。</li>
+</ul>
+<p>所以 Pensieve 与 radix 的方向正好相反。它的代价是破坏前缀连续性，与跨请求共享不兼容，这是推导，论文自己也拿 SGLang 的尾端淘汰做了对比。</p>
+</details>
+
+<p><strong>问 8</strong>　CacheBlend 复用的是什么？它和前缀缓存在 key 与正确性上有什么不同？能不能说 LMCache 新基线的 blend 模块就是 CacheBlend 论文的实现？</p>
+<details><summary>参考回答</summary>
+<p>CacheBlend 复用的是不在前缀位置的文本 chunk 的 KV（典型场景是 RAG 的多个检索文档），每个 chunk 单独算 hash 去查。同一个 chunk 放在不同前文之后，KV 其实不同。直接拼接会丢掉 chunk 间的交叉注意力，所以要挑出偏差最大的约 10%–15% token（HKVD）选择性重算。</p>
+<p>与前缀缓存的区别（推导）：</p>
+<ul>
+<li>key 必须与位置和前文无关；</li>
+<li>结果是近似的，质量取决于重算比例，要连同质量一起报；</li>
+<li>即使存储很快，延迟下界也是那部分重算的时间。</li>
+</ul>
+<p>不能等同。LMCache <code>bcafb031</code> 确实有 non-prefix KV reuse 的 blend 模块，但用户文档写的是“在 chunk 边界选择性重算一小部分 token”，与论文基于 KV 偏差的 HKVD 逐层筛选不是一回事；新基线是否实现了 HKVD，未核。</p>
+</details>
+
+<p><strong>问 9</strong>　3FS README 给出 KVCache 客户端节点的读吞吐峰值 40 GiB/s，节点网卡是 1×400 Gbit/s。这个峰值离网卡线速多远？引用时要注意什么？</p>
+<details><summary>参考回答</summary>
+<p>400 Gbit/s ÷ 8 = 50 GB/s = 50 × 10⁹ ÷ 2³⁰ ≈ 46.57 GiB/s，40 ÷ 46.57 ≈ 85.9%，即达到线速的约 86%。</p>
+<p>引用时注意三点：</p>
+<ul>
+<li>单位是 GiB/s，issue 里有用户写成了 40 GB/s，以 README 为准。</li>
+<li>README 原文说的是“all KVCache clients”的读吞吐图，“单个客户端节点任一时刻的峰值”这个口径来自协作者在 issue #109 里的澄清。</li>
+<li>这是厂商自报的峰值，不是平均值，也没有说负载和块大小。</li>
+</ul>
+<p>同理，聚合的 6.6 TiB/s ≈ 58.05 Tbit/s，约为存储侧线速 72 Tbit/s 的 80.6%（推导），原文没说瓶颈在哪一侧。</p>
+</details>
+
+<p><strong>问 10</strong>　Strata 论文提出 GPU 辅助 I/O 和 page-first 布局，SGLang HiCache 当前默认也是 kernel I/O 加 page-first。两者是什么关系？面试里应该怎样表述？</p>
+<details><summary>参考回答</summary>
+<p>SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>，并有 host page-first ↔ device layer-first 的两组传输 kernel，与 Strata §4.2 的机制一致。但论文只在致谢中提到 SGLang 社区，源码里也找不到 Strata 的调度部分（delay hit、bundle hit、loading-bound）。所以只能说“机制一致”，不能说“这就是 Strata 的实现”。</p>
+<p>还有一层边界：Strata 对比的是 LMCache v0.2.1、vLLM v0.8.5 页大小 32 的组合，“比 vLLM+LMCache 快最多 5 倍”不代表 LMCache 新基线的表现；而且它的端到端基准都没有用盘。</p>
+</details>
+
+</section>
+
+<section id="source-evidence">
+<h2 id="evidence-boundary">8. 版本与证据边界</h2>
+
+<h3 id="doc-versions">8.1 资料、版本与适用边界</h3>
+
+<div class="table-scroll"><table>
+<thead><tr><th>资料</th><th>版本 / 日期</th><th>本页用它说明什么</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr><td>Dynamo KVBM 设计文档（<a href="https://docs.nvidia.com/dynamo/v1.4.1/knowledge-base/modular-components/kvbm/kvbm-design">链接</a>）</td><td>v1.4.1（抓取时 latest 为 v1.6.1）</td><td>G1–G4、块状态机、RAII 句柄、事件平面、远端布局交换</td><td>只有文档，无源码；与另两份 Dynamo 文档有冲突，见 8.2</td></tr>
+<tr><td>Dynamo KVBM 指南（<a href="https://docs.nvidia.com/dynamo/v1.4.0/knowledge-base/modular-components/kvbm/kvbm-guide">链接</a>）</td><td>v1.4.0</td><td>集成方式、容量逐层递增、写盘频次过滤、NCCL MLA 模式、已知挂起问题</td><td>配置说明，不是测量</td></tr>
+<tr><td>Dynamo KVBM 配置参考（<a href="https://docs.nvidia.com/dynamo/reference/components/kvbm-configuration">链接</a>）</td><td>页面标 latest（v1.6.2），版本列表已有 v1.7.0</td><td>offload 策略组合、<code>min_lfu_count</code>、事件开关、G4 用 S3</td><td>“CPU ≥ 100 GB 经验法则”不采用</td></tr>
+<tr><td>TensorRT-LLM KV Cache System、KvCacheConfig、retention 示例（<a href="https://nvidia.github.io/TensorRT-LLM/latest/features/kvcache.html">链接</a>）</td><td>页面生成自 commit <code>ab2dfeb</code>，2026-11-16 更新</td><td>V1/V2、SHA-256 与 salt、优先级 LRU、冷层门槛、盘层选项、事件交付、SWA 快照</td><td>无源码；文档内部有几处不一致，见 8.2</td></tr>
+<tr><td>3FS design notes 与 README（<a href="https://raw.githubusercontent.com/deepseek-ai/3FS/main/docs/design_notes.md">设计说明</a>、<a href="https://raw.githubusercontent.com/deepseek-ai/3FS/main/README.md">README</a>）</td><td>main 分支，无版本号</td><td>CRAQ、FoundationDB、USRBIO、故障检测、吞吐数字</td><td>数字为自报；README 的 40 GiB/s 原文措辞是“all KVCache clients”</td></tr>
+<tr><td>3FS issue #109（<a href="https://github.com/deepseek-ai/3FS/issues/109">链接</a>）</td><td>只用 2025-03-11 标为 COLLABORATOR 的回复</td><td>KV 的数据/元数据组织建议、40 GiB/s 的口径澄清</td><td>2025-03-13 一位普通用户的推测不是官方说法，不作证据</td></tr>
+<tr><td>DeepSeek API Context Caching on Disk（<a href="https://api-docs.deepseek.com/guides/kv_cache/">链接</a>）</td><td>无版本号</td><td>前缀单元、三种持久化时机、尽力而为、清除时间</td><td>没有说明底层存储是否为 3FS</td></tr>
+<tr><td>AIBrix 论文（<a href="https://arxiv.org/pdf/2504.03648">arXiv 2504.03648</a>）与 KVCache Offloading Framework 设计文档（<a href="https://aibrix.readthedocs.io/latest/designs/aibrix-kvcache-offloading-framework.html">链接</a>）</td><td>论文 v0.3.0 时期；设计文档 latest</td><td>L1/L2 配置、HOT 写入、S3FIFO、Table 1 数字</td><td>Table 1 未写模型；论文里“vLLM v0.7.1 下 DeepSeek-R1 开 MLA 须关前缀缓存”是旧版本事实，本页不用</td></tr>
+<tr><td>InfiniStore 设计文档（<a href="https://bytedance.github.io/InfiniStore/design.html">链接</a>）</td><td>无版本号</td><td>同机部署、逐层写、预注册内存池</td><td>篇幅很短，多问未述；≤1% 没有条件</td></tr>
+<tr><td>华为 UCM README_zh 与文档首页（<a href="https://raw.githubusercontent.com/ModelEngine-Group/unified-cache-management/develop/README_zh.md">README</a>、<a href="https://ucm.readthedocs.io/en/latest/">文档</a>）</td><td>develop 分支 / latest</td><td>定位与集成对象</td><td>只有定位；“3–10 倍”没有条件</td></tr>
+<tr><td>llm-d KV-Cache Indexer（<a href="https://llm-d.ai/docs/dev/architecture/kv-management/kv-indexer">dev 文档</a>）、llm-d-router kvevents README（<a href="https://raw.githubusercontent.com/llm-d/llm-d-router/main/pkg/kvevents/README.md">链接</a>）</td><td>dev / main</td><td>四部件、推测条目、打分、索引后端、混合注意力打分在开发</td><td>dev 文档对多副本的说法与 v1.0 冲突，以 v1.0 为准</td></tr>
+<tr><td>llm-d v1.0 精确前缀路由（<a href="https://llm-d.ai/docs/well-lit-paths/foundations/precise-prefix-cache-routing">链接</a>）</td><td>v1.0</td><td>单副本、replay 限制、SGLang 无 replay、“命中不发事件”</td><td>“命中不发事件”只在 vLLM 默认 <code>incremental</code> 模式下成立</td></tr>
+<tr><td>llm-d 博客（<a href="https://llm-d.ai/blog/kvcache-wins-you-can-see">链接</a>）</td><td>2025-09-24</td><td>集群对比与单实例对照的 TTFT</td><td>自报；其“天然支持 active-active”的说法已被 v1.0 文档取代</td></tr>
+<tr><td>CachedAttention（<a href="https://www.usenix.org/system/files/atc24-gao-bin-cost.pdf">ATC'24</a>）、Pensieve（<a href="https://arxiv.org/pdf/2312.05516">arXiv 2312.05516</a>，EuroSys'25）、RAGCache（<a href="https://arxiv.org/pdf/2404.12457">arXiv 2404.12457</a>）、IMPRESS（<a href="https://www.usenix.org/system/files/fast25-chen-weijian-impress.pdf">FAST'25</a>）、Strata（<a href="https://arxiv.org/pdf/2508.18572">arXiv 2508.18572</a>）、MemServe（<a href="https://arxiv.org/pdf/2406.17565">arXiv 2406.17565</a>）、CacheGen（<a href="https://arxiv.org/pdf/2310.07240">SIGCOMM'24</a>）、CacheBlend（<a href="https://arxiv.org/abs/2405.16444">EuroSys'25</a>）、Mooncake（<a href="https://www.usenix.org/system/files/fast25-qin.pdf">FAST'25</a>）、LMCache 技术报告（<a href="https://arxiv.org/pdf/2510.09665">arXiv 2510.09665</a>）</td><td>见各卡片</td><td>第 5 节各简卡</td><td>数字均为自报，绑定各自的模型、硬件和基线版本；只用正文写出的数字，图中曲线值未读</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="doc-conflicts">8.2 文档之间的冲突</h3>
+
+<ul>
+<li><strong>Dynamo 三份文档版本混用</strong>（v1.4.1 / v1.4.0 / v1.6.2）。以下冲突可能来自版本差异，均未核源码：
+  <ul>
+  <li>事件批处理间隔：设计文档举例“约每 10 s”，配置参考写 <code>KVBM_EVENTS_BATCHING_WINDOW_DURATION_MS</code> 默认 10 ms，单位差三个数量级，也可能是两套不同的事件流。</li>
+  <li>G4 的定义：设计文档一处说是经 NIXL 访问的不透明 blob 存储，另一处把 NFS/Lustre/GPFS 也叫 “Remote Disk (G4)”；配置参考说是 S3 对象存储。</li>
+  <li>写盘准入：指南写频次 ≥ 2，配置参考的 <code>presence_lfu.min_lfu_count</code> 默认 8。</li>
+  <li>初始化超时：指南写默认 1800 s，配置参考写 “Defaults to unset”。</li>
+  <li>SGLang 集成：设计文档说经 connector 集成，指南里 SGLang 走 HiCache 的 NIXL 后端（<code>--hicache-storage-backend nixl</code>）。</li>
+  <li><code>DYN_KVBM_*_GB</code> 写的是 “GB”，没有说明是 10⁹ 还是 2³⁰。</li>
+  </ul></li>
+<li><strong>TensorRT-LLM 文档内部</strong>：
+  <ul>
+  <li><code>host_cache_size</code> 的默认值，功能页写 0，配置参考的签名是 <code>None</code>；</li>
+  <li>配置参考里 <code>use_kv_cache_manager_v2</code> 仍标 “(experimental)”，功能页说 V2 是默认；</li>
+  <li>Dynamo 指南要求配合 KVBM 时关闭 <code>enable_partial_reuse</code>，而 TRT-LLM 自己默认开启；</li>
+  <li><code>transfer_mode</code> 一处说是调试选项、不应使用，一处说 V2 只支持 DRAM。两者不矛盾，本页只写“V2 不支持按请求选 GDS”。</li>
+  </ul></li>
+<li><strong>llm-d 高可用</strong>：2025-09 博客说设计天然支持 active-active，dev 文档说多副本在 pod discovery 模式下会收敛到同一索引，v1.0 文档明说 Router 只能单副本、索引不是 HA 安全的。以 v1.0 为准，因为它版本最新，而且写了失败机制。</li>
+<li><strong>llm-d v1.0 与 vLLM 源码</strong>：文档说 vLLM 命中不发 BlockStored；源码在请求带 <code>kv_cache_report_mode="full"</code> 时会补发（<code>vllm/v1/core/kv_cache_manager.py:330-338</code>）。文档的说法只在默认 <code>incremental</code> 模式下成立。</li>
+<li><strong>vLLM 配置文档与代码</strong>：<code>max_queue_size</code> 文档说是事件数，代码里队列元素是批；<code>hwm</code> 文档说超过后丢事件，这是 ZMQ PUB 对慢订阅方的行为，被丢的批仍在 replay 缓冲区里。</li>
+<li><strong>Mooncake 论文与源码</strong>：论文写 LRU，新基线是水位/比例触发 + 租约 + soft pin，见 5.2 的 Mooncake 卡片。</li>
+</ul>
+
+<h3 id="code-baselines">8.3 源码基线</h3>
+
+<p>本页的源码行号对应以下基线：</p>
+<ul>
+<li>vLLM <code>dadf740edf</code>：KV 事件发布端、connector 接口、默认块大小 <code>DEFAULT_BLOCK_SIZE=64</code>（<code>vllm/config/cache.py:186</code>）；</li>
+<li>SGLang <code>8f44124e60</code>：HF3FS 后端、HiCache 默认 I/O 配置、淘汰策略列表、<code>aibrix</code> 后端；</li>
+<li>LMCache <code>bcafb031</code>：blend 模块、CacheGen 算子；</li>
+<li>Mooncake <code>7a34af83</code>：<code>types.h</code> 的默认值。</li>
+</ul>
+<p>LMCache 与 Mooncake 两条参照行取自资料库已审页面，本页没有重新核对。KVBM、TensorRT-LLM、3FS、AIBrix（除 SGLang 侧后端文件外）、InfiniStore、UCM、llm-d 都只读了文档，没有看源码。核对时没有执行命令，所以没有独立验证工作副本的 commit 哈希。</p>
+
+<h3 id="number-rules">8.4 数字口径</h3>
+
+<ul>
+<li>厂商与论文的性能数字一律是作者自报。没有给条件的（InfiniStore ≤1%、UCM 3–10 倍）只标“资料未给条件”，不参与比较。</li>
+<li>单位：
+  <ul>
+  <li>SGLang HF3FS 日志把 <code>/2**30</code> 标成 GB，实为 GiB；</li>
+  <li>CachedAttention 的“5 GB”数值上即 5 GiB；Pensieve 的“0.78 MB”即 0.78 MiB；IMPRESS 的“3.4 GB”单位不明（复算为 3.58 GB 或 3.33 GiB）；</li>
+  <li>LMCache 报告 Table 5 用 Gbit/s；</li>
+  <li>3FS 以 README 的 GiB/s 为准；</li>
+  <li>AIBrix L1 的“10 GB”和 Dynamo 的 <code>*_GB</code> 都没说明是 10⁹ 还是 2³⁰。</li>
+  </ul></li>
+<li>论文的版本口径：
+  <ul>
+  <li>论文里的 vLLM 页大小（MemServe 16、Strata 16/32）是当时版本的配置，新基线默认 64；Strata 说 32 是 vLLM 在 CUDA 上支持的最大值，新基线上未核；</li>
+  <li>LMCache 报告描述 v0.3.6；Strata 对比 LMCache v0.2.1；Pensieve 基线为 vLLM v0.2.0；MemServe 为 vLLM 0.4.0；Mooncake 为 vLLM v0.5.1。</li>
+  </ul></li>
+<li>论文内部的不一致：
+  <ul>
+  <li>LMCache 报告的吞吐，摘要写“最多 15 倍”，§8.2 写 2.3–14 倍；它说 Llama-3.1-8B 的 vLLM 单层 16 token 页为 62.5 KB，按 16 × 8 × 128 × 2 × 2 B 复算是 64 KiB（只算 K 是 32 KiB），无法复现；</li>
+  <li>CacheBlend 的倍数，摘要与引言的基线措辞不同，以评估部分为准；</li>
+  <li>MemServe 的代码量前后写作 5.6K 和 5K；“最多改善 42%”是 P99 口径；ReAct 一组的 JCT “increases” 方向不明；</li>
+  <li>AIBrix 正文的约 60% / 70% 与表格的 65.06% / 77.26%，以表格为准。</li>
+  </ul></li>
+</ul>
+
+<h3 id="unverified">8.5 未核项</h3>
+
+<ul>
+<li><strong>SGLang HF3FS</strong>：
+  <ul>
+  <li>3.2 的覆写窗口只来自代码阅读，没有运行或测试验证；HiCache 上层是否另有防护没查；</li>
+  <li><code>storage_namespace_seed</code> 在 HiCache 里的调用位置没追；</li>
+  <li><code>check()</code> 用 <code>all</code>、<code>skip_backup</code> 返回值、MHA 结果长度翻倍这三处疑点没有核调用方，本页不采用。</li>
+  </ul></li>
+<li><strong>vLLM</strong>：“调度阶段登记、本步输出后发布”的时序，以及 <code>publish()</code> 反压、发送失败的批无法 replay，都是从代码位置推出的，没有跟主循环逐行验证，也没有实测。<code>lmcache_connector</code>、<code>mooncake_store</code> worker 等其他事件发布点没有展开。</li>
+<li><strong>KVBM、TensorRT-LLM</strong>：没有源码。KVBM 的淘汰算法、加载期间的请求状态、节点故障处理未述；TRT-LLM 的逐层重叠、跨节点存储复用、LoRA 是否进 key 未述。</li>
+<li><strong>DeepSeek</strong>：生产 KV 索引的实现、前缀单元在 3FS 上怎样组织，均未公开；API 是否运行在 3FS 上，资料没有说明。</li>
+<li><strong>AIBrix</strong>：<code>HOT</code> 写入类型的确切定义、meta service 协议、KV Cache Events Synchronization 页面都没有读。</li>
+<li><strong>InfiniStore</strong>：元数据、淘汰、失败处理、SSD 组织均未述。</li>
+<li><strong>UCM</strong>：第 2–9 问全部缺失；支持矩阵、架构细节、扩展 Store 的文档没有下载。</li>
+<li><strong>llm-d</strong>：只读了 kvevents README；引擎 adapter、kvblock Index 和 “dual-key design” 没有读；Router 侧怎样复算出与 vLLM 相同的块 hash 未核。</li>
+<li><strong>论文的开源对应</strong>：
+  <ul>
+  <li>CachedAttention、Pensieve、RAGCache、IMPRESS、MemServe 的代码地址未核实；</li>
+  <li>LMCache blend 是否实现 HKVD，只读了文档、没追到选择重算 token 的代码；</li>
+  <li>CacheGen 算子只在 <code>lmcache/</code> 包内检索，没查 <code>rust/</code> 等其他目录；</li>
+  <li>SGLang HiCache kernel I/O 与 Strata 作者实现的关系无法从源码判断；</li>
+  <li>位置解耦截断、前端淘汰、PGDSF、重要性加载在四个基线中只做了有限搜索。</li>
+  </ul></li>
+<li><strong>图中数据</strong>：Strata Fig.1、Mooncake Fig.1、CachedAttention 命中分解图等只在图里的数值，本页没有使用。</li>
+</ul>
+
+<p>本页没有任何 GPU 或 RDMA 实测。所有标为“推导”的数值，都是按上表来源给定的参数做的算术，换了环境就不再成立。</p>
+</section>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#ten-questions">1. 用来对照的十个问题</a><a class="level-3" href="#five-positions">1.1 五类定位</a><a class="level-2" href="#overview-table">2. 工业系统总对照表</a><a class="level-2" href="#four-threads">3. 四条主线</a><a class="level-3" href="#identity">3.1 KV 身份：哪些条件必须进 key</a><a class="level-3" href="#publish-and-protect">3.2 发布与读者保护</a><a class="level-3" href="#tiers-and-write-policy">3.3 层次与写策略</a><a class="level-3" href="#index-staleness">3.4 索引从哪里来，为什么会陈旧</a><a class="level-2" href="#system-cards">4. 系统卡片</a><a class="level-3" href="#thin-sources">4.1 资料较薄的方案：华为 UCM</a><a class="level-2" href="#papers">5. 论文：各自改变了哪个环节</a><a class="level-3" href="#paper-map">5.1 分类表</a><a class="level-3" href="#paper-cards">5.2 论文简卡</a><a class="level-2" href="#hybrid-identity">6. 混合注意力与 SWA 改变 KV 身份粒度</a><a class="level-2" href="#interview-use">7. 面试里怎样用这页</a><a class="level-2" href="#evidence-boundary">8. 版本与证据边界</a><a class="level-3" href="#doc-versions">8.1 资料、版本与适用边界</a><a class="level-3" href="#doc-conflicts">8.2 文档之间的冲突</a><a class="level-3" href="#code-baselines">8.3 源码基线</a><a class="level-3" href="#number-rules">8.4 数字口径</a><a class="level-3" href="#unverified">8.5 未核项</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

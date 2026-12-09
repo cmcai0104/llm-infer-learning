@@ -50,6 +50,7 @@
 <a href="index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="tiered-offload.html" aria-current="page">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
 <a href="implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -87,6 +88,7 @@
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
 <a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
 <a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
 <a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
 <a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
 <a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
@@ -282,7 +284,7 @@
 <p>论文给出的参数：LLaMA-65B，4 张 A100 80 GB，PCIe Gen4 ×16 的有效带宽 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>B</mi><mo>=</mo><mn>26</mn></math> GB/s；prefill 2048 token 约 360 ms，产生 5 GB KV，把这 5 GB 从主机内存搬回 GPU 约 192 ms。长度取历史 1000 token、新输入 100 token——这个长度比借自论文的层间预加载消融实验，<strong>但那个消融实验用的是另一个模型</strong>（见本节末）。按这些数：</p>
 
 <ol>
-<li>每 token KV = 5 GB ÷ 2048 = 2.44 MB（论文另一处对 LLaMA-65B 写的是 2.5 MB/token，这里取 2.44 MB 以保持与 5 GB/2048 自洽）。</li>
+<li>每 token KV = 5 GB ÷ 2048 = 2.44 MB（论文另一处对 LLaMA-65B 写的是 2.5 MB/token，这里取 2.44 MB 以保持与 5 GB/2048 自洽）。按结构算，每 token 是 2 × 80 层 × 8192 × 2 B = 2,621,440 B = 2.5 MiB，乘 2048 正好 5 GiB，所以论文的“2.5 MB”“5 GB”数值上是 MiB、GiB；而论文的 192 ms 又等于 5 × 10<sup>9</sup> B ÷ 26 GB/s，即把 5 GB 当十进制算。论文自身混用了两种口径，本节沿用与 192 ms 自洽的十进制写法；若改用 2.5 MiB/token，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math> 放大约 7.4% 到约 100.8 µs，<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>pref</mtext></msub></math> 不变，下面的读缓冲变成约 2.16 GB、约占历史 KV 的 83%（十进制口径下为 81%），结论不变。</li>
 <li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math> = 2.44 MB ÷ 26 GB/s = 93.8 µs（与 192 ms ÷ 2048 一致）。</li>
 <li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>pref</mtext></msub></math> = 360 ms ÷ 2048 = 175.8 µs。</li>
 <li>加载侧 93.8 µs × 1000 = 93.8 ms，计算侧 175.8 µs × 100 = 17.6 ms。判据成立，暴露出来的部分约 76.2 ms。</li>
@@ -537,7 +539,7 @@ vLLM 分层框架里二级层的 <code>lookup()</code> 返回 HIT / MISS / <stro
 <tr>
 <td>CachedAttention / AttentionStore，USENIX ATC 2024（<a href="https://www.usenix.org/system/files/atc24-gao-bin-cost.pdf">链接</a>）</td>
 <td>KV 生成速度与容量压力；分阶段异步保存与 HBM 写缓冲；不完全重叠判据与 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>S</mi><mtext>buf</mtext></msub></math> 公式；预取窗口与淘汰前瞻窗口；命中分布 86% / &gt;99.6% 对 LRU 的 0.5–0.6%；位置编码解耦及 PPL / 准确率对照</td>
-<td>端到端测试床为 4 张 A100 80 GB + 128 GB DRAM + 10 TB SSD + PCIe Gen4；负载是 ShareGPT 派生的 9K 会话（Poisson λ=1.0，前 10K 轮预热、后约 42K 轮评估），会话级粒度建立在多轮对话上，前缀共享型负载不适用。<strong>层间预加载的消融实验（PL-B0 降 35%、PL-B15 降 61%）用的是 LLaMA-13B、单张 A100、batch=16</strong>，与 4.1 节算例所用的 LLaMA-65B 参数不是同一个实验。公式把每 token 时间当常数。位置编码解耦要求模型使用相对位置编码。本页不使用该文 LLaMA-13B 的 0.78 MB/token（疑似与整模型口径混用）。</td>
+<td>端到端测试床为 4 张 A100 80 GB + 128 GB DRAM + 10 TB SSD + PCIe Gen4；负载是 ShareGPT 派生的 9K 会话（Poisson λ=1.0，前 10K 轮预热、后约 42K 轮评估），会话级粒度建立在多轮对话上，前缀共享型负载不适用。<strong>层间预加载的消融实验（PL-B0 降 35%、PL-B15 降 61%）用的是 LLaMA-13B、单张 A100、batch=16</strong>，与 4.1 节算例所用的 LLaMA-65B 参数不是同一个实验。公式把每 token 时间当常数。位置编码解耦要求模型使用相对位置编码。该文 LLaMA-13B 的 0.78 MB/token 与结构一致：2 × 40 层 × 5120 × 2 B = 819,200 B ≈ 0.78 MiB（MHA，无 GQA），论文写的 MB 数值上是 MiB；本页算例没有用到它。</td>
 </tr>
 <tr>
 <td>vLLM 博客《KV Offloading Connector》2026-01-08（<a href="https://vllm.ai/blog/2026-01-08-kv-offloading-connector">链接</a>）</td>

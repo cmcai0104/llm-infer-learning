@@ -50,6 +50,7 @@
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -87,6 +88,7 @@
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
 <a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
 <a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
 <a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
 <a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
 <a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
@@ -282,7 +284,7 @@
 
 <p><strong>事件索引还有一种不会随时间自愈的失真。</strong>要理解它先看 llm-d 的事件通路：每个模型服务器 pod（vLLM 或 SGLang）用 <code>--kv-events-config</code> 把 publisher 设为 zmq、绑定在 <code>tcp://*:5556</code> 上，每次 KV 块分配或淘汰就发一条消息；每个 router 副本对每个 pod 各装一个订阅者。路由前还必须拿到精确 token ID，所以 router 会先把 prompt POST 到模型服务器的 render 端点做一次分词（SGLang 没有 render 端点，该指南为它单独部署一个 vLLM render 池），并且 <code>--block-size</code> / <code>--page-size</code> 必须与索引侧的 <code>blockSizeTokens</code> 一致，否则块哈希对不上。router 只索引哈希覆盖连续 token 区间的全注意力类事件组（<code>full_attention</code>、<code>mla_attention</code>、<code>sink_full_attention</code>），滑窗注意力这种块不构成前缀的组会被跳过并计入 <code>..._stores_skipped_total</code>，所以混合注意力模型不会报出假的前缀驻留。</p>
 
-<p>router 冷重启时，vLLM 侧每个 overlay 还另外绑一个 5559 端口的 ZMQ ROUTER socket，保留最近 <strong>10,000 批</strong>事件供重放；重放是受限的（每个 router 进程最多 8 个并发、每次尝试 2 秒 socket 超时、端到端 2 分钟上限，被打断可从下一个序号续传）。问题出在重放窗口之外：<strong>vLLM 只在计算并缓存一个<em>新</em>块时发 <code>BlockStored</code>，前缀缓存命中不发任何事件。</strong>于是一个在窗口之前就存入、此后一直被命中因而从未被淘汰的块，不会出现在任何事件里。更糟的是连带效应：父块不在索引里的存储事件会被直接丢弃（只在 debug 级日志里留一行，且不计入 <code>stores_skipped_total</code>），所以建立在这段前缀之上的每一个后续块也进不了索引——一段早于窗口缓存的共享系统提示，能把所有延续它的会话都挡在索引外面。</p>
+<p>router 冷重启时，vLLM 侧每个 overlay 还另外绑一个 5559 端口的 ZMQ ROUTER socket，保留最近 <strong>10,000 批</strong>事件供重放；重放是受限的（每个 router 进程最多 8 个并发、每次尝试 2 秒 socket 超时、端到端 2 分钟上限，被打断可从下一个序号续传）。问题出在重放窗口之外：<strong>vLLM 只在计算并缓存一个<em>新</em>块时发 <code>BlockStored</code>，前缀缓存命中不发任何事件。</strong>（这是默认 <code>incremental</code> 上报模式下的行为；vLLM <code>dadf740edf</code> 在请求的 <code>kv_cache_report_mode</code> 设为 <code>"full"</code> 时会对命中块补发 <code>BlockStored</code>，见 <code>vllm/v1/core/kv_cache_manager.py:330-338</code>。）于是一个在窗口之前就存入、此后一直被命中因而从未被淘汰的块，不会出现在任何事件里。更糟的是连带效应：父块不在索引里的存储事件会被直接丢弃（只在 debug 级日志里留一行，且不计入 <code>stores_skipped_total</code>），所以建立在这段前缀之上的每一个后续块也进不了索引——一段早于窗口缓存的共享系统提示，能把所有延续它的会话都挡在索引外面。</p>
 
 <p>这与前面三种失真的性质不同：它不是"滞后若干秒"，而是<strong>要等到该块被实例淘汰并重新存入才会恢复</strong>，光等流量到来没有用。模型服务器的缓存全程不受影响，恢复也不需要重启 vLLM。SGLang 没有重放缓冲，情况更极端：重启后的 router 只能从实时事件建索引，pod 在此之前缓存的一切及其延续同样缺失。文档提供的根治手段（<code>podDiscoveryConfig.snapshotSocketPort</code>，让订阅者直接加载 pod 的 KV 事件快照）标注为<strong>实验性</strong>，依赖尚未进入 vLLM 正式发布的快照支持，且导出期间会短暂卡住引擎、耗时随缓存大小增长。此外这段恢复行为绑定版本：它需要三个在 2026-10-13 合入 router 的改动，文档安装的 chart 默认镜像带这些改动，而 v0.11.0 的 router 重启后对已经热起来的 pod 完全失明。</p>
 <h3 id="reuse-vs-load">4.3 复用与负载的冲突：利用还是探索</h3>

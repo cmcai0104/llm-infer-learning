@@ -50,6 +50,7 @@
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
 <a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -87,6 +88,7 @@
 <a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
 <a href="../../../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
 <a href="../../../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../../../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
 <a href="../../../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
 <a href="../../../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
 <a href="../../../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
@@ -185,9 +187,9 @@
 </ul>
 
 <h2 id="3-进程内模式对照">3. 历史对照：进程内模式（新基线已删除）</h2>
-<p>早期教程多用进程内模式，即 LMCache 作为库运行在引擎进程里。了解它只是为了看懂旧资料。下图里的类<strong>只存在于 ff9185d 及更早的基线</strong>，在 bcafb031 上已经没有对应代码（<code>lmcache/inprocess/</code> 目录不存在）。</p>
+<p>早期教程多用进程内模式，即 LMCache 作为库运行在引擎进程里。了解它只是为了看懂旧资料。下图里的类在 LMCache 仓库内<strong>只存在于 ff9185d 及更早的基线</strong>，在 bcafb031 上已经没有对应代码（<code>lmcache/inprocess/</code> 目录不存在）。vLLM <code>dadf740edf</code> 仍注册 <code>LMCacheConnectorV1</code> 这个名字，但它依赖的 LMCache 模块在 bcafb031 中不存在，所以这个组合不可用。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
-  V[&quot;vLLM / LMCacheConnectorV1（仅 ff9185d）&quot;] --&gt; E[&quot;inprocess LMCacheEngine&quot;]
+  V[&quot;vLLM / LMCacheConnectorV1（LMCache 侧仅旧基线）&quot;] --&gt; E[&quot;inprocess LMCacheEngine&quot;]
   E --&gt; H[&quot;TokenDatabase&quot;]
   E --&gt; GC[&quot;GPU connector&quot;]
   E --&gt; BS[&quot;inprocess StorageManager&quot;]
@@ -196,10 +198,10 @@
 <div class="table-scroll"><table>
 <thead><tr><th>旧名字（ff9185d）</th><th>在 bcafb031 里的对应</th></tr></thead>
 <tbody>
-<tr><td><code>LMCacheConnectorV1</code></td><td><code>LMCacheMPConnector</code>（<code>lmcache/integration/vllm/lmcache_mp_connector.py</code>），该目录下没有第二个连接器</td></tr>
+<tr><td><code>LMCacheConnectorV1</code></td><td>LMCache 仓库内已删除，对应的是 <code>LMCacheMPConnector</code>（<code>lmcache/integration/vllm/lmcache_mp_connector.py</code>），该目录下没有第二个连接器。vLLM <code>dadf740edf</code> 仍注册旧名，但它的依赖模块在 bcafb031 中不存在，这个组合不可用</td></tr>
 <tr><td><code>lmcache/inprocess/**</code>、<code>LMCacheEngine</code></td><td>无对应，已删除；唯一的运行时是 MP server 加客户端</td></tr>
 <tr><td>进程内 <code>StorageManager</code></td><td><strong>同名不同义</strong>：<code>lmcache/v1/distributed/storage_manager.py</code>，运行在 MP server 进程内</td></tr>
-<tr><td><code>LocalCPUBackend</code> 等 backend</td><td>L1 层：<code>BaseL1Manager</code> 加 DRAM / DevDax / GDS 三种实现（包 <code>lmcache/v1/distributed/l1_manager/</code>）</td></tr>
+<tr><td><code>LocalCPUBackend</code> 等 backend</td><td>L1 层：<code>BaseL1Manager</code> 加 DRAM / DevDax / GDS / Shadow 四类实现和工厂（包 <code>lmcache/v1/distributed/l1_manager/</code>）</td></tr>
 <tr><td><code>hot_cache</code></td><td>没有对应概念；“热”这一层现在就是 L1 的对象状态机加 <code>EvictionController</code> 的水位淘汰</td></tr>
 </tbody>
 </table></div>

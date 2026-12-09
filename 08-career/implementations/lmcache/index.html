@@ -50,6 +50,7 @@
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
 <a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -87,6 +88,7 @@
 <a href="../../index.html">08 岗位、计划与面试：按能力组织成果</a>
 <a href="../../expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
 <a href="../../expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../../kv-storage-sprint.html">KV 存储面试冲刺</a>
 <a href="../../interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
 <a href="../../roles.html">岗位方向：什么必须熟练，什么可以后学</a>
 <a href="../../study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
@@ -125,8 +127,8 @@
 <ul>
 <li><a href="https://github.com/LMCache/LMCache/tree/bcafb031401d404a5dabae4853f5e23bf9e5685c">LMCache bcafb031401d</a>
 （dev 分支，2026-11-14）：只有多进程（MP）独立服务一条运行时路径。</li>
-<li><a href="https://github.com/kvcache-ai/Mooncake/tree/dd1217b6c461491e7c73ff29b4ffad215e0a9ac0">Mooncake dd1217b6c461</a>
-（2026-10-23）：重点是 Store 与 Transfer Engine。本页涉及 Mooncake 的链接仍钉在这个提交。</li>
+<li><a href="https://github.com/kvcache-ai/Mooncake/tree/7a34af83f88081a7a0a026952121a06a617bedb6">Mooncake 7a34af83f880</a>
+（2026-11-16）：重点是 Store 与 Transfer Engine。</li>
 </ul>
 <p>这些资料只对上面的提交负责，不代表任意 PyPI 版本都有同样的功能。跨版本阅读时最常遇到几处变化：旧文章里的 <code>lmcache/v1/cache_engine.py</code> 曾搬到 <code>lmcache/inprocess/v1/cache_engine.py</code>，而在 bcafb031 上<strong>整个进程内实现已被删除</strong>，要看只能回旧基线 <a href="https://github.com/LMCache/LMCache/tree/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be">ff9185d</a>；<code>lmcache/v1/multiprocess/token_hasher.py</code> 现在是 <code>lmcache/v1/common/token_hasher.py</code>；<code>lmcache/v1/distributed/l1_manager.py</code> 现在是同名的包。做实验前，记下自己的提交、包版本和运行时，并看一遍<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/getting_started/compatibility.rst">兼容性说明</a>。</p>
 <p>阅读时注意区分三类内容：写了源码路径的，描述的是这个版本的实现；公式和取舍讨论是通用原理；明确标成“教学模型”“设计建议”的，不是 LMCache 已有的算法。没有注明实测的性能数字，都是带假设的估算。</p>

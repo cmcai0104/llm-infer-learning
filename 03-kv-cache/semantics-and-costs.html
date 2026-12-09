@@ -50,6 +50,7 @@
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -87,6 +88,7 @@
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
 <a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
 <a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
 <a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
 <a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
 <a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
@@ -237,7 +239,7 @@
 
 请求 C: [另一个 system prompt][相同文档][问题 C]
          ↑ 前面不同，普通前缀缓存不能复用后面这段文档的 KV</code></pre>
-<p><strong>block 和 chunk 不是一回事</strong>：block 是引擎分配显存的单位；chunk 是 LMCache 计算 hash、组织对象和传输的单位。MP 模式会协商 chunk 大小，让它和 block、各个注意力组对齐，所以启动时填的值不一定是最终用的值，见 <a href="https://github.com/LMCache/LMCache/blob/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be/docs/source/mp/chunk_size_negotiation.rst">Chunk size 协商</a>。</p>
+<p><strong>block 和 chunk 不是一回事</strong>：block 是引擎分配显存的单位；chunk 是 LMCache 计算 hash、组织对象和传输的单位。MP 模式会协商 chunk 大小，让它和 block、各个注意力组对齐，所以启动时填的值不一定是最终用的值，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/chunk_size_negotiation.rst">Chunk size 协商</a>。</p>
 <p><strong>只存完整 chunk 时</strong>，长度 T 有 ⌊T / C⌋ 个完整 chunk，剩下的尾巴按引擎和 Connector 的规则处理。比如 chunk = 256 时，255、256、257 个 token 分别有 0、1、1 个完整 chunk。但不能因此断定最终一定复用 0、256、256 个 token：生成第一个输出需要最后一个位置的 logits，加上掩码、APC 覆盖范围和接口限制，实际命中可能更少。</p>
 
 <h2 id="4-能不能复用比文本相同更严格">4. 能不能复用，比“文本相同”更严格</h2>

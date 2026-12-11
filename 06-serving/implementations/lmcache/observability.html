@@ -203,7 +203,7 @@
 <tr><td>批量与流水</td><td>合并查找、批量传输、流水线可以提高利用率</td><td>batch 太大会推迟第一个可用结果的到达，失败或取消时占用的资源也更多。流水稳定后，耗时接近最慢一段，但仍有启动、收尾和资源竞争开销</td></tr>
 <tr><td>逐层加载（Layerwise）</td><td>加载下一层的同时计算当前层，减少关键路径上的传输时间</td><td>需要正确的逐层依赖、布局和模型支持；并不是给函数加上 async 就能自动重叠</td></tr>
 <tr><td>压缩 / 量化</td><td>减少字节数，在带宽受限时可能有收益</td><td>会增加编解码时间、缩放元数据，并可能带来质量损失；如果 PCIe/GPU 空闲而编码成本很高，反而会变慢。要比较完整的“编码 + 传输 + 解码”路径和原路径，并报告任务质量。CacheGen、普通 KV 量化和任意序列化插件是不同的东西，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/cachegen.rst">CacheGen</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/serde.rst">序列化</a></td></tr>
-<tr><td>CacheBlend</td><td>复用不在前缀位置的片段，选择性重算一部分，以恢复片段之间的依赖</td><td>必须在真实的 RAG/多文档任务上评估质量和时延，不能说它与完整 Prefill 逐位相同。MP 和进程内的开启方式不同，见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">CacheBlend</a></td></tr>
+<tr><td>CacheBlend</td><td>复用不在前缀位置的片段，选择性重算一部分，以恢复片段之间的依赖</td><td>必须在真实的 RAG/多文档任务上评估质量和时延，不能说它与完整 Prefill 逐位相同。开启方式见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">CacheBlend</a></td></tr>
 <tr><td>延迟卸载（Lazy offload）</td><td>不急着把将来未必用到的数据写出去</td><td>要和引擎的淘汰、抢占配合；不能等 page 被其他请求复用后才去读旧 KV。见 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/lazy_offload.rst">Lazy offload</a></td></tr>
 <tr><td>缓存感知路由</td><td>把请求发到能复用最多内容的实例</td><td>应估算“排队 + 缺失部分的重算 + 加载传输”的总代价，而不是永远选择命中最长的实例。这是设计建议；目录可能过时，需要实际查找验证，并控制热点和租户公平</td></tr>
 </tbody></table></div>

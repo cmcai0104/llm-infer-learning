@@ -270,14 +270,14 @@
 <tr>
 <td>D15</td>
 <td style="text-align:right">2h</td>
-<td>阅读 LMCache MP 架构：独立 MP server、L1/L2 与 adapter；旧进程内模式在 LMCache <code>bcafb031</code> 已删除，只作版本对照</td>
+<td>阅读 LMCache MP 架构：独立 MP server、L1/L2 与 adapter。本资料只讲 MP 架构（基线 bcafb031），更早的进程内实现不在范围内</td>
 <td>两张架构图和版本矩阵</td>
 </tr>
 
 <tr>
 <td>D16</td>
 <td style="text-align:right">2h</td>
-<td>比较 vLLM 的三条 connector：<code>MooncakeStoreConnector</code>（共享对象池）、<code>MooncakeConnector</code>（经 TE 的点对点 PD 交接）、<code>LMCacheMPConnector</code>（经 LMCache MP server），注册名见 vLLM <code>dadf740edf</code> 的 <code>vllm/distributed/kv_transfer/kv_connector/factory.py:194-198</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-257</code>。vLLM 仍注册旧的 <code>LMCacheConnectorV1</code>（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-192</code>），但与 LMCache <code>bcafb031</code> 配合只确认了 <code>LMCacheMPConnector</code></td>
+<td>比较 vLLM 的三条 connector：<code>MooncakeStoreConnector</code>（共享对象池）、<code>MooncakeConnector</code>（经 TE 的点对点 PD 交接）、<code>LMCacheMPConnector</code>（经 LMCache MP server），注册名见 vLLM <code>dadf740edf</code> 的 <code>vllm/distributed/kv_transfer/kv_connector/factory.py:194-198</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-257</code></td>
 <td>按需求选型的决策表</td>
 </tr>
 

@@ -182,51 +182,7 @@
 </code></pre>
 <p>这条路径有更多缓存管理能力和可替换后端，同时也增加进程边界、缓存副本、锁与数据布局转换。需要从端到端测量它的价值。</p>
 <p>入口：<a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/index.md">LMCache 集成</a>。</p>
-<h2 id="3-lmcache-进程内模式与-mp-模式">3. LMCache 进程内模式与 MP 模式</h2>
-<p>检索时很容易同时看到 2025 年的博客和当前文档。旧架构解释了一些重要概念，但在 LMCache 新基线 bcafb031（2026-11-14）里，<strong>进程内这条路径已经被删除，而不只是“不推荐”</strong>：仓库里没有 <code>lmcache/inprocess/</code> 目录，<code>docs/source/legacy/</code> 也已不存在，<code>docs/source/mp/l2_storage/mooncake_store.rst</code> 是仓库内唯一的 Mooncake 接入指南。因此下表只用于历史换算。</p>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>维度</th>
-<th>进程内模式：历史路径（钉 ff9185d）</th>
-<th>MP 模式：新基线唯一路径（bcafb031）</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>引擎侧入口</td>
-<td><code>LMCacheConnectorV1</code> 等相应版本的 Connector</td>
-<td><code>LMCacheMPConnector</code>（同目录下已没有第二个连接器）</td>
-</tr>
-<tr>
-<td>运行位置</td>
-<td>LMCache 逻辑加载到推理进程的相关执行路径中</td>
-<td>独立 LMCache server，通过 Connector 连接</td>
-</tr>
-<tr>
-<td>存储组织</td>
-<td><code>LMCacheEngine</code>、进程内 <code>StorageManager</code>、本地/远端 backend</td>
-<td>L1 Manager、StoreController、PrefetchController、EvictionController、L2 adapter；MP server 内另有一个同名的 <code>StorageManager</code></td>
-</tr>
-<tr>
-<td>Mooncake 入口</td>
-<td>Python remote connector，<code>mooncakestore://...</code></td>
-<td><code>--l2-adapter '{"type": "mooncake_store", ...}'</code>，依赖可选的 native 扩展</td>
-</tr>
-<tr>
-<td>配置</td>
-<td><code>LMCACHE_CONFIG_FILE</code>、YAML、<code>remote_url</code> 等</td>
-<td><code>lmcache server</code> 参数与 <code>--l2-adapter</code> JSON</td>
-</tr>
-<tr>
-<td>资源边界</td>
-<td>与引擎进程的内存和生命周期耦合较强</td>
-<td>进程可以独立管理，但增加了 IPC、锁和服务生命周期的复杂度</td>
-</tr>
-</tbody>
-</table></div>
-<p>维护旧系统时，要按已锁定的版本阅读旧指南。迁移时只改 Connector 名称不够，只换 LMCache 版本、沿用旧配置也跑不起来。以 vLLM <code>dadf740edf</code> 搭配 LMCache <code>bcafb031</code> 为例，旧配置写的是 <code>kv_connector=LMCacheConnectorV1</code>。默认情况下，这个连接器在构造时导入 <code>lmcache.integration.vllm.vllm_v1_adapter</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector.py:88-106</code>），而新基线的 <code>lmcache/integration/vllm/</code> 目录里已经没有这个模块。如果打开 <code>use_native</code>，改走 vLLM 自带的旧适配层，这个文件顶部要导入 <code>lmcache.v1.cache_engine</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16</code>），新基线里同样没有它。按这两处导入语句和新基线的目录内容推断，两条路都会在引擎创建连接器时以 ImportError（ModuleNotFoundError）失败，而不会在运行中悄悄退化（未实际启动验证）。另一类问题不会报错：旧 YAML 中的 <code>remote_url: mooncakestore://…</code> 已经没有读取者，它对应的进程内后端已随 <code>lmcache/v1/storage_backend/</code> 一起删除。Mooncake 配置要改写进 <code>--l2-adapter</code> JSON，其中拼错的 Mooncake 字段，LMCache 也不会校验（见<a href="../lmcache/backend-contracts.html#6-lmcache-接-mooncake-时谁管什么">后端契约 6 节</a>）。key 字段和 server 命令行开关也都只属于新架构。两套架构里都有叫 <code>StorageManager</code> 的组件，引用时要说清它运行在哪个进程里。</p>
-
+<p>本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。</p>
 <p><strong>重要的 L1/L2 命名差别</strong>：</p>
 <ul>
 <li>SGLang HiCache 常用：L1=GPU，L2=host，L3=外部 Mooncake。</li>
@@ -234,7 +190,7 @@
 <li>“L2”只表示框架内部的相对层级，不代表各框架指的是同一种硬件，更不是 CPU 的 L2 cache。</li>
 </ul>
 
-<h2 id="4-lmcache-mp-写路径">4. LMCache MP 写路径</h2>
+<h2 id="3-lmcache-mp-写路径">3. LMCache MP 写路径</h2>
 <p>典型 CPU L1 配置中的概念步骤：</p>
 <ol>
 <li>引擎计算出 GPU KV，并按 Connector 协议告诉 LMCache 哪些 token/block 可保存。</li>
@@ -245,7 +201,7 @@
 </ol>
 <p>这里至少有三个不同事件：GPU kernel 完成、L1 store 完成、远端 L2 store 完成。PD 场景的消费者何时能开始，必须以当前协议的 ready/telemetry 语义为准。</p>
 <p>把“本地 store API 返回”直接解释成“任意远端 decode 节点立刻可读”会导致竞态。异步写回还需要错误计数、重试预算和 buffer 在途保护。</p>
-<h2 id="5-lmcache-mp-读路径">5. LMCache MP 读路径</h2>
+<h2 id="4-lmcache-mp-读路径">4. LMCache MP 读路径</h2>
 <ol>
 <li><code>LOOKUP</code> 检查可复用前缀，先查 L1。</li>
 <li>对 L1 未命中的 key，<code>PrefetchController</code> 查询 L2 adapters。</li>
@@ -255,7 +211,7 @@
 </ol>
 <p><strong>Lookup 命中不等于可执行命中</strong>。后端可能在查询后淘汰或故障；预取可能超时；目标 GPU block 可能不够；某个 rank 可能没加载完。必须以最终可消费的前缀长度更新调度状态。</p>
 <p>不要假设 <code>LOOKUP/RETRIEVE</code> 一定通过 RPC 逐字节传 GPU payload。控制请求和数据通路可能分离，具体由 MP 支持的 transfer mode 与 Connector 决定。</p>
-<h2 id="6-mooncake-mp-adapter-的工程约束">6. Mooncake MP adapter 的工程约束</h2>
+<h2 id="5-mooncake-mp-adapter-的工程约束">5. Mooncake MP adapter 的工程约束</h2>
 <p>上游 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/deployment/integrations/lmcache/vllmv1-lmcache-mp-integration.md">MP 集成指南</a>说明：</p>
 <ul>
 <li>使用该指南的 MP adapter 需要 LMCache v0.4.5 或更新版本。</li>
@@ -279,7 +235,7 @@
 </tr>
 <tr>
 <td>LMCache</td>
-<td>tag/commit、MP 或进程内、native 扩展构建选项</td>
+<td>tag/commit、MP 部署参数、native 扩展构建选项</td>
 </tr>
 <tr>
 <td>Mooncake</td>
@@ -320,7 +276,7 @@
 </table></div>
 <p>博客的结论是 Lookup p99 下降约 35×、Load p99 下降约 12×，两项都能复算：16.832 ÷ 0.483 = 34.8，41.165 ÷ 3.506 = 11.7。<strong>但同一张表里，store p99 从 51.390 ms 升到 67.434 ms，恶化 31%（67.434 ÷ 51.390 = 1.31），博客正文没有提到这一点。</strong>这里不是质疑表格造假，数据就印在表里；要指出的是引用方式的问题：把 lookup 的 35 倍单独拿出来，会让人以为隔离是纯收益，而实际上它让 store 这条 lane 付出了一部分尾延迟。31% 的恶化是本页复算得出的，<strong>原文既没有给出这个数，也没有解释原因，不能替它编一个理由</strong>。这组数据只给了 key 数、value 大小和每轮 store 次数，没有测试床硬件说明，<strong>本资料库也没有任何 GPU/RDMA 实测</strong>。做选型时，该问的是“我的负载里，store 尾延迟在不在关键路径上”，而不是“p99 能降多少倍”。来源：<a href="https://blog.lmcache.ai/zh/2026/05/26/%e5%bd%93%e5%bc%80%e6%ba%90%e9%81%87%e8%a7%81%e5%bc%80%e6%ba%90%ef%bc%9almcache-%e4%b8%8e-mooncake-%e7%9a%84%e4%b8%80%e6%ac%a1%e5%8f%8c%e5%90%91%e5%a5%94%e8%b5%b4/">LMCache 博客《当开源遇见开源：LMCache 与 Mooncake 的一次双向奔赴》（2026-05-26）</a>，社区博客，无测试床硬件说明；代码口径为 <a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py">bcafb031 的 Mooncake L2 adapter</a>、<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/csrc/storage_backends/mooncake/connector.cpp">C++ connector</a> 与<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/mp/l2_storage/mooncake_store.rst">官方 adapter 文档</a>。</p>
 
-<h2 id="7-sglang-hicache另一条重要知识线">7. SGLang HiCache：另一条重要知识线</h2>
+<h2 id="6-sglang-hicache另一条重要知识线">6. SGLang HiCache：另一条重要知识线</h2>
 <p>HiCache 将前缀树与多级缓存结合。节点管理相应前缀，热数据在 GPU/host，更冷的数据可以存入 Mooncake。</p>
 <h3 id="预取策略">预取策略</h3>
 <ul>
@@ -346,7 +302,7 @@
 <h3 id="page-first-与-layer-first">Page-first 与 layer-first</h3>
 <p>GPU 推理自然按层执行，而对象存储常希望把一页完整 KV 合并为少数大 I/O。<code>layer first</code>、<code>page first</code>、<code>page first direct</code> 等布局在 I/O 聚合、CPU↔GPU 传输粒度与重排成本间取舍。不要只看远端带宽而遗漏 layout 转换。</p>
 <p>详见 <a href="https://github.com/kvcache-ai/Mooncake/blob/7a34af83f88081a7a0a026952121a06a617bedb6/docs/source/design/hicache-design.md">HiCache 设计</a>。</p>
-<h2 id="8-cacheblend非前缀复用为什么需要额外机制">8. CacheBlend：非前缀复用为什么需要额外机制</h2>
+<h2 id="7-cacheblend非前缀复用为什么需要额外机制">7. CacheBlend：非前缀复用为什么需要额外机制</h2>
 <p>RAG 请求里常有重复出现的文档片段，但文档的顺序、前面的 system prompt 或其他文档会变。普通前缀缓存只能在完整前缀都相同时做精确复用。同一段文档放到不同的前文之后，它的深层 KV 会变；只修正 RoPE 位置，也补不回缺失的跨片段注意力（机制见 <a href="../../../03-kv-cache/implementations/vllm/integration.html#85-cacheblend为什么单独讨论">vLLM 集成页 8.5 节</a>）。</p>
 <p>CacheBlend 的做法是：先复用各片段预先算好的 KV，再挑出一小部分 token 重新计算，让片段适应新的上下文。哪些 token 被选中、怎样选，见论文与官方文档；这里先把成本和质量拆成两本账。</p>
 <p><strong>成本账</strong>。设整段上下文全量 prefill 需要 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>full</mtext></msub></math>，加载片段 KV 需要 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>load</mtext></msub></math>，重算比例为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math>。在加载与重算不重叠、重算代价随 token 数线性增长的教学近似下：</p>
@@ -357,8 +313,8 @@
 <p><strong>质量账</strong>。<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math> 越小越快，但与全量 prefill 的输出偏差可能越大。这条曲线依赖模型、任务、片段数量和片段边界，本库没有实测，论文给出的比例与质量数字本页也未核。评估时至少扫描几档 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi></math>（例如 0、5%、15%、30%、100%），在同一组任务上对比目标指标（准确率或检索问答指标）、长上下文表现，以及打乱文档顺序后的稳定性。100% 那一档就是全量 prefill，可以用作质量基线。</p>
 <p><strong>在新基线里怎样开启、失败时怎样退化</strong>。LMCache <code>bcafb031</code> 在 MP 模式下用 <code>lmcache server --engine-type blend</code> 打开 CacheBlend，并要求 <code>--supported-transfer-mode</code> 为 <code>lmcache_driven</code>（默认）或 <code>auto</code>（官方文档描述，<code>docs/source/kv_cache_optimizations/cacheblend.rst:9-20</code>、<code>docs/source/mp/configuration.rst:130-136</code>）。检索路径一旦无法为某个请求构建原生执行计划，就让这次检索失败，该请求退化为全量重算（<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:94-97</code>、<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:336-345</code>）。<code>--enable-segmented-prefix</code> 只对 blend 生效：L2 读取在前缀中段失败时，保留缺口之后已在 L1 的 chunk，只重算缺口本身，而不是从缺口处截断整个前缀（<code>docs/source/mp/configuration.rst:239-245</code>）。</p>
 <p><strong>不能回答成</strong>“Mooncake 把若干 KV 对象拼起来，就能无损复用任意 RAG 文档”。Store 只负责存字节，修复不了模型语义。</p>
-<p>入口：<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">新基线 CacheBlend 文档</a>；论文见<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">资料索引的核心论文</a>。旧版进程内参数保留在 <a href="https://docs.lmcache.ai/kv_cache_optimizations/blending.html">Blending</a>，只用于历史对照。</p>
-<h2 id="9-kv-cache-存储岗位最需要练的六个集成难点">9. KV Cache 存储岗位最需要练的六个集成难点</h2>
+<p>入口：<a href="https://github.com/LMCache/LMCache/blob/bcafb031401d404a5dabae4853f5e23bf9e5685c/docs/source/kv_cache_optimizations/cacheblend.rst">新基线 CacheBlend 文档</a>；论文见<a href="../../../08-career/implementations/vllm/references.html#5-核心论文">资料索引的核心论文</a>。</p>
+<h2 id="8-kv-cache-存储岗位最需要练的六个集成难点">8. KV Cache 存储岗位最需要练的六个集成难点</h2>
 <p>第三列给出最小实现顺序：先做出能保证正确的版本，再加性能优化。每一步都可以单独验证。</p>
 <div class="table-scroll"><table>
 <thead>
@@ -385,7 +341,7 @@
 <tr>
 <td>预取与 deadline</td>
 <td>预取预算、连续前缀、部分完成、取消后 drain</td>
-<td>① 先实现“有界等待，到期按已到达的连续前缀结算”；② 再加准入，限制在途字节上限；③ 最后才调预取的提前量。等待预算的量级见 <a href="#7-sglang-hicache另一条重要知识线">7 节</a>：HiCache 默认给 32,768 token 留 9 s，是网络下界的 42–335 倍</td>
+<td>① 先实现“有界等待，到期按已到达的连续前缀结算”；② 再加准入，限制在途字节上限；③ 最后才调预取的提前量。等待预算的量级见 <a href="#6-sglang-hicache另一条重要知识线">6 节</a>：HiCache 默认给 32,768 token 留 9 s，是网络下界的 42–335 倍</td>
 <td>命中率高但收益低、P99 TTFT 上升</td>
 </tr>
 <tr>
@@ -408,7 +364,7 @@
 </tr>
 </tbody>
 </table></div>
-<h2 id="10-怎样选型">10. 怎样选型</h2>
+<h2 id="9-怎样选型">9. 怎样选型</h2>
 <ul>
 <li>需要低延迟 PD 交接，已有明确消费者：先研究直接 TE Connector。</li>
 <li>需要跨实例复用、共享容量：研究原生 Store Connector 或 HiCache。</li>
@@ -420,7 +376,7 @@
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先按职责理解框架">1. 先按职责理解框架</a><a class="level-2" href="#2-三条需要熟练区分的路径">2. 三条需要熟练区分的路径</a><a class="level-3" href="#路径-a直接-pd-传输">路径 A：直接 PD 传输</a><a class="level-3" href="#路径-b推理引擎原生-store-connector">路径 B：推理引擎原生 Store Connector</a><a class="level-3" href="#路径-clmcache--mooncake-store">路径 C：LMCache + Mooncake Store</a><a class="level-2" href="#3-lmcache-进程内模式与-mp-模式">3. LMCache 进程内模式与 MP 模式</a><a class="level-2" href="#4-lmcache-mp-写路径">4. LMCache MP 写路径</a><a class="level-2" href="#5-lmcache-mp-读路径">5. LMCache MP 读路径</a><a class="level-2" href="#6-mooncake-mp-adapter-的工程约束">6. Mooncake MP adapter 的工程约束</a><a class="level-2" href="#7-sglang-hicache另一条重要知识线">7. SGLang HiCache：另一条重要知识线</a><a class="level-3" href="#预取策略">预取策略</a><a class="level-3" href="#写回策略">写回策略</a><a class="level-3" href="#多-rank-同步">多 rank 同步</a><a class="level-3" href="#page-first-与-layer-first">Page-first 与 layer-first</a><a class="level-2" href="#8-cacheblend非前缀复用为什么需要额外机制">8. CacheBlend：非前缀复用为什么需要额外机制</a><a class="level-2" href="#9-kv-cache-存储岗位最需要练的六个集成难点">9. KV Cache 存储岗位最需要练的六个集成难点</a><a class="level-2" href="#10-怎样选型">10. 怎样选型</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-先按职责理解框架">1. 先按职责理解框架</a><a class="level-2" href="#2-三条需要熟练区分的路径">2. 三条需要熟练区分的路径</a><a class="level-3" href="#路径-a直接-pd-传输">路径 A：直接 PD 传输</a><a class="level-3" href="#路径-b推理引擎原生-store-connector">路径 B：推理引擎原生 Store Connector</a><a class="level-3" href="#路径-clmcache--mooncake-store">路径 C：LMCache + Mooncake Store</a><a class="level-2" href="#3-lmcache-mp-写路径">3. LMCache MP 写路径</a><a class="level-2" href="#4-lmcache-mp-读路径">4. LMCache MP 读路径</a><a class="level-2" href="#5-mooncake-mp-adapter-的工程约束">5. Mooncake MP adapter 的工程约束</a><a class="level-2" href="#6-sglang-hicache另一条重要知识线">6. SGLang HiCache：另一条重要知识线</a><a class="level-3" href="#预取策略">预取策略</a><a class="level-3" href="#写回策略">写回策略</a><a class="level-3" href="#多-rank-同步">多 rank 同步</a><a class="level-3" href="#page-first-与-layer-first">Page-first 与 layer-first</a><a class="level-2" href="#7-cacheblend非前缀复用为什么需要额外机制">7. CacheBlend：非前缀复用为什么需要额外机制</a><a class="level-2" href="#8-kv-cache-存储岗位最需要练的六个集成难点">8. KV Cache 存储岗位最需要练的六个集成难点</a><a class="level-2" href="#9-怎样选型">9. 怎样选型</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -336,21 +336,11 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <li>对新计算、值得缓存的 chunks 执行保存。</li>
 </ol>
 <p>本地 APC 与 LMCache 可能共同覆盖一个 prompt，但不能把二者命中率直接相加：外部缓存查询通常针对本地未覆盖部分，分母可能不同。</p>
-<h3 id="82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</h3>
-<p>历史进程内集成把较多缓存管理逻辑放在引擎进程中。官方部分页面已将其标记 deprecated，并引导使用 MP；MP 用独立服务管理缓存，可服务同节点多个引擎实例。</p>
+<h3 id="82-mp-模式">8.2 MP 模式</h3>
+<p>MP 用独立服务管理缓存，可服务同节点多个引擎实例。本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。</p>
 
-<p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对；不能把旧 <code>LMCacheConnectorV1</code> 配置与新的 <code>LMCacheMPConnector</code>/server 参数任意拼接。</p>
-<p>按本项目两个新基线（vLLM <code>dadf740edf</code>、LMCache <code>bcafb031</code>）对照源码，旧路线已经接不上：</p>
-<ol>
-<li>vLLM 仍同时注册 <code>LMCacheConnectorV1</code> 和 <code>LMCacheMPConnector</code> 两个名字（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-198</code>）。</li>
-<li><code>LMCacheConnectorV1</code> 的两个分支都要导入 LMCache 的进程内模块（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector.py:88-106</code>）：
-<ul>
-<li>默认分支导入 <code>lmcache.integration.vllm.vllm_v1_adapter</code>。</li>
-<li>在 extra config 里设 <code>use_native</code> 时，改用 vLLM 自带的适配器，后者导入 <code>lmcache.v1.cache_engine</code>（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16-16</code>）。</li>
-</ul></li>
-<li>这两个模块在该 LMCache 基线中都已不存在：<code>lmcache/integration/vllm/</code> 下有 <code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code> 等文件，但没有 <code>vllm_v1_adapter.py</code>，也没有 <code>lmcache/v1/cache_engine.py</code>。</li>
-</ol>
-<p>因此，在这组基线组合下可用的只有 <code>LMCacheMPConnector</code> 路线。<strong>这是按两份源码推导出的结论，未运行验证</strong>；导入失败会在什么时机、以什么形式报出，也没有实测。</p>
+<p>MP 的收益包括进程隔离、共享缓存和独立资源配置，但仍有 RPC、跨进程协调和数据搬运开销。版本兼容要按所选 release 核对。</p>
+<p>按本项目两个新基线（vLLM <code>dadf740edf</code>、LMCache <code>bcafb031</code>）对照源码，可用的只有 <code>LMCacheMPConnector</code> 路线：<code>lmcache/integration/vllm/</code> 下有 <code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code> 等文件，引擎通过它连接独立的 LMCache server。</p>
 <h3 id="d12lmcache-mp-架构">D12：LMCache MP 架构</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
     subgraph V[&quot;vLLM 实例与 Worker&quot;]
@@ -667,7 +657,7 @@ T_load - T_overlap &lt; T_recompute
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-首先区分四种缓存">1. 首先区分四种“缓存”</a><a class="level-2" href="#2-kv-cache-的数学含义">2. KV Cache 的数学含义</a><a class="level-2" href="#3-如何算容量">3. 如何算容量</a><a class="level-3" href="#计算例子">计算例子</a><a class="level-3" href="#从逻辑容量到物理容量">从逻辑容量到物理容量</a><a class="level-2" href="#4-vllm-的分页管理">4. vLLM 的分页管理</a><a class="level-3" href="#d10本地-block-的概念生命周期">D10：本地 block 的概念生命周期</a><a class="level-2" href="#5-prefix-cache-的正确性条件">5. Prefix Cache 的正确性条件</a><a class="level-2" href="#6-三个框架分别负责什么">6. 三个框架分别负责什么</a><a class="level-3" href="#d11可组合的框架关系">D11：可组合的框架关系</a><a class="level-2" href="#7-为什么需要-gpu-之外的缓存">7. 为什么需要 GPU 之外的缓存</a><a class="level-2" href="#8-lmcache从引擎语义到分层存储">8. LMCache：从引擎语义到分层存储</a><a class="level-3" href="#81-基本链路">8.1 基本链路</a><a class="level-3" href="#82-进程内模式与-mp-模式">8.2 进程内模式与 MP 模式</a><a class="level-3" href="#d12lmcache-mp-架构">D12：LMCache MP 架构</a><a class="level-3" href="#83-chunk-与-vllm-block">8.3 chunk 与 vLLM block</a><a class="level-3" href="#84-layerwise-与异步重叠">8.4 layerwise 与异步重叠</a><a class="level-3" href="#d13逐层加载与计算的依赖示意">D13：逐层加载与计算的依赖示意</a><a class="level-3" href="#85-cacheblend为什么单独讨论">8.5 CacheBlend：为什么单独讨论</a><a class="level-2" href="#9-mooncake-transfer-engine">9. Mooncake：本页只看接口边界</a><a class="level-2" href="#10-mooncake-store">10. connector 的完成语义：vLLM 怎样知道 KV 可用、可释放</a><a class="level-2" href="#11-集成路线怎么选">11. 集成路线怎么选</a><a class="level-2" href="#12-pd-分离中的-kv-交接">12. PD 分离中的 KV 交接</a><a class="level-3" href="#d15prefill-到-decode-的安全交接">D15：Prefill 到 Decode 的安全交接</a><a class="level-2" href="#13-取回缓存还是重新计算">13. 取回缓存还是重新计算</a><a class="level-2" href="#14-缓存路由与调度">14. 缓存路由与调度</a><a class="level-2" href="#15-正确性与故障清单">15. 正确性与故障清单</a><a class="level-2" href="#16-专项需要观察的指标">16. 专项需要观察的指标</a><a class="level-2" href="#17-推荐的源码追踪问题">17. 推荐的源码追踪问题</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-首先区分四种缓存">1. 首先区分四种“缓存”</a><a class="level-2" href="#2-kv-cache-的数学含义">2. KV Cache 的数学含义</a><a class="level-2" href="#3-如何算容量">3. 如何算容量</a><a class="level-3" href="#计算例子">计算例子</a><a class="level-3" href="#从逻辑容量到物理容量">从逻辑容量到物理容量</a><a class="level-2" href="#4-vllm-的分页管理">4. vLLM 的分页管理</a><a class="level-3" href="#d10本地-block-的概念生命周期">D10：本地 block 的概念生命周期</a><a class="level-2" href="#5-prefix-cache-的正确性条件">5. Prefix Cache 的正确性条件</a><a class="level-2" href="#6-三个框架分别负责什么">6. 三个框架分别负责什么</a><a class="level-3" href="#d11可组合的框架关系">D11：可组合的框架关系</a><a class="level-2" href="#7-为什么需要-gpu-之外的缓存">7. 为什么需要 GPU 之外的缓存</a><a class="level-2" href="#8-lmcache从引擎语义到分层存储">8. LMCache：从引擎语义到分层存储</a><a class="level-3" href="#81-基本链路">8.1 基本链路</a><a class="level-3" href="#82-mp-模式">8.2 MP 模式</a><a class="level-3" href="#d12lmcache-mp-架构">D12：LMCache MP 架构</a><a class="level-3" href="#83-chunk-与-vllm-block">8.3 chunk 与 vLLM block</a><a class="level-3" href="#84-layerwise-与异步重叠">8.4 layerwise 与异步重叠</a><a class="level-3" href="#d13逐层加载与计算的依赖示意">D13：逐层加载与计算的依赖示意</a><a class="level-3" href="#85-cacheblend为什么单独讨论">8.5 CacheBlend：为什么单独讨论</a><a class="level-2" href="#9-mooncake-transfer-engine">9. Mooncake：本页只看接口边界</a><a class="level-2" href="#10-mooncake-store">10. connector 的完成语义：vLLM 怎样知道 KV 可用、可释放</a><a class="level-2" href="#11-集成路线怎么选">11. 集成路线怎么选</a><a class="level-2" href="#12-pd-分离中的-kv-交接">12. PD 分离中的 KV 交接</a><a class="level-3" href="#d15prefill-到-decode-的安全交接">D15：Prefill 到 Decode 的安全交接</a><a class="level-2" href="#13-取回缓存还是重新计算">13. 取回缓存还是重新计算</a><a class="level-2" href="#14-缓存路由与调度">14. 缓存路由与调度</a><a class="level-2" href="#15-正确性与故障清单">15. 正确性与故障清单</a><a class="level-2" href="#16-专项需要观察的指标">16. 专项需要观察的指标</a><a class="level-2" href="#17-推荐的源码追踪问题">17. 推荐的源码追踪问题</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -393,7 +393,7 @@ TTFT ≈ 开销 + max(4.8 ms, 需计算 token × c × (1 + 注意力比例))
 </table></div>
 <p>操作：</p>
 <ol>
-<li>记录 LMCache 的接入模式。在 LMCache 基线 <code>bcafb031</code> 中，<code>lmcache/integration/vllm/</code> 下只有多进程（MP）接入（<code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code>）：引擎通过 <code>LMCacheMPConnector</code> 连接到独立的 LMCache 服务进程。进程内接入只存在于旧版本，使用旧版本时要单独记下版本号。</li>
+<li>记录 LMCache 的接入模式。在 LMCache 基线 <code>bcafb031</code> 中，<code>lmcache/integration/vllm/</code> 下只有多进程（MP）接入（<code>lmcache_mp_connector.py</code>、<code>vllm_multi_process_adapter.py</code>）：引擎通过 <code>LMCacheMPConnector</code> 连接到独立的 LMCache 服务进程。</li>
 <li>用独立测试命名空间准备冷数据，再用固定请求填充。</li>
 <li>在不清除待测外部层的前提下，控制引擎本地命中；例如使用兼容的新实例，但先确认对象身份可共享。</li>
 <li>扫描 prompt 长度、chunk 粒度和并发，并读取实际协商后的 chunk size。MP 服务默认 256 token，vLLM 连接器启动时可能按模型的 KV 几何向上协商（<code>lmcache/v1/multiprocess/config.py:52-54</code>）。</li>

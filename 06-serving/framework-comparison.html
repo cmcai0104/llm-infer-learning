@@ -188,7 +188,7 @@
 <div class="table-scroll"><table>
 <thead><tr><th>维度</th><th>LMCache</th><th>Mooncake</th></tr></thead>
 <tbody>
-<tr><td>定位</td><td>推理引擎和存储之间的 KV 管理层。新基线只剩独立的 MP server 进程，引擎通过连接器与它通信；旧版本还有嵌在引擎进程里的模式</td><td>以 KV 为中心的分布式存储与传输系统（Store + Transfer Engine）</td></tr>
+<tr><td>定位</td><td>推理引擎和存储之间的 KV 管理层。新基线只剩独立的 MP server 进程，引擎通过连接器与它通信</td><td>以 KV 为中心的分布式存储与传输系统（Store + Transfer Engine）</td></tr>
 <tr><td>懂不懂 KV 语义</td><td>懂：chunk 默认 256 token，这是最小值，启动时可按引擎的有效块大小向上协商；按前缀算 chunk hash；身份 <code>ObjectKeyIdentity</code> 有六个字段（含 <code>tags</code>）；布局描述按 <code>(model_name, world_size)</code> 登记（<a href="../03-kv-cache/implementations/lmcache/internals.html#4-key-chunk-和-group">LMCache 内核 §4</a>）</td><td>基本不懂：Store 看到的是 key 和字节，TE 看到的是地址和长度</td></tr>
 <tr><td>和引擎的接口</td><td>vLLM 用 <code>LMCacheMPConnector</code>；SGLang 开启 <code>enable_lmcache</code> 后使用 <code>LMCacheUnifiedRadixCache</code>。负责 lookup、retrieve、store 与设备拷贝；GPU↔L1 拷贝有两种模式：默认 <code>lmcache_driven</code> 由 server 发起，<code>engine_driven</code> 由引擎写入 server 分配的槽位</td><td>被上层调用：LMCache 的 L2 adapter、SGLang HiCache 外部层、vLLM 的 <code>MooncakeConnector</code>（PD 点对点）和 <code>MooncakeStoreConnector</code>、SGLang PD 的默认传输后端</td></tr>
 <tr><td>元数据</td><td>每个 MP server 管理自己的 L1；多台 server 可选接入 MP coordinator，这是一个独立的 FastAPI 进程。按模块文档，当前提供的是框架：自动发现的 <code>http_apis</code> 路由、实例注册表、健康检查循环和 <code>/instances</code> 成员资源；其他能力以新增路由的方式扩展。该基线的路由文件里已经定义了实例注册、心跳与注销，按 token 序列查放置位置（<code>/directory/lookup</code>），跨副本的 blend 查找（<code>/directory/blend-lookup</code>），以及向指定 server 下发预热预取（<code>/cache/prefetches</code>）；pin 与配额路由由驱逐控制器自带。这些路由的端到端行为本库未实测</td><td>中心化 Master 管理对象位置、副本和租约；可部署高可用</td></tr>
@@ -198,7 +198,7 @@
 <tr><td>淘汰</td><td>L1 策略可选 LRU、ARC、IsolatedLRU、noop；用量达到水位（默认 0.8）时触发，每次淘汰已分配内存的 0.2；只淘汰 <code>ready</code> 且未被锁住的对象</td><td>用量超过高水位（默认 90%）或 PutStart 内存不足时触发，一轮约回收 5%：按租约截止时间分桶、多 worker 并行挑选，跳过有租约和 hard pin 的对象；soft pin 对象在默认允许时只用来补位</td></tr>
 <tr><td>传输</td><td>GPU ↔ L1 的设备拷贝；L2 传输交给后端</td><td>Transfer Engine：RDMA 多网卡、按拓扑选路、slice 切分、失败重试</td></tr>
 <tr><td>容错</td><td>L2 查询失败按 miss 处理；但在 vLLM 侧，异步加载开始后才失败时，默认 <code>kv_load_failure_policy=fail</code> 会让请求直接报错，设成 <code>recompute</code> 才重算失败的块</td><td>多副本、Master 高可用；副本全丢时由上层回退重算</td></tr>
-<tr><td>额外能力</td><td>CacheBlend（非前缀复用，新基线为 MP server 的 <code>BlendModule</code>）、L2 序列化压缩与加密、可观测性。CacheGen 在 MP 模式下尚未实现，旧版本的进程内实现已移到单独仓库；vLLM 连接器的 <code>wait_for_layer_load</code> 是空实现，所以当前没有边算边等的逐层加载</td><td>PD 交接、Conductor（全局前缀索引）、EP 通信、权重传输等</td></tr>
+<tr><td>额外能力</td><td>CacheBlend（非前缀复用，新基线为 MP server 的 <code>BlendModule</code>）、L2 序列化压缩与加密、可观测性。CacheGen 在 MP 模式下尚未实现，旧版本的实现已移到单独仓库；vLLM 连接器的 <code>wait_for_layer_load</code> 是空实现，所以当前没有边算边等的逐层加载</td><td>PD 交接、Conductor（全局前缀索引）、EP 通信、权重传输等</td></tr>
 </tbody></table></div>
 <p>两边的保护时间差了一个数量级：LMCache L1 读锁默认 300 s，Mooncake 读租约默认 10 s。经过 LMCache 再读 Mooncake 时，L1 上的保护不会延长 Store 上的租约；从拿到租约起，排队加传输超过 10 s，Store 侧的结果检查就会判为过期（<a href="../01-foundations/design-atlas.html#d8--实现案例lmcache-mp--mooncake">设计图 D8</a>）。Mooncake 各默认值的来源见 <a href="../04-storage/implementations/mooncake/internals.html#6-leasettlsoft-pinhard-pin">Store 内核 §6</a> 与 <a href="../04-storage/implementations/mooncake/internals.html#8-淘汰与分层存储">§8</a>。</p>
 <p>依据（LMCache 与引擎侧）：<code>lmcache/v1/multiprocess/config.py:52-54</code>、<code>lmcache/v1/multiprocess/config.py:109-114</code>、<code>lmcache/v1/distributed/config.py:436-448</code>、<code>lmcache/v1/distributed/config.py:964-1004</code>、<code>lmcache/v1/distributed/serde/factory.py:2-13</code>、<code>lmcache/v1/distributed/serde/__init__.py:3-41</code>、<code>lmcache/v1/mp_coordinator/__init__.py:4-16</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:40</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:83</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:104</code>、<code>lmcache/v1/mp_coordinator/http_apis/instances_api.py:129</code>、<code>lmcache/v1/mp_coordinator/http_apis/directory_api.py:39-47</code>、<code>lmcache/v1/mp_coordinator/http_apis/directory_api.py:117-125</code>、<code>lmcache/v1/mp_coordinator/http_apis/cache_api.py:2-12</code>、<code>lmcache/v1/mp_coordinator/http_apis/cache_api.py:38-44</code>、<code>lmcache/v1/mp_coordinator/controllers/eviction_http_api.py:170</code>、<code>lmcache/v1/mp_coordinator/controllers/eviction_http_api.py:333</code>、<code>lmcache/v1/multiprocess/modules/blend/__init__.py:2-7</code>、<code>docs/source/mp/cachegen.rst:4-8</code>；L2 adapter 列表见 <code>lmcache/v1/distributed/l2_adapters/</code> 下的 <code>*_l2_adapter.py</code>；<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:596-607</code>、<code>vllm/config/kv_transfer.py:117-120</code>、<code>vllm/distributed/kv_transfer/kv_connector/factory.py:248-257</code>、<code>python/sglang/srt/mem_cache/registry.py:102-107</code>、<code>python/sglang/srt/arg_groups/fields/disagg.py:65-71</code>。</p>
@@ -212,7 +212,7 @@
 <tr><td>PD 分离，只需把本次请求的 KV 交给 Decode</td><td>Mooncake Transfer Engine 或 NIXL（SGLang PD 默认用 mooncake）</td><td>这是一次性的点对点传输，不需要对象存储</td></tr>
 <tr><td>非前缀片段复用（RAG 文档顺序变化）</td><td>LMCache CacheBlend</td><td>需要选择性重算，属于 KV 语义层的能力，要评估质量；引擎侧怎样配合本库未核</td></tr>
 </tbody></table></div>
-<p>vLLM 的连接器注册表里还保留着旧名 <code>LMCacheConnectorV1</code>，但它的适配器要导入 <code>lmcache.v1.cache_engine</code>，而 LMCache <code>bcafb031</code> 中已没有这个模块（<code>vllm/distributed/kv_transfer/kv_connector/factory.py:188-192</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:16</code>）。按源码推断，搭配新版 LMCache 时只能使用 <code>LMCacheMPConnector</code>，本库未实测旧连接器会在哪一步报错。完整的保存与恢复链路，以及三层保护的区别，见 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>。</p>
+<p>本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内；引擎侧使用 <code>LMCacheMPConnector</code>。完整的保存与恢复链路，以及三层保护的区别，见 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake 联合链路</a>。</p>
 <h2 id="4-更多常见对比">4. 更多常见对比</h2>
 <p>面试和选型中还经常遇到下面几组“同类方案怎么选”的问题。</p>
 <h3 id="41-四种并行方式">4.1 四种并行方式（动态演示见<a href="../02-runtime/advanced-animations.html">进阶动态图解</a>）</h3>
@@ -262,7 +262,7 @@ Decode batch 64：S = 1 MiB，每卡发 1.75 MiB（1,835,008 B）
 <tr><td>位置</td><td>SGLang 内置，挂在默认的 <code>UnifiedRadixCache</code> 上</td><td>独立的缓存服务进程，可同时服务 vLLM 和 SGLang</td></tr>
 <tr><td>层级命名</td><td>GPU 为 L1、主机内存为 L2、外部存储为 L3</td><td>主机内存为 L1、外部后端为 L2</td></tr>
 <tr><td>和调度的结合</td><td>直接参与 SGLang 的前缀匹配和调度：考虑缓存的排序策略把设备和主机层的命中都算作“已缓存”</td><td>通过连接器告诉引擎能加载多少，由引擎调度器把它与本地命中相加</td></tr>
-<tr><td>部署</td><td>随 SGLang 进程运行，进程退出时主机层一起消失</td><td>只有独立进程（MP server）一种形态；只要 server 不重启，引擎重启后缓存仍在。旧版本还有嵌在引擎进程里的模式</td></tr>
+<tr><td>部署</td><td>随 SGLang 进程运行，进程退出时主机层一起消失</td><td>只有独立进程（MP server）一种形态；只要 server 不重启，引擎重启后缓存仍在</td></tr>
 <tr><td>外部存储</td><td>L3 后端可选 file、mooncake、hf3fs、nixl 等</td><td>二十余个 L2 adapter，含 Mooncake Store</td></tr>
 </tbody></table></div>
 <p>依据：<code>python/sglang/srt/managers/schedule_policy.py:515-519</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:109-123</code>、<code>python/sglang/srt/arg_groups/fields/memory.py:161-175</code>；HiCache 预取与超时的算例见 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 专题</a>。</p>

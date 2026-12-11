@@ -225,7 +225,7 @@
 
 <h2 id="6-lmcache-接-mooncake-时谁管什么">6. LMCache 接 Mooncake 时谁管什么</h2>
 <p>在 LMCache 的 MP（multi-process，多进程）模式下，接 Mooncake 的入口只有一条：给 <code>lmcache server</code> 传一个 <code>--l2-adapter '{"type":"mooncake_store", …}'</code> 的 JSON。它先被解析成 <code>MooncakeStoreL2AdapterConfig</code>（<code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:46-116</code>），再由同文件注册的工厂函数创建实例（<code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:141-213</code>，注册见 <code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:217-218</code>）。工厂返回的不是专用类，而是通用的 <code>NativeConnectorL2Adapter</code>，里面包着 C++ 的 <code>LMCacheMooncakeClient</code>（<code>lmcache/v1/distributed/l2_adapters/mooncake_store_l2_adapter.py:198-213</code>）。真正和 Mooncake 交互的代码在 <code>csrc/storage_backends/mooncake/</code>。</p>
-<p><strong>历史对照</strong>：旧基线 <code>ff9185d</code> 还有一条进程内路径（<code>lmcache/v1/storage_backend/connector/mooncakestore_connector.py</code>，用 YAML 里的 <code>remote_url</code> 配置）。新基线 <code>bcafb031</code> 删除了整个 <code>lmcache/v1/storage_backend/</code> 目录，所以现在只剩上面这一条 adapter 路径，不要再把两套配置写法混用。</p>
+<p>本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。</p>
 <div class="table-scroll"><table>
 <thead><tr><th>谁</th><th>负责什么</th></tr></thead>
 <tbody>

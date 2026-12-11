@@ -195,7 +195,7 @@
 <tr>
 <td>V13</td>
 <td><a href="https://docs.vllm.ai/en/stable/api/vllm/distributed/kv_transfer/kv_connector/v1/lmcache_connector/">LMCache Connector API</a></td>
-<td>加载/保存 hook 与 graph 约束。该 connector（<code>LMCacheConnectorV1</code>）依赖 LMCache 的进程内模块。按本项目 vLLM <code>dadf740edf</code> 与 LMCache <code>bcafb031</code> 两份源码推导，它在这组版本下不可用，应改走 <code>LMCacheMPConnector</code>；未运行验证</td>
+<td>加载/保存 hook 与 graph 约束。该 connector 对应 LMCache 更早的实现；本资料只讲 MP 架构（基线 <code>bcafb031</code>），引擎侧应使用 <code>LMCacheMPConnector</code></td>
 </tr>
 </tbody>
 </table></div>
@@ -268,7 +268,7 @@
 </tbody>
 </table></div>
 <p>源码定位：<a href="https://github.com/LMCache/LMCache">LMCache/LMCache</a>。</p>
-<p>部分进程内模式页面已经提示 deprecated，并推荐 MP。MP 文档中也存在开发分支要求，不应只看到“推荐”就假设已安装 release 支持所有特性。本手册主要解释稳定概念，不混抄两套配置。</p>
+<p>部分旧文档页面已经提示 deprecated，并推荐 MP。MP 文档中也存在开发分支要求，不应只看到“推荐”就假设已安装 release 支持所有特性。本手册主要解释稳定概念，不混抄两套配置。</p>
 <p>MP 的 L1/L2 是 LMCache 的分层命名，<strong>不等同于 GPU 芯片的 L1/L2 硬件缓存</strong>。远端或 L2 后端是否持久化，必须看具体介质和恢复机制，不能仅由层级名称推断。</p>
 <h2 id="4-mooncake">4. Mooncake</h2>
 <div class="table-scroll"><table>
@@ -350,7 +350,7 @@
 <h2 id="6-实验版本记录模板">6. 实验版本记录模板</h2>
 <pre><code class="language-text">日期：
 vLLM release / commit：
-LMCache release / commit / in-process 或 MP：
+LMCache release / commit / MP 部署形态：
 Mooncake release / commit：
 模型仓库 / revision / tokenizer / chat template：
 GPU 型号与数量 / 显存 / GPU-NIC 拓扑：

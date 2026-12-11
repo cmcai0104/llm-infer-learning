@@ -672,7 +672,7 @@
 <tr><td>CacheGen（SIGCOMM'24）</td><td></td><td>○ 远端存储</td><td>● 逐 chunk 流式 + 解码流水</td><td>● 有损编码，按带宽选级别，可退回发文本</td><td></td><td></td><td>改变的是 KV 的传输表示，不是存储系统本身</td></tr>
 <tr><td>CacheBlend（EuroSys'25）</td><td>● 非前缀 chunk 复用</td><td>○ 单层 RAM 或 SSD，按代价选设备</td><td>● 逐层加载与重算重叠</td><td>● 选择性重算 HKVD token</td><td></td><td></td><td>LMCache 新基线 blend 写的是“chunk 边界重算”，与论文机制不能等同</td></tr>
 <tr><td>Mooncake（FAST'25）</td><td>○ 前缀 hash 块</td><td>● 集群分离式池 + 热点复制</td><td>○ 逐层流式传到 decode</td><td></td><td>● TTFT 估计、阈值判断、429 拒绝</td><td>○ 块 key → 地址</td><td>资料库已深讲，这里作参照</td></tr>
-<tr><td>LMCache 技术报告（arXiv 2510.09665）</td><td>○ 256 token chunk</td><td>● 多后端</td><td>● 批量 chunk、逐层流水、异步预取</td><td>○ 提供压缩 API</td><td>○ 可让请求回等待队列</td><td>● 中心化控制器</td><td>描述的是 v0.3.6 进程内架构，不是新基线</td></tr>
+<tr><td>LMCache 技术报告（arXiv 2510.09665）</td><td>○ 256 token chunk</td><td>● 多后端</td><td>● 批量 chunk、逐层流水、异步预取</td><td>○ 提供压缩 API</td><td>○ 可让请求回等待队列</td><td>● 中心化控制器</td><td>描述的是 v0.3.6 旧版架构，不是新基线</td></tr>
 </tbody>
 </table></div>
 
@@ -914,7 +914,7 @@
 <details><summary><strong>LMCache 技术报告</strong>（arXiv 2510.09665；描述的是 v0.3.6）</summary>
 <p>报告里的批量搬运、延迟写、Table 1 带宽曲线和加载/prefill 交叉点，已在 <a href="tiered-offload.html#bandwidth-vs-message-size">KV 分层卸载</a>讲过。这里只说版本与横向位置。</p>
 <ul>
-<li><strong>版本</strong>：报告描述的是 v0.3.6 的进程内引擎和中心化 controller（<code>lookup</code> 返回 <code>(inst_id, device, hit_tokens)</code>，实例用 <code>batched_admit</code>/<code>batched_evict</code> 上报）。新基线 <code>bcafb031</code> 已改为多进程 server + <code>LMCacheMPConnector</code>，报告所述的进程内组件已被删除（依据资料库的基线盘点，本页未逐一复核）。</li>
+<li><strong>版本</strong>：报告描述的是 v0.3.6 的旧版引擎和中心化 controller（<code>lookup</code> 返回 <code>(inst_id, device, hit_tokens)</code>，实例用 <code>batched_admit</code>/<code>batched_evict</code> 上报）。新基线 <code>bcafb031</code> 已改为多进程 server + <code>LMCacheMPConnector</code>（依据资料库的基线盘点，本页未逐一复核）。</li>
 <li><strong>接口名</strong>：报告 Table 2 写的是 <code>start_load_kv</code>、<code>wait_load_kv</code>、<code>start_store_kv</code>、<code>wait_store_kv</code>。vLLM 实际的 connector 接口是 <code>start_load_kv</code>（<code>:365</code>）、<code>wait_for_layer_load</code>（<code>:382</code>）、<code>save_kv_layer</code>（<code>:396</code>）、<code>wait_for_save</code>（<code>:418</code>）、<code>get_num_new_matched_tokens</code>（<code>:548</code>）等，均在 <code>vllm/distributed/kv_transfer/kv_connector/v1/base.py</code>（<code>dadf740edf</code>）。以源码名称为准。</li>
 <li><strong>赢与输的条件（报告承认的）</strong>：远端存储带宽低时加载可能比 prefill 还慢，32 Gbit/s 时只有输入超过 256K token 才划算；在 SGLang 上与其原生 CPU 卸载性能相当。</li>
 <li><strong>关键数字（自报）</strong>：8×H100，vLLM v0.10.2 / v0.11.0，CPU 卸载上限 500 GB；吞吐提升在摘要里写“最多 15 倍”，§8.2 写 2.3–14 倍，以 §8.2 为准；从 CPU 加载的带宽 LMCache 400 Gbit/s、vLLM 原生 88 Gbit/s，÷ 8 即 50 GB/s 和 11 GB/s（推导）。</li>

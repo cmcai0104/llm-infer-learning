@@ -119,7 +119,7 @@
 <article><h1 id="lmcache把-kv-的保存查找加载和回收管起来">LMCache：把 KV 的保存、查找、加载和回收管起来</h1>
 <p><a href="../../index.html">返回 KV 管理主题</a> · <a href="../sglang/tiered-cache.html">分层控制对照</a> · <a href="../../../04-storage/index.html">相关主题：存储</a></p>
 <p>LMCache 主要解决：<strong>引擎算出的 KV 怎样离开 GPU 保存下来，又怎样在下一次请求需要时正确、及时地回到引擎。</strong> 它理解 token/chunk、引擎 block、缓存层和加载协议；下层对象存储通常只理解 key 与 bytes。</p>
-<p>本篇对应的源码基线是 LMCache <a href="https://github.com/LMCache/LMCache/tree/bcafb031401d404a5dabae4853f5e23bf9e5685c">bcafb031</a>（dev 分支，2026-11-14）。这个基线只有一条运行时路径：LMCache 以独立的 <strong>MP（multiprocess）缓存服务进程</strong>运行，推理引擎进程里只保留连接器 <code>LMCacheMPConnector</code> 及其两个适配器。早期资料常讲的“进程内模式”，是指引擎把 LMCache 当作库直接加载，调用链为 <code>LMCacheConnectorV1</code> → <code>LMCacheEngine</code>。这条路径在该基线已经删除：仓库里没有 <code>lmcache/inprocess/</code> 目录，<code>lmcache/integration/vllm/</code> 下也只剩 <code>lmcache_mp_connector.py</code> 这一个连接器。读 2025 年到 2026 年上半年的博客时，把这套名字当作<strong>历史对照</strong>，对应代码钉在旧基线 <a href="https://github.com/LMCache/LMCache/tree/ff9185d419e1ce55c9f4f1ad84a4f4f1f06af7be">ff9185d</a>。原 LMCache 专项教材见<a href="../../../08-career/implementations/lmcache/index.html">专题目录</a>。</p>
+<p>本篇对应的源码基线是 LMCache <a href="https://github.com/LMCache/LMCache/tree/bcafb031401d404a5dabae4853f5e23bf9e5685c">bcafb031</a>（dev 分支，2026-11-14）。这个基线只有一条运行时路径：LMCache 以独立的 <strong>MP（multiprocess）缓存服务进程</strong>运行，推理引擎进程里只保留连接器 <code>LMCacheMPConnector</code> 及其两个适配器。本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。原 LMCache 专项教材见<a href="../../../08-career/implementations/lmcache/index.html">专题目录</a>。</p>
 <h2 id="1-为什么有了对象存储还需要-lmcache">1. 为什么有了对象存储还需要 LMCache</h2>
 <p>假设 vLLM 里有一段 4K-token KV，分布在许多 GPU block，某些 block 还被多个请求共享。直接写一个 <code>store.put(key, bytes)</code> 有四个缺口：</p>
 <ol>
@@ -259,7 +259,7 @@ tags              可选匹配维度，键值对，排序后冻结，参与相�
 </tr>
 </tbody>
 </table></div>
-<p>先对照上游 <code>docs/design/</code> 下的同路径目录读设计约定，再读实现。几个旧路径在新基线已经失效，照着找会扑空：<code>lmcache/v1/multiprocess/token_hasher.py</code> 移到了 <code>lmcache/v1/common/token_hasher.py</code>；<code>lmcache/v1/distributed/l1_manager.py</code> 从单文件变成了同名的包；<code>lmcache/inprocess/v1/cache_engine.py</code> 连同整个进程内实现已被删除，只能回旧基线 ff9185d 查看。还有一个同名不同义的地方：两套架构里都有 <code>StorageManager</code>，新基线里的它运行在 MP server 进程内，不能把旧博客里的进程内结构图套上来。</p>
+<p>先对照上游 <code>docs/design/</code> 下的同路径目录读设计约定，再读实现。几个旧路径在新基线已经失效，照着找会扑空：<code>lmcache/v1/multiprocess/token_hasher.py</code> 移到了 <code>lmcache/v1/common/token_hasher.py</code>；<code>lmcache/v1/distributed/l1_manager.py</code> 从单文件变成了同名的包。</p>
 
 <h2 id="10-深读与面试验收">10. 深读与面试验收</h2>
 <div class="table-scroll"><table>

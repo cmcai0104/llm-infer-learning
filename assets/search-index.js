@@ -34,7 +34,7 @@ window.INFRA_SEARCH = [
   {title:"KV Cache 原理：复用条件与容量推导",url:"03-kv-cache/semantics-and-costs.html",text:"Attention、模型版本、位置、dtype、layout、正确性、prefix、容量公式、网络成本与复用条件。"},
   {title:"LMCache：把 KV 的保存、查找、加载和回收管起来",url:"03-kv-cache/implementations/lmcache/overview.html",text:"MP 多进程、L1、L2、lookup、prefetch、retrieve、store、ObjectKey、group/rank、staging 和完成回调。"},
   {title:"LMCache：架构与源码主线",url:"03-kv-cache/implementations/lmcache/internals.html",text:"Connector、LookupState、StorageManager、L1Manager、PrefetchController、staging resident、reserve_write、finish_read、锁与 owner。"},
-  {title:"LMCache：知识地图、架构与时序图",url:"03-kv-cache/implementations/lmcache/state-diagrams.html",text:"MP 架构、进程内模式、冷请求、热请求、lookup ack、预取、GPU 完成、存储、取消和失败状态。"},
+  {title:"LMCache：知识地图、架构与时序图",url:"03-kv-cache/implementations/lmcache/state-diagrams.html",text:"MP 架构、冷请求、热请求、lookup ack、预取、GPU 完成、存储、取消和失败状态。"},
   {title:"SGLang：KV 原理、分页与前缀复用",url:"03-kv-cache/implementations/sglang/prefix-cache.html",text:"RadixAttention、Radix tree、前缀匹配、页管理、共享、引用计数、淘汰和复用。"},
   {title:"SGLang：HiCache 分层缓存与 PD 分离",url:"03-kv-cache/implementations/sglang/tiered-cache.html",text:"HiCache、GPU host 远端分层、预取、回写、Mooncake LMCache 接入、缓存策略和异步完成。"},
   {title:"vLLM：外部 KV 接入（LMCache 与 Mooncake）",url:"03-kv-cache/implementations/vllm/integration.html",text:"KV Connector、匹配 token、加载、保存、GPU block、LMCache Mooncake、APC、PD 分离与失败恢复。"},

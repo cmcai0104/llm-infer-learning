@@ -126,7 +126,7 @@
 <li>整理日期：2026-10-24；Mooncake 源码断言已按下一项的新基线复核。</li>
 <li>Mooncake 源码基线：<code>7a34af83f88081a7a0a026952121a06a617bedb6</code>（2026-11-16）。</li>
 <li>Store 实现主线：<code>MOONCAKE_STORE_BACKEND=cpp</code>；通信主线：经典 Transfer Engine。Store-RS、TENT、Conductor、EP/PG 等在知识地图中标出边界和进阶入口。</li>
-<li>LMCache 部分同时说明进程内模式与 MP 模式。本文引用的仓库 MP 集成指南要求 LMCache v0.4.5 或更新版本，并需要构建可选 Mooncake 扩展；它不是任意版本组合的兼容性保证。</li>
+<li>本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。本文引用的仓库 MP 集成指南要求 LMCache v0.4.5 或更新版本，并需要构建可选 Mooncake 扩展；它不是任意版本组合的兼容性保证。</li>
 <li>论文架构、当前源码行为、教学设计建议分别标注。性能算例均为计算示例；本手册没有把未运行的 GPU/RDMA 实验当作实测结果。</li>
 </ul>
 <p>如果使用另一个 commit 或发行版，先核对 API、Connector、数据布局和配置，尤其是 <code>soft_pin_action</code>、Store 后端选择及 LMCache MP 接入方式。不要把多篇不同年代的启动命令拼成一套部署。</p>
@@ -201,7 +201,7 @@
 </tr>
 <tr>
 <td><a href="../../../04-storage/implementations/mooncake/integrations.html">05 · LMCache 与推理引擎集成</a></td>
-<td>MP/进程内模式、HiCache、Connector、CacheBlend</td>
+<td>MP 模式、HiCache、Connector、CacheBlend</td>
 <td>重点理解各层职责和数据所有权</td>
 </tr>
 <tr>

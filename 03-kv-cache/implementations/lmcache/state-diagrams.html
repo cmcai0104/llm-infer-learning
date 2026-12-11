@@ -186,28 +186,9 @@
 <li>Coordinator 是机群级的可选进程，负责注册与心跳、配额、key directory 等。<strong>它不在单节点的 LOOKUP/STORE 主链路上</strong>，没有配置它时，MP server 照常工作。</li>
 </ul>
 
-<h2 id="3-进程内模式对照">3. 历史对照：进程内模式（新基线已删除）</h2>
-<p>早期教程多用进程内模式，即 LMCache 作为库运行在引擎进程里。了解它只是为了看懂旧资料。下图里的类在 LMCache 仓库内<strong>只存在于 ff9185d 及更早的基线</strong>，在 bcafb031 上已经没有对应代码（<code>lmcache/inprocess/</code> 目录不存在）。vLLM <code>dadf740edf</code> 仍注册 <code>LMCacheConnectorV1</code> 这个名字，但它依赖的 LMCache 模块在 bcafb031 中不存在，所以这个组合不可用。</p>
-<figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
-  V[&quot;vLLM / LMCacheConnectorV1（LMCache 侧仅旧基线）&quot;] --&gt; E[&quot;inprocess LMCacheEngine&quot;]
-  E --&gt; H[&quot;TokenDatabase&quot;]
-  E --&gt; GC[&quot;GPU connector&quot;]
-  E --&gt; BS[&quot;inprocess StorageManager&quot;]
-  BS --&gt; B[&quot;CPU / Disk / Remote backend&quot;]</code></pre></details></figure>
-<p>读旧博客时，按下表换算：</p>
-<div class="table-scroll"><table>
-<thead><tr><th>旧名字（ff9185d）</th><th>在 bcafb031 里的对应</th></tr></thead>
-<tbody>
-<tr><td><code>LMCacheConnectorV1</code></td><td>LMCache 仓库内已删除，对应的是 <code>LMCacheMPConnector</code>（<code>lmcache/integration/vllm/lmcache_mp_connector.py</code>），该目录下没有第二个连接器。vLLM <code>dadf740edf</code> 仍注册旧名，但它的依赖模块在 bcafb031 中不存在，这个组合不可用</td></tr>
-<tr><td><code>lmcache/inprocess/**</code>、<code>LMCacheEngine</code></td><td>无对应，已删除；唯一的运行时是 MP server 加客户端</td></tr>
-<tr><td>进程内 <code>StorageManager</code></td><td><strong>同名不同义</strong>：<code>lmcache/v1/distributed/storage_manager.py</code>，运行在 MP server 进程内</td></tr>
-<tr><td><code>LocalCPUBackend</code> 等 backend</td><td>L1 层：<code>BaseL1Manager</code> 加 DRAM / DevDax / GDS / Shadow 四类实现和工厂（包 <code>lmcache/v1/distributed/l1_manager/</code>）</td></tr>
-<tr><td><code>hot_cache</code></td><td>没有对应概念；“热”这一层现在就是 L1 的对象状态机加 <code>EvictionController</code> 的水位淘汰</td></tr>
-</tbody>
-</table></div>
-<p>除了名字，参数也不能混用：<code>ObjectKey</code> 的字段、L2 adapter 配置和 MP server 的命令行开关都只属于新架构。</p>
+<p>本资料只讲 LMCache 的 multiprocess（MP）架构（基线 bcafb031），更早的进程内实现不在范围内。</p>
 
-<h2 id="4-冷请求先算再存">4. 冷请求：先算再存</h2>
+<h2 id="3-冷请求先算再存">3. 冷请求：先算再存</h2>
 <p>缓存里没有可用数据时：先查一遍确认没命中，引擎照常做 Prefill，然后把新算出的 KV 存进 L1，再按配置异步写到 L2。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>sequenceDiagram
   participant S as Scheduler
@@ -238,7 +219,7 @@
 <p><strong>冷请求的代价</strong>（教学数字，口径同<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#7-专家应审查的资源预算">联合链路 §7</a>：8K token 前缀 1 GiB，网络有效带宽 20 GiB/s，GPU 与主机之间 25 GiB/s）。冷请求在关键路径上多付出的只是一次查找；是否还要多等一轮调度，取决于查找回执能否在同一轮内返回，本页未核。主要成本在关键路径之外，但并不免费。GPU→L1 拷贝 1 GiB，约占用 40 ms 的 PCIe 时间和拷贝引擎，并可能与同一张卡上的其他传输争用。L1 被占用 1 GiB，直到这份数据被淘汰。配置了 L2 时，StoreController 还要再写出 1 GiB，按 20 GiB/s 约占用 50 ms 网络时间，多副本时乘以副本数。如果这类前缀平均每保存 10 次才被复用 1 次，那么每次命中背后就是 10 GiB 的 D2H 和 10 GiB 的 L2 写入。复用率低的场景需要准入控制，只保存预计会被复用的前缀。</p>
 
 
-<h2 id="5-热请求查找预取回填-gpu">5. 热请求：查找、预取、回填 GPU</h2>
+<h2 id="4-热请求查找预取回填-gpu">4. 热请求：查找、预取、回填 GPU</h2>
 <p>缓存里有数据时：查找触发预取，数据从 L2 先搬进 L1，再在 RETRIEVE 时拷贝到 GPU，最后引擎只计算没覆盖的部分。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>sequenceDiagram
   participant S as Scheduler
@@ -280,7 +261,7 @@
 <p>热请求赢在用约 93 ms 的搬运，替掉了约 410 ms 的计算（8,192 ÷ 20,000 token/s = 409.6 ms）。在这条路径上，两段搬运是先后发生的。预取没完成时，调度器向 connector 要命中数只会拿到 <code>None</code>，请求本轮跳过（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:769-771</code>、<code>vllm/v1/core/sched/scheduler.py:1157-1162</code>）。预取完成后，调度器才分配块、发起 RETRIEVE，请求停在 <code>WAITING_FOR_REMOTE_KVS</code> 里等回填结束。所以这两段要按串行相加，而且每个“下一轮才能看到”的边界，还可能各多等一轮调度。联合链路 §7.2 的独立算例把重算设为 70 ms，用来说明串行的 93 ms 与理想流水的 53 ms 怎样跨过盈亏线；这里用的是本库通用的 20,000 token/s 重算教学值，重算远比搬运慢。两处结论不同，原因在于重算假设不同。</p>
 
 
-<h2 id="6-l1-对象的状态变化">6. L1 对象的状态变化</h2>
+<h2 id="5-l1-对象的状态变化">5. L1 对象的状态变化</h2>
 <p>下图展示一个 L1 对象从无到有、被读、被回收的过程。官方文档使用的名字是 <code>None → write_locked → ready → read_locked</code>，<code>ready</code> 的对象可被标为可淘汰；图里的 Staging 对应 <code>write_locked</code>，Resident 对应 <code>ready</code>：</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>stateDiagram-v2
   [*] --&gt; Absent
@@ -303,7 +284,7 @@
 </ul>
 <p>状态机、读写两把 <code>TTLLock</code>，以及“<code>EvictionController</code> 按水位触发淘汰，策略可选 <code>LRU</code>、<code>ARC</code>、<code>IsolatedLRU</code>、<code>noop</code>”，都是官方文档 <code>docs/source/mp/index.rst</code>（L1Manager 与 Controllers 两节）的描述。设计文档 <code>docs/design/v1/distributed/l1_manager_interface.md</code> 描述的是 L1 接口成员和契约测试，其中包括 “tags are independent writers”。</p>
 
-<h2 id="7-lmcache-与-mooncake-组合">7. LMCache 与 Mooncake 组合</h2>
+<h2 id="6-lmcache-与-mooncake-组合">6. LMCache 与 Mooncake 组合</h2>
 <p>LMCache 通过 native L2 adapter 内嵌一个 Mooncake Client：控制信息找 Master（分配、副本位置、租约），数据通过 Transfer Engine 直接和远端 segment 传输。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
   G[&quot;推理 GPU&quot;] &lt;--&gt;|&quot;D2H / H2D&quot;| L[&quot;LMCache L1 buffer&quot;]
@@ -318,7 +299,7 @@
   M -.-&gt; R</code></pre></details></figure>
 <p>两类元数据别混：Master 管“对象在哪、能不能读、何时回收”；Transfer Engine 的元数据管“segment、buffer 和网络端点怎么访问”。这张图画的是常见的主机 L1 路径，并不表示这个 adapter 会自动做 GPU 直连远端 GPU 的 GPUDirect RDMA，控制 RPC 也不传大块数据。完整的保存与恢复步骤见<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">联合链路</a>。</p>
 
-<h2 id="8-pd-分离与跨请求复用">8. PD 分离与跨请求复用</h2>
+<h2 id="7-pd-分离与跨请求复用">7. PD 分离与跨请求复用</h2>
 <p>这是两件不同的事：PD 分离让 Prefill 和 Decode 分开扩缩容、互不干扰；跨请求复用让后来的请求少算重复的 Prefill。两者可以组合。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart TB
   R[&quot;Router&quot;] --&gt; P[&quot;Prefill engine&quot;]
@@ -330,7 +311,7 @@
   LD &lt;--&gt; SH</code></pre></details></figure>
 <p>学习版本仓库里的 MP PD 示例用 <code>MultiConnector</code> 同时接 NIXL（负责本次请求的 KV 交接）和 LMCache（负责跨请求复用），并且两个引擎各配一个 LMCache server。它不是“打开 Mooncake Store 开关就自动有了 PD 分离”。</p>
 
-<h2 id="9-性能分析因果链">9. 性能分析因果链</h2>
+<h2 id="8-性能分析因果链">8. 性能分析因果链</h2>
 <p>命中更多，一方面少做了 Prefill，另一方面多了查询、网络和 H2D，还可能带来排队、内存和锁的竞争。最终 TTFT、goodput 和 Decode 的 ITL 是变好还是变差，取决于这两方面谁更大。</p>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
   H[&quot;更多缓存命中&quot;] --&gt; S[&quot;少做重复 prefill&quot;]
@@ -346,7 +327,7 @@
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景知识地图">1. 全景知识地图</a><a class="level-2" href="#2-mp-架构谁决定谁执行谁存储">2. MP 架构：谁决定、谁执行、谁存储</a><a class="level-2" href="#3-进程内模式对照">3. 历史对照：进程内模式（新基线已删除）</a><a class="level-2" href="#4-冷请求先算再存">4. 冷请求：先算再存</a><a class="level-2" href="#5-热请求查找预取回填-gpu">5. 热请求：查找、预取、回填 GPU</a><a class="level-2" href="#6-l1-对象的状态变化">6. L1 对象的状态变化</a><a class="level-2" href="#7-lmcache-与-mooncake-组合">7. LMCache 与 Mooncake 组合</a><a class="level-2" href="#8-pd-分离与跨请求复用">8. PD 分离与跨请求复用</a><a class="level-2" href="#9-性能分析因果链">9. 性能分析因果链</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-全景知识地图">1. 全景知识地图</a><a class="level-2" href="#2-mp-架构谁决定谁执行谁存储">2. MP 架构：谁决定、谁执行、谁存储</a><a class="level-2" href="#3-冷请求先算再存">3. 冷请求：先算再存</a><a class="level-2" href="#4-热请求查找预取回填-gpu">4. 热请求：查找、预取、回填 GPU</a><a class="level-2" href="#5-l1-对象的状态变化">5. L1 对象的状态变化</a><a class="level-2" href="#6-lmcache-与-mooncake-组合">6. LMCache 与 Mooncake 组合</a><a class="level-2" href="#7-pd-分离与跨请求复用">7. PD 分离与跨请求复用</a><a class="level-2" href="#8-性能分析因果链">8. 性能分析因果链</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

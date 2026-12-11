@@ -122,7 +122,7 @@
 <h1 id="lmcache--mooncake从一次-kv-保存到下一次请求恢复">LMCache + Mooncake：从一次保存到下一次恢复</h1>
 <p>本页的源码证据已按三个新基线提交复核：vLLM <code>dadf740edf4e5339afcfc6ae39df6a6a9dbf1548</code>；LMCache <code>bcafb031401d404a5dabae4853f5e23bf9e5685c</code>（dev 分支）；Mooncake <code>7a34af83f88081a7a0a026952121a06a617bedb6</code>。下文用短 SHA 指代这些提交，证据表和第 9 节的行号都相对它们。本页此前固定在 vLLM <code>f3871c3cbf</code>、LMCache <code>ff9185d</code>、Mooncake <code>dd1217b</code>。正文里仍需对照旧行为的句子，会就地标出旧 SHA；主要变化汇总在第 9.1 节。复核方式是静态阅读源码，没有运行代码或测试。</p>
 
-<p>本单元 U-KV-LOAD-01 跟踪一条具体加载路径：<strong>LMCache MP 模式 + native <code>mooncake_store</code> L2 adapter + Mooncake C++ Store，经主机内存中转（host-staged）恢复 KV</strong>。适用范围不包括 legacy YAML <code>remote_url</code>、TENT、GDS、逐层直连 GPU 和其他 connector。数值例子用于算术推导；设计建议与待核问题另作标识。<strong>目前还没有 GPU/RDMA 实测数据，也没有真实读者的试读数据。</strong></p>
+<p>本单元 U-KV-LOAD-01 跟踪一条具体加载路径：<strong>LMCache MP 模式 + native <code>mooncake_store</code> L2 adapter + Mooncake C++ Store，经主机内存中转（host-staged）恢复 KV</strong>。适用范围不包括 TENT、GDS、逐层直连 GPU 和其他 connector。数值例子用于算术推导；设计建议与待核问题另作标识。<strong>目前还没有 GPU/RDMA 实测数据，也没有真实读者的试读数据。</strong></p>
 
 <p><strong>阅读前先回顾四个概念。</strong>本例的 KV Cache 包含每层、每个 token 对应的 K、V 张量，GPU 上的 block（页）由引擎的 block manager 管理。前缀复用要求模型状态、token 位置和张量表示相互兼容，并且形成连续前缀；不同切分或布局之间能否转换，取决于接入实现。异步拷贝提交后还要等待完成，CUDA 用 event（事件）表达设备依赖。RDMA 单边写的数据操作不经过远端 CPU；因此要判断写入是否已经停止，需要传输侧的完成证据或隔离证据，不能只看本地等待是否超时。</p>
 
@@ -486,7 +486,7 @@
 
 <h3 id="91-新基线对照复核">9.1 相对旧基线的变化</h3>
 <p>本页此前固定在 vLLM <code>f3871c3cbf</code>、LMCache <code>ff9185d</code>、Mooncake <code>dd1217b</code>，上面的证据表已经全部改到新基线。拿旧资料对照新代码阅读时，下面这些变化最容易造成错位；行号见证据表中括注的条目。</p>
-<p><strong>LMCache 结构</strong>（<code>ff9185d</code> → <code>bcafb031</code>，dev 分支 2026-11-14）有四项变化。一是进程内路径整树删除：旧 <code>lmcache/v1/storage_backend/</code> 在新基线不存在，legacy <code>remote_url</code> 这条对照路径随之消失。二是单文件 <code>l1_manager.py</code> 变成 <code>l1_manager/</code> 包，包含 DRAM / DevDax / GDS / Shadow 四类实现和工厂，并支持多 L1 与按内存标签的亲和。三是新增 <code>key_codec.py</code>，统一 L2 线上 key 的编码。四是 <code>futures.py</code> 从 <code>lmcache/v1/multiprocess/</code> 移到了 <code>lmcache/v1/transport/</code>。</p>
+<p><strong>LMCache 结构</strong>（<code>ff9185d</code> → <code>bcafb031</code>，dev 分支 2026-11-14）有三项变化。一是单文件 <code>l1_manager.py</code> 变成 <code>l1_manager/</code> 包，包含 DRAM / DevDax / GDS / Shadow 四类实现和工厂，并支持多 L1 与按内存标签的亲和。二是新增 <code>key_codec.py</code>，统一 L2 线上 key 的编码。三是 <code>futures.py</code> 从 <code>lmcache/v1/multiprocess/</code> 移到了 <code>lmcache/v1/transport/</code>。</p>
 <ul>
 <li><strong>读者数</strong>：由客户端在 key 中声明，改为由服务端按注册信息推导，并按行携带（E03、E15）。</li>
 <li><strong>完成上报</strong>：<code>request_finished</code> 只在调度过 store 或有 pinned boundary-state 块时要求延迟释放；worker 端只为这些请求上报 <code>finished_sending</code>（E06）。</li>
@@ -501,7 +501,7 @@
 <ul>
 <li><strong>无 GPU/RDMA 实测，无真实读者试读数据。</strong>本页全部数字为算术推导，全部行为结论为固定提交的静态源码阅读。</li>
 <li>证据来自上表列出的新基线文件，<strong>不是全库审计</strong>；未列出的调用链、配置分支与错误处理路径都属于未核范围。</li>
-<li>适用范围仅为 MP + Store L2 adapter 的 host-staged 路径。legacy YAML <code>remote_url</code>、TENT、GDS、逐层直连 GPU 与其他 connector 的行为未在本轮核验。</li>
+<li>适用范围仅为 MP + Store L2 adapter 的 host-staged 路径。TENT、GDS、逐层直连 GPU 与其他 connector 的行为未在本轮核验。</li>
 <li>加载路径的两处未核连接是：unhealthy 上报后对 B 的 H2D 隔离（E07），以及预取失败时 <code>finish_write_and_delete</code> 与 TE 物理完成之间是否有屏障（E15）。保存失败或超时时，源 H 的保活责任链也未核完。这些范围都不声称已复现漏洞，也不声称已被证明安全。</li>
 <li>E04 的读保留释放、E15 的折叠对照、C01 的构造失败都已按源码追完，但都没有运行：前两项是读源码推出的结论，C01 只做了构造函数签名的绑定检查。LMCache 自带的相关测试本轮也没有运行。</li>
 <li>答案中提到的代际标记、会话撤销、quarantine、RKey 失效与 QP reset 属于<strong>设计建议</strong>；本页未证实当前框架已实现，也未验证它们各自的在途操作处理与确认语义。</li>

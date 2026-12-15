@@ -39,13 +39,16 @@
 <a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="block-manager.html" aria-current="page">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -58,6 +61,8 @@
 <a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -75,15 +80,18 @@
 <a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -105,6 +113,10 @@
 <a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -119,58 +131,311 @@
 <main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
 <article><h1 id="page-title">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</h1>
 <p><a href="index.html">KV 管理主题</a> · <a href="implementations/vllm/integration.html">vLLM 外部 KV 接入</a> · <a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM 请求源码</a></p>
-<p>前缀缓存“为什么能命中”“什么时候失效”“空闲的块为什么还能被命中”，答案都在 vLLM 的块管理器里。本页依次讲数据结构、前缀 hash 怎么算、分配和释放的顺序、为什么这样设计，最后用一个可以逐步播放的例子串起全过程。源码对应 vLLM 提交 <code>dadf740edf</code>（2026-11-15；<code>vllm/v1/core/block_pool.py</code>、<code>vllm/v1/core/kv_cache_utils.py</code>、<code>vllm/v1/core/kv_cache_manager.py</code>）。</p>
-<p><strong>一句话结论</strong>：块“空闲”和“缓存失效”是两回事。请求结束后，装满的块默认被放到空闲队列末尾，但仍留在 hash 表里，下一个相同前缀的请求可以直接把它捡回来。只有这个块被重新分配给别的请求时，它的缓存才真正失效。</p>
+<p><strong>本页定位</strong>：本页讲 vLLM 调度器一侧的 KV 管理，包括显存怎样变成块，块怎样被分配、命中和淘汰，以及混合模型、投机解码和 MLA 怎样改变这些规则。一条请求在源码里依次经过哪些函数，见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#r6-kv-manager-与-blockpool三个不同问题">请求源码 R6–R7</a>。MLA、滑窗和状态层为什么这样存，模型原理见<a href="model-variants.html">复杂模型与 KV 存储</a>。LMCache、Mooncake 等外部缓存怎样接进来，见<a href="implementations/vllm/integration.html">vLLM 外部 KV 接入</a>。源码基线是 vLLM <code>dadf740edf</code>（2026-11-15），文中路径都相对仓库根。文中的数字算例都是在注明的假设参数下按公式推出的，不是实测。</p>
 
-<h2 id="1-三个核心数据结构">1. 三个核心数据结构</h2>
-<p><img src="../01-foundations/diagrams/d14-block-pool.svg" alt="vLLM BlockPool 数据结构" /></p>
+<h2 id="1-一条请求问块管理器的三个问题">1. 一条请求问块管理器的三个问题</h2>
+<p>设一条请求带着 1,000 个 token 的 prompt 到达，块大小（block size，一个 KV 块能装的 token 数）取默认的 64。调度器在把它放进本轮之前，要先向 KV 管理问清三件事：</p>
+<ol>
+<li><strong>能复用多少</strong>：这 1,000 个 token 里，有多少的 KV 已经在 GPU 上，或者能从外部缓存补来。答案由前缀 hash 决定。</li>
+<li><strong>放不放得下</strong>：除去复用的部分还要几个新块，空闲块够不够。答案由块数、引用计数和准入预留决定。</li>
+<li><strong>数据是否就绪</strong>：复用来的块里，哪些是本地早已算好的，哪些还在从外部加载。答案由完成事件决定。</li>
+</ol>
+<p>代入一组假设数字。本地前缀缓存命中 640 个 token（10 块），connector 报告外部还能再补 128 个 token（2 块），剩下 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1000</mn><mo>−</mo><mn>768</mn><mo>=</mo><mn>232</mn></math> 个 token 本轮计算。整条请求共需 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mn>1000</mn><mo>/</mo><mn>64</mn><mo>⌉</mo><mo>=</mo><mn>16</mn></math> 块。命中的 10 块只加引用、不新分配；新分配 6 块，其中 2 块等外部加载写入，4 块装本轮算出的 KV。三问的答案依次是：768 个 token、6 个新块、10 块就绪而 2 块等加载。</p>
+<p>这三问由三层结构分工回答。<code>KVCacheManager</code> 是调度器直接调用的接口：<code>get_computed_blocks</code> 回答问题 1 的本地部分，<code>allocate_slots</code> 回答问题 2。它下面的 <code>KVCacheCoordinator</code> 负责在多个 KV 组之间协调，例如混合模型里全注意力层和滑窗层各自的命中长度，要折叠成一个共同长度。最底层每个 KV 组有一个 <code>SingleTypeKVCacheManager</code>，按本组的注意力类型决定怎样查找、保留和释放块。所有组共用一个 <code>BlockPool</code>，它持有物理块、空闲队列和 hash 表。问题 3 的外部部分不归这三层管，由 KV connector 的完成事件回答（§10.1）。</p>
 <div class="table-scroll"><table>
-<thead><tr><th>结构</th><th>里面有什么</th><th>作用</th></tr></thead>
+<thead><tr><th>你可能遇到的现象</th><th>背后的问题</th><th>本页</th></tr></thead>
 <tbody>
-<tr><td><code>KVCacheBlock</code></td><td><code>block_id</code>、<code>ref_cnt</code>（有几个请求在用）、<code>block_hash</code>（装满后才有）</td><td>代表 GPU 上的一个物理块。<code>ref_cnt</code> 决定能不能被回收，<code>block_hash</code> 决定能不能被命中</td></tr>
-<tr><td>空闲队列 <code>free_block_queue</code></td><td>所有 <code>ref_cnt = 0</code> 的块，按“先被拿走”的顺序排成双向链表</td><td>分配时从左端取；释放时按规则放到左端或右端。它同时就是 LRU 淘汰顺序</td></tr>
-<tr><td>hash 表 <code>cached_block_hash_to_block</code></td><td>前缀 hash → 块</td><td>新请求按 hash 查找可复用的块。空闲队列里的块也可能还在表里</td></tr>
+<tr><td>日志里的 KV 块数和按 <code>gpu_memory_utilization=0.92</code> 估算的对不上</td><td>显存怎样变成块数</td><td>§2</td></tr>
+<tr><td>没设块大小，日志里却是 128 或 512</td><td>块大小由谁决定</td><td>§3</td></tr>
+<tr><td>一个恰好 64 token 的 prompt 命中 0</td><td>hash 粒度与命中上界</td><td>§5</td></tr>
+<tr><td>请求结束后 KV 显存不降；抢占后重跑</td><td>释放、淘汰与抢占</td><td>§6</td></tr>
+<tr><td>滑窗模型长前缀命中很短</td><td>混合模型的命中折叠与稀疏登记</td><td>§7</td></tr>
+<tr><td>开了 EAGLE 后命中少了一块</td><td>投机解码与前缀缓存</td><td>§8</td></tr>
+<tr><td>TP 从 1 加到 8，MLA 每卡 KV 不变</td><td>MLA 副本与 DCP</td><td>§9</td></tr>
 </tbody></table></div>
-<p>另外有一个特殊的 <code>null_block</code>（初始化时从队列取出的第一个块），用来占位不需要真实存储的位置（例如滑窗层窗口外的部分），它的引用计数不参与管理。</p>
 
-<h2 id="2-前缀-hash-怎么算">2. 前缀 hash 怎么算</h2>
-<p>每个装满的块算一个 hash，<strong>包含前一个块的 hash</strong>，形成一条链：</p>
-<pre><code class="language-text">h1 = hash(初始值, 块 1 的 token, 额外 key)
-h2 = hash(h1,     块 2 的 token, 额外 key)
-h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
+<h2 id="2-显存怎样变成-num_gpu_blocks">2. 显存怎样变成 <code>num_gpu_blocks</code></h2>
+<p>按老办法，块数是“总显存 × 0.92，减去权重和激活，再除以每块字节”。在这个基线的 CUDA 和 ROCm 上，默认路径已经不再这样估算，而是先跑一遍，再按测到的剩余显存定块数。所以拿旧公式核对日志，常常对不上。</p>
+
+<h3 id="21-两条定容路径">2.1 两条定容路径</h3>
+<p>引擎初始化（<code>EngineCore._initialize_kv_caches</code>，<code>vllm/v1/engine/core.py:285-403</code>）的顺序是：</p>
+<ol>
+<li>收集每层的 <code>KVCacheLayerConfig</code>，判断 extensible KV cache 能否使用，解析 KV 布局，算出全局 KV 分组。</li>
+<li>各 worker 做一次 profile（<code>determine_available_memory()</code>），得到可用字节。</li>
+<li><code>get_kv_cache_configs()</code> 把字节换算成块数，所有 rank 取最小值，再回写 <code>cache_config.num_gpu_blocks</code> 和 <code>block_size</code>。<code>block_size</code> 取参与前缀缓存的各组中最小的那个。</li>
+<li>解析调度粒度 <code>scheduler_block_size</code> 和 hash 粒度 <code>hash_block_size</code>（§3.3）。</li>
+<li>worker 按配置建 KV 缓冲，然后 warmup 并捕获 CUDA Graph。</li>
+<li>若使用 extensible，<code>finalize_extensible_kv_cache</code> 取“实测块数”和“预留块数”中的较小值，再用 <code>extend_kv_cache</code> 提交物理页。</li>
+</ol>
+<p><strong>默认路径：extensible KV cache。</strong>它先用设备虚拟内存预留一段地址范围，第 2 步 profile 的结果只当作预留上限。warmup 和 CUDA Graph 捕获之后，再测一次真实剩余的显存，按下式定 KV 的字节数（<code>vllm/v1/worker/extensible_kv_cache.py:592-618</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<mtable columnalign="left">
+<mtr><mtd><mi>U</mi><mo>=</mo><msub><mi>F</mi><mn>0</mn></msub><mo>−</mo><mi>F</mi><mo>−</mo><mi>C</mi><mo>,</mo><mspace width="1em"/><mi>R</mi><mo>=</mo><mo>⌈</mo><mi>T</mi><mo>×</mo><mi>u</mi><mo>⌉</mo></mtd></mtr>
+<mtr><mtd><mtext>margin</mtext><mo>=</mo><mo>max</mo><mo stretchy="false">(</mo><mn>1</mn><mtext> GiB</mtext><mo>,</mo><mspace width="0.3em"/><mn>0.75</mn><mo>×</mo><mi>P</mi><mo stretchy="false">)</mo></mtd></mtr>
+<mtr><mtd><msub><mi>M</mi><mtext>avail</mtext></msub><mo>=</mo><mo>min</mo><mo stretchy="false">(</mo><mi>R</mi><mo>−</mo><mi>U</mi><mo>,</mo><mspace width="0.3em"/><mi>F</mi><mo>+</mo><mi>C</mi><mo>−</mo><mtext>margin</mtext><mo stretchy="false">)</mo><mo>−</mo><mo>max</mo><mo stretchy="false">(</mo><mi>P</mi><mo>,</mo><mi>G</mi><mo stretchy="false">)</mo></mtd></mtr>
+</mtable>
+</math>
+</div>
+<p>其中 <var>T</var> 是设备总显存，<var>u</var> 是 <code>gpu_memory_utilization</code>，<var>F</var><sub>0</sub> 是启动时的空闲显存，<var>F</var> 是 warmup 后的空闲显存，<var>C</var> 是已提交给 KV 的字节，<var>P</var> 是瞬时激活峰值，<var>G</var> 是 torch 缓存分配器在 warmup 中的增长。<var>U</var> 是“除 KV 之外引擎实际占用的显存”，<var>R</var> 的计算见 <code>vllm/v1/worker/utils.py:803-804</code>。margin 的下限在 ROCm 上是 3 GiB，另有 512 MiB（ROCm 为 1 GiB）留给 torch 分配器之外的分配（<code>vllm/v1/worker/extensible_kv_cache.py:64-74</code>）。</p>
+<p>这条路径改变了 <code>gpu_memory_utilization</code> 的含义。它的默认值是 <code>None</code>：开启 extensible 时按 1.0 处理，否则按 0.92（<code>DEFAULT_GPU_MEMORY_UTILIZATION</code>，<code>vllm/config/cache.py:187, 217-235</code>）。在 extensible 下，vLLM 自己的占用已经实测过，不必再留余量。只有存在 vLLM 测不到的占用时才需要设它，例如同卡的其他进程、统一内存设备上 CPU 用掉的部分、权重更新用的传输缓冲、connector 自己申请的显存。如果把它设在 0.7 到 1.0 之间（不含两端），并因此少给 KV 至少 1 GiB，会打一条警告（<code>vllm/v1/worker/extensible_kv_cache.py:650-676</code>）。</p>
+<p><strong>回退路径：profile 估算。</strong>extensible 不可用时，按 profile 结果估算（<code>vllm/v1/worker/gpu_worker.py:812-816</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>M</mi><mtext>avail</mtext></msub><mo>=</mo><mo>⌈</mo><mi>T</mi><mo>×</mo><mi>u</mi><mo>⌉</mo><mo>−</mo><msub><mi>U</mi><mtext>non-KV</mtext></msub><mo>−</mo><msub><mi>G</mi><mtext>cudagraph</mtext></msub>
+</math>
+</div>
+<p>第一项就是请求的显存预算 <var>R</var>。回退路径下用户没设 <var>u</var> 时，<var>u</var> 按 0.92 计。最后一项是 CUDA Graph 的显存估计，环境变量 <code>VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS</code> 默认为 1 时扣除（<code>vllm/envs.py:2394-2396</code>；<code>vllm/v1/worker/gpu_worker.py:778-783</code>）。以下任一情况会关闭 extensible、退回估算路径（<code>vllm/config/cache.py:388-410</code>；<code>vllm/config/vllm.py:3211-3300</code>）：</p>
 <ul>
-<li><strong>初始值</strong>（<code>NONE_HASH</code>）由一个种子派生。默认用 sha256 时种子是固定常量，不同进程天然一致；改用非加密 hash 函数时，要设置相同的 <code>PYTHONHASHSEED</code> 才能跨进程一致。</li>
-<li><strong>额外 key</strong> 把会改变 KV 的因素也算进 hash：LoRA 的名称与路径（同一个 LoRA 名称改指向另一份 adapter 时不会误复用）、多模态内容的 hash、以 prompt embeddings 输入时各块 embedding 的 hash、<code>cache_salt</code>（只加在第一个块上，用来隔离租户）等。</li>
-<li>因为有链，两个请求只要前面任何一个 token 不同，后面所有块的 hash 都不同——这正是“只能复用连续前缀”的来源。</li>
-<li>标准全注意力路径下，只有<strong>装满</strong>的块才有 hash；最后那个没装满的块不登记，也就不能被别人命中。学习版本在部分混合模型、块大小对齐的场景下还支持登记块内边界（partial hash hits），这里不展开。</li>
+<li>设了 <code>kv_cache_memory_bytes</code>（手动指定每卡 KV 字节数，同时忽略 <code>gpu_memory_utilization</code>）；</li>
+<li>设了 <code>num_gpu_blocks_override</code>（用于测试抢占）；</li>
+<li>使用 elastic EP；</li>
+<li>使用走 legacy CUDA IPC 的 connector，例如这种模式下的 <code>LMCacheMPConnector</code>；</li>
+<li>使用 <code>custom_mem_pool</code>；</li>
+<li>在 ROCm 上使用会注册显存的 connector；</li>
+<li>需要 FABRIC 句柄却没有 IMEX 通道；</li>
+<li>驱动不支持 VMM。</li>
 </ul>
-<p>还有一个细节：即使整个 prompt 都命中，vLLM 也最多复用到“长度减 1”。生成第一个输出 token 需要最后一个位置的 logits，所以至少要计算最后一个 token。这个上界由 <code>Request.get_max_cache_hit_length()</code> 统一给出。需要给 prompt 打分的请求（例如要求 prompt logprobs）还受 <code>prefix_cache_hit_limit</code> 限制，最多复用第一个要打分的位置之前的 token；参数要求跳过缓存读取时，干脆不查本地缓存。</p>
+<p>用户显式开启 <code>enable_extensible_kv_cache</code> 而环境不支持时，直接报错，不会悄悄回退。</p>
 
-<h2 id="3-分配释放与命中">3. 分配、释放与命中</h2>
+<h3 id="22-每块多少字节">2.2 每块多少字节</h3>
+<p>有了可用字节，块数就是一次整除；设了 <code>num_gpu_blocks_override</code> 时直接用设定值（<code>vllm/v1/core/kv_cache_planning.py:583-623</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>N</mi><mtext>blocks</mtext></msub><mo>=</mo><mrow><mo>⌊</mo><mfrac><msub><mi>M</mi><mtext>avail</mtext></msub><msub><mi>B</mi><mtext>block</mtext></msub></mfrac><mo>⌋</mo></mrow>
+</math>
+</div>
+<p>先定义“页”（page）：一层在一个块上占的字节。对普通注意力层（<code>vllm/v1/kv_cache_interface.py:494-509</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>P</mi><mtext>layer</mtext></msub><mo>=</mo><msub><mi>H</mi><mtext>kv</mtext></msub><mo>×</mo><mi>S</mi><mo>×</mo><mo stretchy="false">(</mo><msub><mi>d</mi><mi>k</mi></msub><mo>+</mo><msub><mi>d</mi><mi>v</mi></msub><mo stretchy="false">)</mo><mo>×</mo><mi>e</mi>
+</math>
+</div>
+<p>其中 <var>H</var><sub>kv</sub> 是本 rank 的 KV head 数，<var>S</var> 是每块的状态数（普通注意力就是 block_size），<var>d</var><sub>k</sub> 和 <var>d</var><sub>v</sub> 是 K、V 的 head 维度，<var>e</var> 是每元素字节数。</p>
+<p>每块字节 <var>B</var><sub>block</sub> 包含一个 KV 组里全部层的页，取各组中最大的那个（<code>vllm/v1/core/kv_cache_planning.py:529-546</code>）。按物理布局分两种算法：</p>
+<ul>
+<li>layer-outermost 布局（层维在外）：先把组内每层的页各自按步幅对齐，再求和，取各组中的最大值。</li>
+<li>block-outermost 布局（块维在外）：先把组内各层的页相加，得到整组的每块字节（<code>KVCacheGroup.page_size_bytes</code>，<code>vllm/v1/kv_cache_interface.py:750-752</code>）；取各组中的最大值后，再按所有层对齐要求的最小公倍数向上取整。</li>
+</ul>
+<p>两种算法的区别只在“先对齐再求和”还是“先求和再对齐”，结果都包含组内全部层。</p>
+<p>多个 KV 组怎样共存？所有组都从字节 0 开始，<strong>别名</strong>同一块 backing 内存。同一个块号在同一时刻只归一个组所有，所以 <var>N</var><sub>blocks</sub> 是所有组共享的总数（<code>vllm/v1/kv_cache_interface.py:633-654</code>）。这也意味着，混合模型的 token 容量不是简单的 <code>num_gpu_blocks × block_size</code>。vLLM 另外记录了按组计算的 <code>kv_cache_size_tokens</code>（<code>vllm/config/cache.py:356-359</code>），具体算法见 §7.1。</p>
+
+<h3 id="23-一次代入从显存到-token-容量">2.3 一次代入：从显存到 token 容量</h3>
+<p>假设一个 GQA 模型：32 层，8 个 KV head，head 维度 128，BF16，block 64，TP1。全部 32 层同属一个组，两种布局得到的 <var>B</var><sub>block</sub> 相同。</p>
+<ul>
+<li>每层每块：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>64</mn><mo>×</mo><mo stretchy="false">(</mo><mn>128</mn><mo>+</mo><mn>128</mn><mo stretchy="false">)</mo><mo>×</mo><mn>2</mn><mo>=</mo><mn>262144</mn></math> B = 256 KiB；32 层合计 <var>B</var><sub>block</sub> = 8 MiB。</li>
+<li>每 token：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mn>32</mn><mo>×</mo><mn>8</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>2</mn><mo>=</mo><mn>131072</mn></math> B = 128 KiB。</li>
+</ul>
+<p>再假设一张 80 GiB 的卡，不设 <code>gpu_memory_utilization</code>（按 1.0），启动时空闲 78 GiB。warmup 后空闲 30 GiB，已提交 0.5 GiB，激活峰值 2 GiB，torch 增长 1 GiB。代入 §2.1 的公式：</p>
+<ul>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>U</mi><mo>=</mo><mn>78</mn><mo>−</mo><mn>30</mn><mo>−</mo><mn>0.5</mn><mo>=</mo><mn>47.5</mn></math> GiB，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>R</mi><mo>−</mo><mi>U</mi><mo>=</mo><mn>32.5</mn></math> GiB；</li>
+<li>margin = max(1, 1.5) = 1.5 GiB，所以 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>30.5</mn><mo>−</mo><mn>1.5</mn><mo>=</mo><mn>29</mn></math> GiB；</li>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>M</mi><mtext>avail</mtext></msub><mo>=</mo><mo>min</mo><mo stretchy="false">(</mo><mn>32.5</mn><mo>,</mo><mn>29</mn><mo stretchy="false">)</mo><mo>−</mo><mn>2</mn><mo>=</mo><mn>27</mn></math> GiB。</li>
+</ul>
+<p>块数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>27</mn><mo>×</mo><mn>1024</mn><mo>/</mo><mn>8</mn><mo>=</mo><mn>3456</mn></math>。其中块 0 是 null 块（§4.2），真正能装 KV 的是 3,455 块，即 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>3455</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>221120</mn></math> 个 token 槽。作为对照，假如可用量是 40 GiB，则是 5,120 块、5,119 块可用、327,616 个 token 槽。TP&gt;1 时每个 rank 各算一遍，最后取最小值（<code>vllm/v1/core/kv_cache_planning.py:1554-1569</code>）。只要有一个 rank 上多占了显存，全体的块数都会跟着降。</p>
+
+<h2 id="3-block_size-由谁决定">3. <code>block_size</code> 由谁决定</h2>
+<p><code>CacheConfig.DEFAULT_BLOCK_SIZE</code> 是 64 token（<code>vllm/config/cache.py:186</code>），但最终用的块大小要经过三道改写：注意力后端的内核块、含 Mamba 层时的页对齐、分组时的页统一。用户明明没设块大小，日志里却出现 128 或 512，原因就在这三步。</p>
+
+<h3 id="31-从默认值到后端内核块">3.1 从默认值到后端内核块</h3>
+<p>用户没指定时，vLLM 选一个所有非 SSM 后端都支持的首选值（<code>vllm/platforms/interface.py:777-791</code>）。单个后端的规则是：支持 64 就用 64，否则取它支持集合中的最小值（<code>vllm/v1/attention/backend.py:167-176</code>）。“支持”的意思是，框架块大小是内核块的整数倍即可（<code>vllm/v1/attention/backend.py:134-151</code>）。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>后端</th><th>内核块</th><th>未指定时的结果</th></tr></thead>
+<tbody>
+<tr><td>FlashAttention</td><td><code>MultipleOf(16)</code></td><td>64</td></tr>
+<tr><td>Triton、FlexAttention</td><td><code>MultipleOf(16)</code></td><td>64</td></tr>
+<tr><td>FlashInfer</td><td>16、32、64……</td><td>64</td></tr>
+<tr><td>FlashMLA</td><td>64</td><td>64</td></tr>
+<tr><td>FlashInfer-MLA</td><td>32、64</td><td>64</td></tr>
+<tr><td>CUTLASS-MLA</td><td>128</td><td>128</td></tr>
+</tbody></table></div>
+<p>表中各行依次见 <code>vllm/v1/attention/backends/flash_attn.py:332-350</code>、<code>vllm/v1/attention/backends/flashinfer.py:611-612</code>、<code>vllm/v1/attention/backends/mla/flashmla.py:57-58</code>、<code>vllm/v1/attention/backends/mla/flashinfer_mla.py:204-205</code>、<code>vllm/v1/attention/backends/mla/cutlass_mla.py:49-50</code>。使用 <code>kv_cache_dtype_skip_layers</code> 让部分层不量化时，还要再对齐一次（<code>vllm/platforms/interface.py:799-804</code>）。</p>
+
+<h3 id="32-含-mamba-的模型会把块调大">3.2 含 Mamba 的模型会把块调大</h3>
+<p>Mamba 这类状态层每条序列只存一个固定大小的状态，但它和注意力层共用同一套块，页大小必须对得上。有些模型自己定义了打包行大小（<code>get_packed_hybrid_block_size</code>，把所有层的页打包进同一个块行）：这时注意力块直接取该方法的返回值，而且不 pad 页（<code>vllm/platforms/interface.py:1151-1162, 1185-1186</code>）。其余含 Mamba 的模型，vLLM 会把注意力块调大，直到“一块注意力页”不小于“一个 Mamba 状态页”（<code>vllm/platforms/interface.py:1118-1172</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>b</mi><mtext>attn</mtext></msub><mo>=</mo><mi>a</mi><mo>×</mo><mrow><mo>⌈</mo><mfrac><msub><mi>P</mi><mtext>mamba</mtext></msub><mrow><mi>a</mi><mo>×</mo><msub><mi>p</mi><mn>1</mn></msub></mrow></mfrac><mo>⌉</mo></mrow>
+</math>
+</div>
+<p>其中 <var>p</var><sub>1</sub> 是单层注意力在 1 个 token 上的页字节（按本 rank 的 KV head 数算）。<var>a</var> 是对齐粒度，取“后端最小内核块”与“当前 block_size”中的较大者。MLA 混合模型的 <var>a</var> 至少为 128；<code>mamba_cache_mode == "align"</code> 时，<var>a</var> 还要与检查点对齐粒度取最小公倍数。算出的结果再按所有后端的对齐向上取整。</p>
+<p>这一步只会把块往大改：当前 block_size 小于 <var>b</var><sub>attn</sub> 时才覆盖，用户设的值也会被覆盖（<code>vllm/platforms/interface.py:1174-1180</code>）。在 align 模式下，<code>mamba_block_size</code> 设为同一个 block_size（<code>vllm/platforms/interface.py:1182-1183</code>）。之后，Mamba 页会被 pad 到与注意力页严格相等（<code>vllm/platforms/interface.py:1188-1199</code>）。</p>
+<p>代入一组假设参数：本 rank 8 个 KV head，head 维度 128，BF16，因此 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>p</mi><mn>1</mn></msub><mo>=</mo><mn>8</mn><mo>×</mo><mn>256</mn><mo>×</mo><mn>2</mn><mo>=</mo><mn>4096</mn></math> B。后端用 FlashAttention，初始 block_size 64，所以 <var>a</var> = max(16, 64) = 64。设 Mamba 状态页为 2,000,000 B，模型没有定义打包行大小。</p>
+<ul>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mn>2000000</mn><mo>/</mo><mo stretchy="false">(</mo><mn>64</mn><mo>×</mo><mn>4096</mn><mo stretchy="false">)</mo><mo>⌉</mo><mo>=</mo><mo>⌈</mo><mn>7.63</mn><mo>⌉</mo><mo>=</mo><mn>8</mn></math>，所以 <var>b</var><sub>attn</sub> = 512，再按 16 对齐仍是 512；</li>
+<li>64 &lt; 512，块大小被改成 512；</li>
+<li>注意力页变成 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>512</mn><mo>×</mo><mn>4096</mn><mo>=</mo><mn>2097152</mn></math> B，Mamba 页从 2,000,000 B pad 到 2,097,152 B，多出约 4.86%。</li>
+</ul>
+
+<h3 id="33-分组后各组块大小与-lcm-gcd">3.3 分组后：各组块大小，以及 LCM 与 GCD</h3>
+<p>混合模型分组时（§7），各组的页大小也要统一。页较小的普通注意力层，把 block_size 乘以页大小的整数比；除不尽时，非 MLA 层改为 pad 页；Mamba 层直接 pad 页；MLA 层只能按自身的对齐做行对齐（<code>vllm/v1/core/kv_cache_planning.py:331-394</code>）。因此，各组的 block_size 可以互不相同。</p>
+<p>随后要定出两个粒度（<code>vllm/v1/core/kv_cache_utils.py:803-900</code>）。“有效块大小”指一组的块实际覆盖的 token 数：按 DCP 分片（<code>dcp_sharded</code>）的组是 block_size × DCP 规模，其余组（如 Mamba 组）就是 block_size（<code>vllm/v1/core/kv_cache_utils.py:730-732</code>）。</p>
+<ul>
+<li><strong>只有一组时</strong>：两个粒度相等。该组按 DCP 分片时都是 <code>block_size × dcp</code>，否则是 <code>block_size</code>（<code>vllm/v1/core/kv_cache_utils.py:827-830</code>）。在启用前缀缓存或配置了 KV connector 时，把 <code>prefix_match_unit</code> 设成别的值会直接报错；两者都没启用时，这个设置被忽略（<code>vllm/v1/core/kv_cache_utils.py:831-845</code>）。</li>
+<li><strong>多组时的 <code>scheduler_block_size</code></strong>：调度器对齐 <code>num_computed_tokens</code> 用的粒度，取各组有效块大小的<strong>最小公倍数</strong>（<code>vllm/v1/core/kv_cache_utils.py:847-848</code>）。</li>
+<li><strong>多组时的 <code>hash_block_size</code></strong>：每隔多少 token 算一个前缀 hash，对应配置字段 <code>prefix_match_unit</code>。
+<ul>
+<li>前缀缓存和 KV connector 都没启用时，直接等于 <code>scheduler_block_size</code>；存在非 align 模式的 Mamba 组时也一样（<code>vllm/v1/core/kv_cache_utils.py:856-866</code>）。</li>
+<li>其余情况下取 <code>prefix_match_unit</code>；没设时，取参与前缀缓存的各组有效块大小的<strong>最大公约数</strong>。这些有效块大小都必须能被它整除，否则报错（<code>vllm/v1/core/kv_cache_utils.py:868-881</code>）。</li>
+</ul></li>
+</ul>
+<p>举例：假设两组都参与前缀缓存，有效块大小分别是 64 和 128，前缀缓存开启，则调度粒度是 128，hash 每 64 个 token 算一个。命中落在哪个粒度上，还要看是否启用了块内细粒度命中（§5.2）：启用时落在 <code>hash_block_size</code> 上，否则落在 <code>scheduler_block_size</code> 上（<code>vllm/v1/core/kv_cache_utils.py:903-926</code>）。本例没有 align 模式的 Mamba 组，所以命中只能是 128 的倍数。</p>
+<p>块大小直接决定短 prompt 能不能命中。块是 64 时，一个恰好 64 token 的 prompt 命中上界是 63（§5.3），凑不满一个完整块，所以命中 0。这个例子的完整推演见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#get_computed_blocks">请求源码 R6</a>。</p>
+
+<h2 id="4-三层结构与数据结构">4. 三层结构与数据结构</h2>
+<p>§1 的三层结构里，每一层都有自己的数据。这一节逐层说明：协调器有哪几种，每组的 manager 怎样选出来，以及 BlockPool 里一个块和空闲队列长什么样。</p>
+
+<h3 id="41-谁管什么">4.1 谁管什么</h3>
+<p><code>KVCacheCoordinator</code> 有三种，按配置选择（<code>vllm/v1/core/kv_cache_coordinator.py:973-1035</code>）：</p>
+<ul>
+<li>关闭前缀缓存时，用 <code>KVCacheCoordinatorNoPrefixCache</code>，组数任意，可以是 0。</li>
+<li>只有 1 组时，用 <code>UnitaryKVCacheCoordinator</code>，并断言 <code>hash_block_size == block_size</code>。</li>
+<li>2 组及以上时，用 <code>HybridKVCacheCoordinator</code>。</li>
+</ul>
+<p>三种协调器下，所有组都共用一个 <code>BlockPool</code>（<code>vllm/v1/core/kv_cache_coordinator.py:123-130</code>）；HiSparse 的 host pool 是例外。</p>
+<p>每组用哪个 <code>SingleTypeKVCacheManager</code> 子类，不是按 spec 类型映射，而是由层自己声明：层通过 <code>XxxManager.layer_config(spec, **params)</code> 生成 <code>KVCacheLayerConfig</code>，里面的 <code>manager_config</code> 写明了 manager 和参数（<code>vllm/v1/kv_cache_interface.py:168-185, 662-684</code>）。例如，MLA 层带 <code>sliding_window</code> 时声明 <code>SlidingWindowManager</code>，否则声明 <code>FullAttentionManager</code>（<code>vllm/model_executor/layers/attention/mla_attention.py:1641-1672</code>）。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>子类</th><th>用于</th><th>前缀缓存查找</th></tr></thead>
+<tbody>
+<tr><td><code>FullAttentionManager</code></td><td>全注意力</td><td>从左到右，遇到第一个未命中就停</td></tr>
+<tr><td><code>RSWAManager</code></td><td>继承 Full；释放的是中段而不是头部</td><td>—</td></tr>
+<tr><td><code>SlidingWindowManager</code></td><td>滑窗，包括带滑窗的 MLA</td><td>从右到左，要求窗口内块连续（§7.3）</td></tr>
+<tr><td><code>CircularBufferManager</code></td><td>环形缓冲</td><td>不参与前缀缓存</td></tr>
+<tr><td><code>ChunkedLocalAttentionManager</code></td><td>分块局部注意力</td><td>—</td></tr>
+<tr><td><code>MambaManager</code></td><td>Mamba 等状态层</td><td>从右到左，只要最后一个状态命中</td></tr>
+<tr><td><code>CrossAttentionManager</code></td><td>encoder-decoder 的交叉注意力</td><td>—</td></tr>
+<tr><td><code>SinkFullAttentionManager</code></td><td>带 sink 的全注意力</td><td>—</td></tr>
+<tr><td><code>HiSparseSourceManager</code> / <code>HiSparseHotManager</code> / <code>HiSparseResidentManager</code></td><td>HiSparse 稀疏注意力</td><td>—</td></tr>
+</tbody></table></div>
+<p>各子类定义在 <code>vllm/v1/core/single_type_kv_cache_manager.py</code> 第 848、1003、1054、1371、1497、1671、2434、2505、2517、2710、2826 行。表中标“—”的几类，只读了类签名和局部代码，没有逐行跟到底，本页不展开。</p>
+
+<h3 id="42-kvcacheblock空闲队列与-hash-表">4.2 <code>KVCacheBlock</code>、空闲队列与 hash 表</h3>
+<p><img src="../01-foundations/diagrams/d14-block-pool.svg" alt="vLLM BlockPool 数据结构" /></p>
+<p>一个物理块在调度器里由一个 <code>KVCacheBlock</code> 表示，它只是元数据，不含 KV 数据本身（<code>vllm/v1/core/kv_cache_utils.py:159-214</code>）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>字段</th><th>含义</th></tr></thead>
+<tbody>
+<tr><td><code>block_id</code></td><td>块号，0 到 <code>num_gpu_blocks − 1</code></td></tr>
+<tr><td><code>ref_cnt</code></td><td>有几个请求正在用它。决定能不能被拿去另作他用</td></tr>
+<tr><td><code>pool</code></td><td>指向所属 BlockPool 的弱引用。延迟释放的列表里可能混有不同 pool 的块</td></tr>
+<tr><td><code>block_hash</code></td><td>类型是 <code>BlockHashWithGroupId</code>：前缀 hash 后接 4 字节大端的组号。块被登记为缓存时才有。决定能不能被命中</td></tr>
+<tr><td><code>block_hash_num_tokens</code></td><td>这个 hash 覆盖到的前缀 token 数。满块就是块边界；块内细粒度条目可以停在块中间</td></tr>
+<tr><td><code>prev_free_block</code> / <code>next_free_block</code></td><td>空闲队列双向链表的指针，只由队列自己维护</td></tr>
+<tr><td><code>is_null</code></td><td>是否为 null 块</td></tr>
+</tbody></table></div>
+<p>BlockPool 里有三样东西。</p>
+<ul>
+<li><strong>空闲队列</strong> <code>FreeKVCacheBlockQueue</code>：手写的双向链表，带假头和假尾。<code>ref_cnt = 0</code> 的块都在里面，分配时从队首取。它提供 <code>popleft</code>、<code>popleft_n</code>、<code>remove</code>（O(1) 摘出中间任意块）、<code>append_n</code>、<code>prepend_n</code>（按传入顺序整体插到队首）等操作（<code>vllm/v1/core/kv_cache_utils.py:248-509</code>）。这个顺序同时就是淘汰顺序。</li>
+<li><strong>hash 表</strong> <code>cached_block_hash_to_block</code>：从“hash + 组号”查到块。它存的是块号，而且不去重：同一个 hash 可以对应多个块，重复项另放一处（<code>vllm/v1/core/block_pool.py:38-104</code>）。这样设计的好处是，请求的块表可以保持只追加，不必为了去重把已经分好的块换掉。</li>
+<li><strong>null 块</strong>：初始化时从队首取出的第一个块，标为 <code>is_null</code>（<code>vllm/v1/core/block_pool.py:164-165</code>）。它用来给不需要真实存储的位置占位，例如滑窗层窗口以外的部分；它的引用计数不维护，<code>free_blocks</code> 和 <code>touch</code> 都会跳过它。</li>
+</ul>
+<p>结合 §2.2 的别名机制看一个具体情形。假设模型分成 3 个 KV 组，每组 10 层；块号 7 当前分给了全注意力组，那么块号 7 对应的那份内存里，装的就是这 10 层在这 64 个 token 上的 KV。等它被释放、再分给滑窗组时，同一份内存装的就是滑窗组那 10 层的 KV。</p>
+
+<h3 id="43-blockpool-的其他入口">4.3 BlockPool 的其他入口</h3>
+<p>除了分配、命中、释放这三个基本操作（§6.1），BlockPool 还有几个入口，后面的小节会用到（<code>vllm/v1/core/block_pool.py:459-578, 663-679, 730-749, 841-901</code>）：</p>
+<ul>
+<li><code>unpin_blocks</code>：放到队尾，并挂一个“被复用时回调”的 watcher（§6.4）。</li>
+<li><code>evict_blocks</code>：connector 报告加载失败时，按块号把块移出前缀缓存（§6.4）。</li>
+<li><code>cache_partial_block</code> / <code>move_block_hashes</code>：块内细粒度命中（§5.2）。</li>
+<li><code>reset_prefix_cache</code>：清空整个前缀缓存（§6.4）。</li>
+<li><code>free_blocks</code> 遇到属于别的 pool 的块时，转交给那个 pool。</li>
+</ul>
+
+<h2 id="5-前缀-hash输入粒度与登记时机">5. 前缀 hash：输入、粒度与登记时机</h2>
+<p>前缀缓存能否命中，取决于两个请求在同一位置算出的 hash 是否相同，以及前一个请求是否已经把那个 hash 登记进表。所以要分开回答三件事：hash 里算进了什么，什么时候算，什么时候登记。</p>
+
+<h3 id="51-hash-的输入">5.1 hash 的输入</h3>
+<p>每 <code>hash_block_size</code> 个 token 算一个 hash，而且把前一块的 hash 也算进去，形成一条链（<code>vllm/v1/core/kv_cache_utils.py:697-727</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>h</mi><mi>i</mi></msub><mo>=</mo><mi>H</mi><mo stretchy="false">(</mo><msub><mi>h</mi><mrow><mi>i</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>,</mo><mspace width="0.3em"/><mtext>tuple(第 </mtext><mi>i</mi><mtext> 块的 token)</mtext><mo>,</mo><mspace width="0.3em"/><msub><mtext>extra</mtext><mi>i</mi></msub><mo stretchy="false">)</mo><mo>,</mo><mspace width="1em"/><msub><mi>h</mi><mn>0</mn></msub><mo>=</mo><mtext>NONE_HASH</mtext>
+</math>
+</div>
+<ul>
+<li><strong>hash 函数</strong>：配置字段 <code>prefix_caching_hash_algo</code>，默认 <code>"sha256"</code>，即先 pickle 序列化再算 SHA-256。可选 <code>sha256_cbor</code>（规范 CBOR 序列化，可跨语言复现）、<code>xxhash</code>、<code>xxhash_cbor</code>（<code>vllm/config/cache.py:270-285</code>）。</li>
+<li><strong>初始值 <code>NONE_HASH</code> 的种子</strong>：设了 <code>PYTHONHASHSEED</code> 就用它。否则，加密类算法用固定值 <code>"vllm-none-hash"</code>，不同进程天然一致；xxhash 类每个进程随机生成种子并打警告，这时跨进程、跨实例的 hash 对不上（<code>vllm/v1/core/kv_cache_utils.py:104-156</code>）。</li>
+<li><strong>额外 key</strong>（<code>extra_keys</code>）：把会改变 KV、却不体现在 token 上的因素也算进去（<code>vllm/v1/core/kv_cache_utils.py:512-624</code>）。
+<ul>
+<li>LoRA：<code>("lora", lora_name, lora_path)</code>。同一个 LoRA 名称改指向另一份 adapter 时，不会误复用。</li>
+<li>多模态：每个与本块相交的输入记一条 <code>("mm", identifier, 相对块首的 offset)</code>。</li>
+<li><code>cache_salt</code>：只加在第一块上，用来隔离租户。因为有链，第一块不同，后面就全部不同。</li>
+<li>以 prompt embeddings 输入时：按块计算 embedding 张量的 SHA-256。</li>
+</ul></li>
+<li><strong>查表键</strong>：hash 后面再拼 4 字节组号。同样的 token 在不同 KV 组里是不同的键。</li>
+</ul>
+<p>链式结构带来“只能复用连续前缀”的性质。看一个例子：块大小 64，prompt 200 个 token，能算出 3 个 hash，分别覆盖 token 0–63、64–127、128–191；剩下的 192–199 凑不满一块，没有 hash。另一条请求如果只有 token 70 不同，那么 h<sub>1</sub> 相同，h<sub>2</sub> 和 h<sub>3</sub> 都不同，最多命中 64 个 token。</p>
+
+<h3 id="52-什么时候算什么时候登记">5.2 什么时候算，什么时候登记</h3>
+<p><strong>算</strong>：请求创建时算一次。之后每追加 token，由 <code>update_block_hashes</code> 增量补算新凑满的块（<code>vllm/v1/request.py:300-303</code>；<code>vllm/v1/core/block_pool.py:218-219</code>）。参与计算的只有 <code>_all_token_ids</code>，即 prompt 加上已接受的输出（<code>vllm/v1/request.py:333-334</code>）；未验证的草稿 token 不在其中。</p>
+<p><strong>登记</strong>：<code>allocate_slots</code> 分配完块后，立刻调用（<code>vllm/v1/core/kv_cache_manager.py:636-645</code>）：</p>
+<pre><code class="language-text">coordinator.cache_blocks(request, min(total_computed + num_new_tokens, request.num_tokens))</code></pre>
+<p>这里有三点要注意：</p>
+<ul>
+<li>登记发生在本轮 forward 写入 KV <strong>之前</strong>，而不是 prefill 完成之后。同一步里另一条请求命中这些块时，本轮写入与对方 attention 的先后关系，依赖 MRV2 执行路径里“同层先写 KV、再算 attention”的顺序。这一点未核。</li>
+<li>上限截到 <code>request.num_tokens</code>，所以草稿 token 不会被登记。</li>
+<li>PD 分离中等待远端 KV 的请求，用 <code>delay_cache_blocks</code> 推迟登记（<code>vllm/v1/core/kv_cache_manager.py:631-634</code>）。</li>
+</ul>
+<p>登记的具体动作是：每组按自己的掩码，在 <code>cache_full_blocks</code> 里给块设 hash 并插入表；被掩掉的块不进表。传入的数字是累计上限，已经登记过的块不会重复处理（<code>vllm/v1/core/block_pool.py:238-240</code>）。滑窗组和 Mamba 组的掩码见 §7.4。</p>
+<p>代入投机解码的一步：块大小 64，<code>num_computed_tokens = 126</code>，<code>request.num_tokens = 127</code>。本轮调度 1 个真实 token 加 3 个草稿，<code>num_new_tokens = 4</code>。</p>
+<ul>
+<li>不截断时是 126 + 4 = 130，已经越过第 2 块的边界 128。</li>
+<li>截断后上限是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>130</mn><mo>,</mo><mn>127</mn><mo stretchy="false">)</mo><mo>=</mo><mn>127</mn></math>，累计能登记的满块只有 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mn>127</mn><mo>/</mo><mn>64</mn><mo>⌋</mo><mo>=</mo><mn>1</mn></math> 块。</li>
+</ul>
+<p>第 2 块虽然已经分了槽位、本轮也会写入草稿的 KV，但这一步不登记。草稿全被接受以后，<code>num_tokens</code> 越过 128，它才在之后某一步登记。</p>
+<p><strong>块内细粒度命中</strong>（partial hits）：<code>block_hash_num_tokens</code> 可以停在块中间，由 <code>cache_partial_block</code> 登记（<code>vllm/v1/core/block_pool.py:459-578</code>）。启用需要同时满足两个条件（<code>vllm/v1/core/kv_cache_utils.py:752-788</code>）：</p>
+<ol>
+<li>存在 align 模式的 Mamba 组，且该组块大小大于 <code>hash_block_size</code>（DCP &gt; 1 时为不小于）。</li>
+<li>其余可缓存组里，有效块大小不等于 <code>hash_block_size</code> 的，都必须支持细粒度查找（<code>supports_fine_grained_hash_lookup</code>）；否则关闭并告警。有效块大小正好等于 <code>hash_block_size</code> 的组不受这条约束。</li>
+</ol>
+<p>例如 Mamba 组块 512、全注意力组块 64、<code>hash_block_size</code> = 64 时，全注意力组不必支持细粒度查找。普通全注意力模型没有 Mamba 组，不走这条路。</p>
+
+<h3 id="53-命中上界最多复用到长度减-1">5.3 命中上界：最多复用到长度减 1</h3>
+<p>即使整个 prompt 都在缓存里，也至少要算最后一个 token，因为生成第一个输出 token 需要最后一个位置的 logits。命中上界由 <code>Request.get_max_cache_hit_length()</code> 统一给出（<code>vllm/v1/request.py:352-356</code>），取三者中的最小值：</p>
+<ul>
+<li><code>num_tokens − 1</code>；</li>
+<li>请求自身的 <code>prefix_cache_hit_limit</code>；</li>
+<li>调用方传入的上界。</li>
+</ul>
+<p><code>prefix_cache_hit_limit</code> 由采样或池化参数决定（<code>vllm/v1/request.py:364-377</code>），分三种情况：</p>
+<ul>
+<li>参数要求跳过前缀缓存读取时取 0，这时连本地查找都不做（<code>vllm/v1/core/kv_cache_manager.py:250-252</code>）。</li>
+<li>需要给 prompt 打分时（例如要求 prompt logprobs），取第一个要打分的位置。</li>
+<li>普通生成请求取 <code>None</code>，不参与比较。</li>
+</ul>
+<p>上界之后还要按命中粒度向下对齐。块大小 64 时：200 token 的 prompt 上界是 199，对齐到 192，命中 3 块；64 token 的 prompt 上界是 63，对齐到 0，一块也命中不了。源码注释也承认，这会让整块重算，而不只是重算最后一个 token（<code>vllm/v1/core/kv_cache_manager.py:317-323</code>）。开启投机解码时，上界还会因 lookahead hash 或 EAGLE 末块丢弃进一步缩短，见 §8。</p>
+
+<h2 id="6-分配释放淘汰抢占与-watermark">6. 分配、释放、淘汰、抢占与 watermark</h2>
+<p>块管理里最容易混淆的一点是：块“空闲”和块的“缓存失效”是两回事。请求结束后，装满并登记过的块默认被放到空闲队列末尾，但仍留在 hash 表里，下一个相同前缀的请求可以直接把它捡回来。只有这个块被重新分配出去时，它的缓存才真正失效。</p>
+
+<h3 id="61-四个基本操作">6.1 四个基本操作</h3>
 <div class="table-scroll"><table>
 <thead><tr><th>操作</th><th>函数</th><th>做了什么</th></tr></thead>
 <tbody>
-<tr><td>分配新块</td><td><code>get_new_blocks</code></td><td>从空闲队列<strong>左端</strong>取块；如果这个块还带着旧 hash，先调用 <code>_maybe_evict_cached_block</code> 把它从 hash 表删掉（这才是真正的淘汰）；然后 <code>ref_cnt = 1</code></td></tr>
-<tr><td>命中复用</td><td><code>touch</code></td><td>如果块的 <code>ref_cnt</code> 是 0（在空闲队列里），先把它从队列中取出；然后 <code>ref_cnt + 1</code>。多个请求共享同一个物理块，不拷贝</td></tr>
-<tr><td>登记缓存</td><td><code>cache_full_blocks</code></td><td>块装满后，给它设置 hash，加入 hash 表</td></tr>
-<tr><td>释放</td><td><code>free_blocks</code></td><td>请求的块按<strong>倒序</strong>传入，<code>ref_cnt - 1</code>。归零的块中，<strong>没有 hash 的放到左端</strong>（最先被复用）；<strong>有 hash 的默认放到右端</strong>（最后被复用），但调用方传 <code>evict_first=True</code> 时也放到左端（见 3.1）</td></tr>
+<tr><td>分配新块</td><td><code>get_new_blocks</code></td><td>从空闲队列<strong>队首</strong>取 n 块。块上若挂着 unpin 的 watcher，先回调。若块还带着 hash，调用 <code>_maybe_evict_cached_block</code> 删掉它的全部 hash 键（主键和块内细粒度键），并发出 <code>BlockRemoved</code> 事件，这一步才是真正的淘汰。最后 <code>ref_cnt = 1</code>（<code>vllm/v1/core/block_pool.py:681-772</code>）</td></tr>
+<tr><td>命中复用</td><td><code>touch</code></td><td>跳过 null 块。块的 <code>ref_cnt</code> 为 0 说明它在空闲队列里，先用 O(1) 的 <code>remove</code> 摘出来；然后 <code>ref_cnt + 1</code>。多个请求共享同一个物理块，不拷贝（<code>vllm/v1/core/block_pool.py:774-792</code>）</td></tr>
+<tr><td>登记缓存</td><td><code>cache_full_blocks</code></td><td>由 <code>allocate_slots</code> 经协调器调用，在本轮 forward 之前给满块设 hash 并插入表（§5.2）</td></tr>
+<tr><td>释放</td><td><code>free_blocks(ordered_blocks, evict_first=False)</code></td><td>调用方按<strong>倒序</strong>传入一个请求的块，每块 <code>ref_cnt − 1</code>。归零的块里：没有 hash、或未启用缓存、或 <code>evict_first=True</code> 的，用 <code>prepend_n</code> 放到队首；其余用 <code>append_n</code> 放到队尾（<code>vllm/v1/core/block_pool.py:798-839</code>）</td></tr>
 </tbody></table></div>
-<h3 id="31-为什么这样排顺序">3.1 为什么这样排顺序</h3>
-<ul>
-<li><strong>没有 hash 的块放左端</strong>：它们不可能被命中，留着没用，所以优先拿去复用；源码注释也提到这样对 GPU 局部性更好。关闭前缀缓存时，所有块都按这一条处理。</li>
-<li><strong>有 hash 的块默认放右端</strong>：越晚被拿走，越有机会被后来的请求命中，相当于 LRU。</li>
-<li><strong>倒序释放</strong>：一个请求靠后的块比靠前的块更难被别人共享，因为前缀越长越特殊。倒序放入右端后，靠后的块排得更靠左、先被淘汰，开头那几个通用块保留得更久。</li>
-</ul>
-<p>第二条有一个新前提：调用方没有要求“优先淘汰”。当前基线的签名是 <code>free_blocks(ordered_blocks, evict_first=False)</code>（<code>vllm/v1/core/block_pool.py:798-839</code>）。<code>evict_first=True</code> 的含义是“这些块的内容已经由别的层持有”。这时，引用归零的有 hash 块会和无 hash 块一起插到队首。它们仍留在 hash 表里、仍可被命中，只是成了最先被拿走的一批。</p>
-<p>当前基线有两个调用方：</p>
-<ul>
-<li>simple KV offload 的 lazy 模式：从 GPU 即将淘汰的一端挑块拷到 CPU，拷完后把这些 GPU 块放回这一端，也就是队首（<code>vllm/v1/simple_kv_offload/manager.py:1235-1241</code>）。</li>
-<li>UMBP connector：只传 <code>evict_first</code> 会把这些块排到从未缓存过的空块前面，空块还没用完，就先丢掉一份可命中的前缀。所以它先把队首连续的无 hash 块暂时取出，释放自己的块后，再把空块放回最前面。这样它的块成为“第一批被淘汰的已缓存块”（<code>vllm/distributed/kv_transfer/kv_connector/v1/umbp/scheduler.py:96-113</code>）。</li>
-</ul>
-<p>用第 4 节第 6 步的状态算一遍。B 结束前，空闲队列是 [3, 5, 6]；B 倒序释放 [4, 2, 1]。默认情况下，块 4 插到队首，块 2、1 追加到队尾，得到 [4, 3, 5, 6, 2, 1]。如果以 <code>evict_first=True</code> 释放，三个块按传入顺序整体插到队首，得到 [4, 2, 1, 3, 5, 6]。之后只要有请求要两个新块，拿走的就是 4 和 2，h2 随之被淘汰，后来的同前缀请求只能命中 h1。</p>
 
-<h2 id="4-一步步看全过程">4. 一步步看全过程</h2>
-<p>下面用 6 个块、每块 4 个 token 演示。点“下一步”或“自动播放”，也可以直接点下方说明跳到某一步。黄色框是这一步发生变化的块；绿色表示已登记 hash、可以被命中。</p>
+<h3 id="62-为什么这样排顺序">6.2 为什么这样排顺序</h3>
+<ul>
+<li><strong>没有 hash 的块放队首</strong>：它们不可能被命中，留着没用，所以最先拿去复用。源码注释还提到，这样后进先出地复用对 GPU 局部性更好（<code>vllm/v1/core/block_pool.py:826-829</code>）。关闭前缀缓存时，所有块都按这条处理。</li>
+<li><strong>有 hash 的块默认放队尾</strong>：越晚被拿走，越有机会被后来的请求命中，效果相当于 LRU。</li>
+<li><strong>倒序释放</strong>：一个请求靠后的块比靠前的块更难被别人共享，因为前缀越长越特殊。倒序追加到队尾后，靠后的块排得更靠前、先被淘汰，开头那几个通用块保留得更久。倒序由调用方保证（<code>vllm/v1/core/single_type_kv_cache_manager.py:698-706</code>）。</li>
+</ul>
+<p>第二条有个前提：调用方没有要求“优先淘汰”。<code>evict_first=True</code> 的含义是“这些块的内容已经由别的层持有”。这时，引用归零的有 hash 块和无 hash 块一起插到队首。它们仍留在 hash 表里、仍可被命中，只是成了最先被拿走的一批。当前基线有两个调用方：</p>
+<ul>
+<li>simple KV offload 的 lazy 模式：从 GPU 即将淘汰的一端挑块拷到 CPU，拷完后把这些 GPU 块放回这一端，也就是队首（<code>vllm/v1/simple_kv_offload/manager.py:1238-1241</code>）。</li>
+<li>UMBP connector：如果只传 <code>evict_first</code>，这些块会排到从未缓存过的空块前面，空块还没用完，就先丢掉一份可命中的前缀。所以它先把队首连续的无 hash 块暂时取出，释放自己的块后，再把空块放回最前面。这样它的块成为“第一批被淘汰的已缓存块”（<code>vllm/distributed/kv_transfer/kv_connector/v1/umbp/scheduler.py:96-113</code>）。</li>
+</ul>
+<p>用 §6.3 第 6 步的状态算一遍。B 结束前，空闲队列是 [3, 5, 6]，B 倒序释放 [4, 2, 1]。</p>
+<ul>
+<li>默认情况：块 4 插到队首，块 2、1 追加到队尾，得到 [4, 3, 5, 6, 2, 1]。</li>
+<li>以 <code>evict_first=True</code> 释放：三个块按传入顺序整体插到队首，得到 [4, 2, 1, 3, 5, 6]。之后只要有请求要两个新块，拿走的就是 4 和 2，h2 随之被淘汰，后来的同前缀请求只能命中 h1。</li>
+</ul>
+
+<h3 id="63-一步步看全过程">6.3 一步步看全过程</h3>
+<p>下面用 6 个块、每块 4 个 token 演示（为了便于手推，块远小于默认的 64）。点“下一步”或“自动播放”，也可以直接点下方说明跳到某一步。黄色框是这一步发生变化的块；绿色表示已登记 hash、可以被命中。</p>
 <figure class="stepper"><div class="stepper-stage">
 <div class="st-row" data-on="1"><span class="st-label">GPU 块（ref 计数）</span><span class="st-box free">块1<small>ref=0</small></span><span class="st-box free">块2<small>ref=0</small></span><span class="st-box free">块3<small>ref=0</small></span><span class="st-box free">块4<small>ref=0</small></span><span class="st-box free">块5<small>ref=0</small></span><span class="st-box free">块6<small>ref=0</small></span></div>
 <div class="st-row" data-on="1"><span class="st-label">空闲队列（左边先被拿走）</span><span class="st-box free">1</span><span class="st-box free">2</span><span class="st-box free">3</span><span class="st-box free">4</span><span class="st-box free">5</span><span class="st-box free">6</span></div>
@@ -207,7 +472,7 @@ h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
 </div><ol class="stepper-captions">
 <li>初始状态：6 个 GPU 块都在空闲队列里，hash 表为空。每块放 4 个 token。</li>
 <li>请求 A（10 个 token）到达，没有命中。get_new_blocks 从队列左端拿走块 1、2、3，ref 都变成 1。</li>
-<li>A 的 Prefill 完成。块 1、2 已经装满，cache_full_blocks 算出 h1 = hash(初始值, token 0–3)、h2 = hash(h1, token 4–7) 并登记到 hash 表；块 3 没满，不登记。</li>
+<li>同一次 allocate_slots 里，分配完块就调用 cache_blocks。块 1、2 的 8 个 token 都属于本轮要计算的 token，所以在本轮 forward 之前就登记了 h1、h2。h1 = hash(初始值, token 0–3)、h2 = hash(h1, token 4–7)，在请求创建时就已算好。块 3 只装 2 个 token，不登记。</li>
 <li>请求 B 的前 8 个 token 和 A 相同。查 hash 表命中 h1、h2，touch 让块 1、2 的 ref 变成 2（共享，不拷贝）；剩下的部分再分配新块 4。</li>
 <li>A 结束，按倒序释放 [3, 2, 1]。块 3 没有 hash，ref 归零后放到队列最左边（最先被复用）；块 1、2 还被 B 用着，ref 只减到 1。</li>
 <li>B 结束，按倒序释放 [4, 2, 1]。块 4 没有 hash，放到最左边；块 2、1 有 hash，ref 归零后按默认规则（<code>evict_first=False</code>）放到队列最右边。它们仍留在 hash 表里，随时可能被命中。</li>
@@ -215,31 +480,408 @@ h3 = hash(h2,     块 3 的 token, 额外 key)</code></pre>
 <li>换一种情况：如果没有 C，而是显存紧张、不断有新请求分配块。队列从左往右被拿走，块 2、1 最后才轮到；被拿走时 _maybe_evict_cached_block 把它们从 hash 表删掉，前缀缓存才真正失效。</li>
 </ol></figure>
 
-<h2 id="5-和外部缓存怎样衔接">5. 和外部缓存怎样衔接</h2>
-<p>接入 LMCache、Mooncake 等外部缓存时，调度器按以下顺序处理：</p>
-<ol>
-<li>先用本地 hash 表找出 GPU 上已经命中的块（<code>get_computed_blocks</code>）。</li>
-<li>再问 KV Connector：“本地命中之后，外部还能再提供多少 token？”（<code>get_num_new_matched_tokens</code>）。如果请求设置了 <code>prefix_cache_hit_limit</code>（例如要求 prompt logprobs，或参数要求跳过缓存读取），调度器会把这一步的结果置为 0。原因是 connector 的命中不受这个上限约束，所以这类请求最多只复用受该上限约束的本地前缀缓存；上限为 0 时连本地缓存也不读（<code>vllm/v1/request.py:358-362</code>；<code>vllm/v1/core/sched/scheduler.py:1149-1155</code>）。</li>
-<li>为外部命中的部分分配新的 GPU 块，由 worker 把数据加载进去。加载完成前，注意力计算不能使用这些块。</li>
-<li>请求结束或块装满时，Connector 可以把新产生的 KV 保存出去。</li>
-</ol>
-<p>所以外部缓存只补“本地没命中的那一段”。实验时要分开统计本地命中和外部命中，否则会把 APC 的收益算到外部缓存头上。详见<a href="implementations/vllm/integration.html">vLLM 外部 KV 接入</a>。</p>
+<h3 id="64-其他进出空闲队列的路径">6.4 其他进出空闲队列的路径</h3>
+<ul>
+<li><code>unpin_blocks(blocks, on_reuse)</code>：减引用；归零的块一律追加到队尾，不论有没有 hash，并登记一个 watcher。等 <code>get_new_blocks</code> 把这个块分出去时（或重置缓存时），watcher 被调用，通知原持有者“这块已经不能再读了”（<code>vllm/v1/core/block_pool.py:730-749</code>）。它用于“块已经不再被引用，但在被复用之前仍要保持可读”的场景。</li>
+<li><code>evict_blocks(block_ids)</code>：connector 报告某些块加载失败时调用。它只把这些块移出 hash 表，不改引用、不归还块（<code>vllm/v1/core/block_pool.py:841-859</code>）。加载失败的块因此不会被别的请求当成有效前缀命中。</li>
+<li><code>reset_prefix_cache()</code>：清空整个前缀缓存。前提是除 null 块外全部空闲，否则记警告并返回 False（<code>vllm/v1/core/block_pool.py:861-901</code>）。注释给出的用途是 RLHF 更新权重后让旧缓存失效，或者基准测试前重置。</li>
+</ul>
 
-<h2 id="6-常见问题">6. 常见问题</h2>
+<h3 id="65-watermark-与抢占">6.5 watermark 与抢占</h3>
+<p><strong>watermark</strong> 是准入预留，不是淘汰阈值。配置字段 <code>watermark</code> 默认 0.0，范围 [0, 1)（<code>vllm/config/scheduler.py:232-237</code>）。换算成块数是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mi>w</mi><mo>×</mo><msub><mi>N</mi><mtext>blocks</mtext></msub><mo>⌋</mo></math>（<code>vllm/v1/core/kv_cache_manager.py:206-209</code>）。它只在两个条件同时满足时生效：本步已经有请求被调度，且当前请求处于 WAITING 或 PREEMPTED 状态（<code>vllm/v1/core/kv_cache_manager.py:538-545</code>）。生效时，watermark 加在两道检查上：</p>
+<ul>
+<li><strong>整序列准入</strong>：<code>scheduler_reserve_full_isl</code> 默认 True（<code>vllm/config/scheduler.py:226-230</code>），要求整条序列放得下，而不只是第一个 chunk。检查条件是“整序列需要的块 + watermark ≤ 空闲块”（<code>vllm/v1/core/kv_cache_manager.py:551-568</code>）。</li>
+<li><strong>本步分配</strong>：条件是“本步需要的块 + watermark ≤ 空闲块 − 为在途序列保留的块”（<code>vllm/v1/core/kv_cache_manager.py:602-608</code>）。</li>
+</ul>
+<p>代入假设：5,120 块，watermark 0.01，得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mn>51.2</mn><mo>⌋</mo><mo>=</mo><mn>51</mn></math> 块。当本步已有请求被调度时，一个等待中的新请求要通过上面两道检查，各自都要在所需块之外多留出 51 块空闲；本步还没有调度任何请求时，watermark 不生效。正在运行的请求续分配块时，同样不受这 51 块限制。</p>
+<p><strong>抢占</strong>只做三件事（<code>vllm/v1/core/sched/scheduler.py:1814-1858, 3164-3180</code>）：</p>
+<ol>
+<li>释放块。如果某个在途 GPU step 可能还在写这些块，先把记账弹出、放进 <code>deferred_frees</code>，等安全后再释放；否则直接 <code>kv_cache_manager.free</code>。</li>
+<li>把 <code>num_computed_tokens</code> 置 0，清空 <code>spec_token_ids</code>，在途输出标为过期。</li>
+<li>把请求插回等待队列队首。</li>
+</ol>
+<p>这个基线里没有 swap 到 CPU 的路径，<code>vllm/engine/arg_utils.py</code> 中搜不到 <code>swap_space</code>，由此推出抢占只能重算（推导）。重算未必从零开始：有 hash 的块被释放到队尾，仍留在表里，请求恢复时可以再命中。例如被抢占的请求已有 1,000 个 token（假设），15 个满块都登记过；恢复前如果这些块没被别人拿走，命中上界 999 对齐到 960，只需重算 40 个 token。这同样是推导，未运行验证。</p>
+
+<h3 id="66-常见问题">6.6 常见问题</h3>
 <div class="table-scroll"><table>
 <thead><tr><th>问题</th><th>回答</th></tr></thead>
 <tbody>
-<tr><td>请求结束后显存为什么没降？</td><td>装满的块仍留在 hash 表里等待复用，看起来“占着”，但它们都在空闲队列里，随时可以分配给新请求，并不影响容量</td></tr>
+<tr><td>请求结束后显存为什么没降？</td><td>KV 显存在启动时就按块数一次性分配好，不随请求增减。装满的块留在 hash 表里等待复用，但它们都在空闲队列里，随时可以分给新请求。KV 使用率按 <code>1 − 空闲块 / (总块数 − 1)</code> 计（<code>vllm/v1/core/block_pool.py:912-923</code>），这些块算作空闲</td></tr>
 <tr><td>两个请求共享块，一个被抢占会怎样？</td><td>抢占只减少这个请求的引用；另一个请求还在用，块不会被回收</td></tr>
 <tr><td>命中率很高，为什么 TTFT 没降？</td><td>可能命中的是很短的前缀，或者命中的块很快被高并发挤出队列；也要看调度和排队是否才是瓶颈</td></tr>
-<tr><td>能不能写一个块已经被共享的块？</td><td>不能。只有 <code>ref_cnt = 1</code> 且还没登记 hash 的块才可以修改（<code>is_block_writable</code>），否则会破坏别人的数据</td></tr>
-<tr><td>多个进程能共享 GPU 前缀缓存吗？</td><td>GPU 块只属于一个引擎进程。跨进程、跨机器复用要靠外部缓存，而且各方的 hash 种子、额外 key 和布局必须一致</td></tr>
+<tr><td>能不能写一个已经被共享的块？</td><td>不能。只有非 null、<code>ref_cnt = 1</code> 且还没登记 hash 的块才能被唯一持有者修改（<code>is_block_writable</code>，<code>vllm/v1/core/block_pool.py:794-796</code>），否则会破坏别人的数据</td></tr>
+<tr><td>多个进程能共享 GPU 前缀缓存吗？</td><td>GPU 块只属于一个引擎进程。跨进程、跨机器复用要靠外部缓存，而且各方的 hash 算法、<code>NONE_HASH</code> 种子、额外 key 和布局都必须一致（§5.1）</td></tr>
 </tbody></table></div>
 
+<h2 id="7-混合模型分组页对齐与命中折叠">7. 混合模型：分组、页对齐与命中折叠</h2>
+<p>一个模型里同时有全注意力层和滑窗层，或者再加上 Mamba 层时，不同层对 KV 的需求不同。全注意力层要保留整个前缀，滑窗层只要最近一个窗口，状态层只要某个位置的状态快照。如果所有层用同一张块表，滑窗层就要陪着全注意力层保留全部历史，省不下显存。vLLM 的混合 KV 管理（Hybrid KV Cache Manager，下称 HMA）的做法是：把层分成若干 KV 组，每组一张块表，所有组共用一个 BlockPool。模型层面的原理见<a href="model-variants.html#33-复用规则不同">复杂模型 §3.3</a>和<a href="model-variants.html#43-存储上怎么做">§4.3</a>，本节只讲 vLLM 的实现。</p>
+
+<h3 id="71-哪些层能共用一张块表">7.1 哪些层能共用一张块表</h3>
+<p>分组的判据是“能否共享一张块表”：<code>manager_config</code> 相等，<code>(block_size, dcp_sharded)</code> 相同，并且 manager 本身同意这些层并排。spec 的类型名不是判据。<code>get_kv_cache_groups</code> 按以下顺序处理（<code>vllm/v1/core/kv_cache_planning.py:1043-1131</code>）：</p>
+<ol>
+<li>关闭 HMA 时，先把滑窗层和分块局部注意力层的 <code>manager_config</code> 提升为 <code>FullAttentionManager</code> 的配置。这只改变块的分配方式，计算仍按窗口进行（<code>vllm/v1/core/kv_cache_planning.py:687-742, 786-810</code>）。</li>
+<li>没有注意力层的模型返回空列表；HiSparse 走专用分组。</li>
+<li>所有层都能共享块表时，只有 1 组。</li>
+<li>hidden-state 层单独成组。</li>
+<li>block-outermost 布局且页大小不一时，走“混合页打包”（<code>_get_packed_kv_cache_groups</code>）。它只支持每种页大小 1:1 重复的模式，并挑选每组的重复次数来减少 padding；Mamba、环形缓冲这类状态桶按块容量拆分（<code>vllm/v1/core/kv_cache_planning.py:848-969</code>）。</li>
+<li>否则先统一页大小（§3.3）；统一失败时，只对“MLA + 滑窗”尝试一种全量分配的回退（<code>vllm/v1/core/kv_cache_planning.py:745-783</code>）。</li>
+<li>最后按统一页分组（<code>vllm/v1/core/kv_cache_planning.py:402-521</code>）。</li>
+</ol>
+<p>第 7 步具体是这样分的：</p>
+<ul>
+<li>先按能否共享块表分桶，组大小 <code>group_size</code> 取各桶中最少的层数。</li>
+<li>如果最多层数小于最少层数的 1.5 倍，改用最多层数。</li>
+<li>每个桶分成 ⌈层数 / group_size⌉ 组，第 i 组取 <code>layers[i::num_groups]</code>（隔层取，是为了在 PP 下少补 padding）。</li>
+<li>层数不足 <code>group_size</code> 的组相当于补了 padding 层，会打警告。</li>
+</ul>
+<p>代入两个假设模型：</p>
+<ul>
+<li>10 层全注意力 + 20 层滑窗：<code>group_size</code> = 10（20 ≥ 15），分成 1 个全注意力组和 2 个滑窗组，每组 10 层。</li>
+<li>12 层滑窗 + 13 层全注意力（源码注释举的 gpt-oss-20b 加 EAGLE 的例子）：13 &lt; 18，<code>group_size</code> = 13，滑窗组补 1 层，最多浪费 1/12 ≈ 8.33%。</li>
+</ul>
+<p>继续用第一个模型算容量账。假设参数同 §2.3：每层每块 256 KiB，所以每组 10 层的块是 2.5 MiB；可用 40 GiB 时共 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>40</mn><mo>×</mo><mn>1024</mn><mo>/</mo><mn>2.5</mn><mo>=</mo><mn>16384</mn></math> 块。一条 32,768 token 的请求，窗口 4,096：</p>
+<ul>
+<li>全注意力组要 512 块。</li>
+<li>每个滑窗组：处理完 prefill 后，窗口以下的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mo stretchy="false">(</mo><mn>32768</mn><mo>−</mo><mn>4095</mn><mo stretchy="false">)</mo><mo>/</mo><mn>64</mn><mo>⌋</mo><mo>=</mo><mn>448</mn></math> 块已释放（§7.4），只剩 64 块。</li>
+<li>合计 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>512</mn><mo>+</mo><mn>2</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>640</mn></math> 块，能同时容纳 ⌊16,383 / 640⌋ = 25 条这样的请求。</li>
+</ul>
+<p>这笔账是推导，按稳态计，没有计入 prefill 期间在途 token 多占的块。它也说明了 §2.2 的结论：对混合模型，<code>num_gpu_blocks × block_size</code> 并不等于 token 容量。</p>
+
+<h3 id="72-页大小怎样对齐">7.2 页大小怎样对齐</h3>
+<p>走统一页路径时，各组的“每块字节”必须相同，对齐规则见 §3.3。走混合页打包路径时，各组页大小可以不同，但必须使用 block-compact 布局；多组时还要求层维在块维内侧，否则报错（<code>vllm/v1/core/kv_cache_planning.py:549-580</code>）。布局的默认解析结果本页未核，所以不展开哪种模型会落到哪条路径。</p>
+
+<h3 id="73-跨组命中折叠">7.3 跨组命中折叠</h3>
+<p>多组各自查前缀缓存，命中长度可能不同。全注意力组可能命中 1,280 个 token，而滑窗组在 1,280 处凑不齐窗口所需的块。最终只能取所有组都接受的长度。<code>HybridKVCacheCoordinator.find_longest_cache_hit</code> 用迭代求不动点（<code>vllm/v1/core/kv_cache_coordinator.py:782-922</code>）：</p>
+<ol>
+<li>把可缓存的组合并成联合查找组，键是 <code>(manager_config, block_size, dcp_sharded, layout)</code>（<code>vllm/v1/kv_cache_interface.py:807-839</code>）。</li>
+<li>全注意力组排在最前，各组按对齐粒度查找。开启块内细粒度命中时用 <code>hash_block_size</code>，否则用 <code>scheduler_block_size</code>。</li>
+<li>任一组把候选长度压短，就从头再查一遍，直到所有组都接受同一长度。最简单的“1 个全注意力组 + 1 个其他组”只跑一轮。</li>
+<li>结束后，把全注意力组的块截到最终长度。</li>
+</ol>
+<p>各类 manager 的查找方向不同：</p>
+<ul>
+<li><strong>全注意力</strong>：从左到右，遇到第一个未命中就停（<code>vllm/v1/core/single_type_kv_cache_manager.py:852-941</code>）。</li>
+<li><strong>滑窗</strong>：从右到左找连续 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mo stretchy="false">(</mo><mi>w</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>/</mo><mi>b</mi><mo>⌉</mo></math> 块（需要 EAGLE 末块丢弃时再加 1），更早的位置用 null 块占位。窗口 4,096、块 64 时，要连续 64 块。如果找不够一整个窗口，但从第 0 块起有一段连续命中（整段命中本身还不到一个窗口），这段前缀仍算作命中（<code>vllm/v1/core/single_type_kv_cache_manager.py:1139-1248</code>，短前缀分支在 1224-1228）。</li>
+<li><strong>Mamba</strong>：从右到左，只要最后一个状态命中（<code>vllm/v1/core/single_type_kv_cache_manager.py:1777-1849</code>）。</li>
+</ul>
+<p>折叠会丢掉一部分信息：某组其实命中得更长。这个差值记为 <code>num_uncached_common_prefix_tokens</code>，<code>get_computed_blocks</code> 把它换算成 <code>shared_prefix_boundary</code> 并钉住（<code>vllm/v1/core/kv_cache_manager.py:340-349</code>）。用开头的数字示意：全注意力组命中 1,280，滑窗组最近一个可用边界是 1,024，最终命中 1,024；差值 256，钉住的边界是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1024</mn><mo>+</mo><mn>256</mn><mo>=</mo><mn>1280</mn></math>。钉住的作用见下一节。</p>
+
+<h3 id="74-滑窗组提前释放与稀疏登记">7.4 滑窗组：提前释放与稀疏登记</h3>
+<p><strong>提前释放</strong>。<code>allocate_slots</code> 在计算还要分配多少块之前，先调用 <code>remove_skipped_blocks</code>（<code>vllm/v1/core/kv_cache_manager.py:575-588</code>）。它的基准是“已处理完的 token 数”，即 <code>max(0, total_computed − num_in_flight_tokens)</code>：在途 step 的窗口仍可能读到乐观边界以下的块，被拒的草稿也可能把边界往回拉。具体规则是（<code>vllm/v1/core/single_type_kv_cache_manager.py:815-829, 1333-1368</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>n</mi><mtext>skip</mtext></msub><mo>=</mo><mo>max</mo><mo stretchy="false">(</mo><mn>0</mn><mo>,</mo><mspace width="0.3em"/><mi>n</mi><mo>−</mo><mi>w</mi><mo>+</mo><mn>1</mn><mo>−</mo><mi>r</mi><mo stretchy="false">)</mo><mo>,</mo><mspace width="1em"/><mtext>释放块数</mtext><mo>=</mo><mo>⌊</mo><msub><mi>n</mi><mtext>skip</mtext></msub><mo>/</mo><mi>b</mi><mo>⌋</mo>
+</math>
+</div>
+<p>其中 <var>n</var> 是已处理 token 数，<var>w</var> 是窗口，<var>r</var> 是投机解码要求的额外保留量 <code>extra_retained_tokens</code>（§8），<var>b</var> 是块大小。被释放的块从后往前替换成 null 块（<code>vllm/v1/core/single_type_kv_cache_manager.py:764-789</code>）。代入：<var>n</var> = 10,000，<var>w</var> = 4,096，<var>r</var> = 0，<var>b</var> = 64，得 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>n</mi><mtext>skip</mtext></msub><mo>=</mo><mn>5905</mn></math>，释放 ⌊5,905 / 64⌋ = 92 块。</p>
+<p><strong>准入上限</strong>。chunked prefill 期间，一个请求在滑窗组里最多持有（<code>vllm/v1/core/single_type_kv_cache_manager.py:1085-1111</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>N</mi><mtext>cap</mtext></msub><mo>=</mo><mrow><mo>⌈</mo><mfrac><mrow><mo>min</mo><mo stretchy="false">(</mo><mi>w</mi><mo>−</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo>+</mo><msub><mi>T</mi><mtext>flight</mtext></msub><mo>,</mo><mspace width="0.3em"/><msub><mi>L</mi><mtext>max</mtext></msub><mo stretchy="false">)</mo></mrow><mi>b</mi></mfrac><mo>⌉</mo></mrow><mo>+</mo><mn>1</mn>
+</math>
+</div>
+<p>在途 token 上限 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>T</mi><mtext>flight</mtext></msub><mo>=</mo><mtext>max_concurrent_batches</mtext><mo>×</mo><mtext>max_num_batched_tokens</mtext></math>（<code>vllm/config/vllm.py:569-577</code>）。末尾的 +1 是因为窗口不一定从块边界开始。代入：窗口 4,096，<code>max_num_batched_tokens</code> 8,192，异步调度且 PP = 1 时为 2 个并发批次，块 64。在途 16,384，<math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mn>20479</mn><mo>/</mo><mn>64</mn><mo>⌉</mo><mo>+</mo><mn>1</mn><mo>=</mo><mn>321</mn></math> 块，与 <code>max_model_len</code> 无关（只要它更大）。</p>
+<p><strong>稀疏登记</strong>。滑窗块在 <code>cache_full_blocks</code> 里由一个掩码决定是否登记 hash（<code>vllm/v1/core/block_pool.py:229-257</code>），掩码由配置字段 <code>prefix_cache_retention_interval</code> 控制。它只作用于滑窗组和 Mamba 组（<code>vllm/config/cache.py:286-292</code>；<code>vllm/v1/core/single_type_kv_cache_manager.py:1250-1331</code>；<code>vllm/v1/core/kv_cache_coordinator.py:30-89, 360-384</code>）：</p>
+<ul>
+<li><strong>默认 <code>0</code></strong>：只在“语义检查点”处登记，每处登记结尾的那一段窗口块。检查点有两类：
+<ul>
+<li>回放边界。不做 EAGLE 末块丢弃时（包括不开 EAGLE，或开了 EAGLE 但走 lookahead hash，见 §8），回放边界是 <code>num_prompt − max(1, L)</code>，<var>L</var> 是 lookahead token 数，不开 EAGLE 时为 0。做末块丢弃时另按调度块对齐，取两个位置（<code>vllm/v1/core/kv_cache_coordinator.py:62-89, 370-375</code>）。</li>
+<li><code>shared_prefix_boundary</code>。</li>
+</ul></li>
+<li><strong><code>None</code></strong>：每个对齐边界都登记，即稠密登记。</li>
+<li><strong>正数</strong>：额外按这个间隔周期性登记，必须是 <code>scheduler_block_size</code> 的倍数，否则报错（<code>vllm/v1/core/kv_cache_coordinator.py:54-59</code>）。</li>
+</ul>
+<p>默认值的后果由源码可以推出（未运行验证）。请求 A 的 prompt 有 10,000 个 token，滑窗组只在 prompt 末尾附近登记了窗口块。请求 B 只和 A 共享前 6,000 个 token：</p>
+<ol>
+<li>B 的全注意力组能命中 5,952 个 token。</li>
+<li>B 的滑窗组在 5,952 处找不到连续窗口块，折叠后命中很短，B 基本要重算。</li>
+<li>差值被记成 <code>shared_prefix_boundary</code>，B 自己的滑窗块会在这个交汇点登记。</li>
+<li>第三个共享这 6,000 token 的请求 C，就能命中到 5,952。</li>
+</ol>
+<p>换句话说，默认设置用“第一次分叉时重算一次”换取“不为每个块都登记滑窗 hash”。DeepSeek-V4.1 还有一个专用开关 <code>swa_bounded_replay</code>（默认 True）：它的滑窗 KV 完全不进前缀缓存，命中后重算最后一个窗口（<code>vllm/config/cache.py:381-386</code>）。</p>
+
+<h3 id="75-hma-开关与-connector">7.5 HMA 开关与 connector</h3>
+<p>HMA 由配置字段 <code>disable_hybrid_kv_cache_manager</code> 控制，默认 <code>None</code>，即自动判定，结果多为开启（<code>vllm/config/scheduler.py:218-224</code>）。判定逻辑在 <code>vllm/config/vllm.py:2175-2256</code>：</p>
+<ul>
+<li>以下情况视为“需要关闭”：平台不支持；分块局部注意力与使用目标隐状态的投机方法（如 EAGLE）同时使用；使用分块局部注意力，但没设 <code>VLLM_ALLOW_CHUNKED_LOCAL_ATTN_WITH_HYBRID_KV_CACHE</code>（<code>vllm/config/vllm.py:2184-2207</code>）。</li>
+<li>用户没表态、而 connector 不支持 HMA（<code>KVConnectorFactory.supports_hma_config</code>）时，自动关闭并告警，不报错（<code>vllm/config/vllm.py:2209-2232</code>）。</li>
+<li>用户显式要求开启、而条件要求关闭时，抛 <code>ValueError</code>（<code>vllm/config/vllm.py:2233-2242</code>）。</li>
+<li>HiSparse 必须开启 HMA（<code>vllm/config/vllm.py:2248-2256</code>）。</li>
+<li>这一段判定里没有 KV events 相关的条件；其他位置没有全量检索。</li>
+</ul>
+<p>关闭 HMA 的代价可以按 §7.1 的模型算一遍（推导）。30 层全部按全注意力分配，合成 1 组，每块 7.5 MiB，40 GiB 只有 5,461 块；每条 32,768 token 的请求要 512 块，只能同时容纳 10 条，而开启时是 25 条。</p>
+<p>含 Mamba 的混合模型（同时有注意力层和 Mamba 层，如 Jamba、Bamba）更麻烦：关闭 HMA 后，Mamba 层无法提升成全注意力，分组会抛出 “Failed to promote local KV cache specs to one unified type.”（<code>vllm/v1/core/kv_cache_planning.py:739-740</code>；推导，未运行）。自动关闭时的告警原文也写明，这类模型没有 HMA 会启动失败（<code>vllm/config/vllm.py:2218-2229</code>）。纯 Mamba 模型不受影响：所有层本来就能共用一张块表，提升函数开头就直接返回（<code>vllm/v1/core/kv_cache_planning.py:701-702</code>）。</p>
+<p>connector 是否支持 HMA，要看实际加载的是哪个实现。名字 <code>LMCacheMPConnector</code> 优先解析为 lmcache 包里的外部实现；导入失败或设了 <code>LMCACHE_USE_UPSTREAM_MP</code> 时，才回退到 vLLM 内置的 <code>LMCacheMPConnectorUpstream</code>。后者只继承 <code>KVConnectorBase_V1</code>，不支持 HMA；收到多于一组的块号时，<code>reformat_block_ids</code> 抛错（<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:70-83, 458, 1192-1218</code>）。</p>
+<p>结合上一段可以推出（推导）：对同时有注意力层和 Mamba 层的混合模型，内置回退版在 HMA 开或关两种情况下都用不了。HMA 开时有多个 KV 组，回退版拒绝；HMA 关时分组本身就失败。纯 Mamba 模型只有一组，不会触发回退版的多组报错。外部实现是否支持 HMA 不在本基线范围内。回退版构造参数的另一处不匹配，见<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html#source-evidence">LMCache + Mooncake 联合链路的 C01</a>。</p>
+
+<h2 id="8-投机解码怎样占块回退和影响缓存">8. 投机解码怎样占块、回退和影响缓存</h2>
+<p>EAGLE、MTP 这类投机解码每步除了 1 个真实 token，还要算 k 个草稿 token 的 KV；草稿可能被拒；草稿模型（drafter）自己也有 KV 层。这一节回答三件事：草稿占不占块，被拒后块怎么办，它对前缀缓存有什么影响。</p>
+<p><strong>槽位</strong>。<code>allocate_slots</code> 的 <code>num_new_tokens</code> 已经包含待验证的草稿，另加 drafter 需要的 <code>num_lookahead_tokens</code>（<code>vllm/v1/core/kv_cache_manager.py:570-573</code>）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+<msub><mi>n</mi><mtext>slot</mtext></msub><mo>=</mo><mo>min</mo><mo stretchy="false">(</mo><msub><mi>n</mi><mtext>computed</mtext></msub><mo>+</mo><msub><mi>n</mi><mtext>new</mtext></msub><mo>+</mo><msub><mi>n</mi><mtext>lookahead</mtext></msub><mo>,</mo><mspace width="0.3em"/><msub><mi>L</mi><mtext>max</mtext></msub><mo stretchy="false">)</mo>
+</math>
+</div>
+<p><code>num_lookahead_tokens</code> 统一从 <code>vllm_config.num_lookahead_tokens</code> 读，具体值由 speculator 决定（<code>vllm/config/vllm.py:618-631</code>）；各方法下的取值本页未核，下面的数字只是示意。块 64，已计算 130 个 token，本步 1 个真实 token 加 3 个草稿，lookahead 取 3。需要 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mo stretchy="false">(</mo><mn>130</mn><mo>+</mo><mn>4</mn><mo>+</mo><mn>3</mn><mo stretchy="false">)</mo><mo>/</mo><mn>64</mn><mo>⌉</mo><mo>=</mo><mn>3</mn></math> 块。</p>
+<p><strong>回退不还块</strong>。验证后，<code>num_computed_tokens</code> 减去被拒的草稿数（<code>vllm/v1/core/sched/scheduler.py:2344-2368</code>），块不归还。下一步所需块数可能小于已有块数，<code>get_num_blocks_to_allocate</code> 取 max(·, 0)，什么也不释放（<code>vllm/v1/core/single_type_kv_cache_manager.py:335-341</code>）。上例 3 个草稿全被拒时，<code>num_computed_tokens</code> 回到 131，3 块原样保留，下一步通常不用新分配。</p>
+<p><strong>draft 层与目标层同池</strong>。draft 层是独立的 KV 层，<code>KVCacheLayerConfig.is_draft</code> 标记它属于草稿模型，但这个字段不参与相等比较，所以不影响分组（<code>vllm/v1/kv_cache_interface.py:669-671</code>）。draft 层按自己的 manager 配置进入 KV 组，可能和同类的目标层同组，所有组共用一个 BlockPool。对 EAGLE 类方法，含 draft 层的组被标为 <code>is_eagle_group</code>（<code>vllm/v1/core/kv_cache_planning.py:1626-1633</code>）。走 lookahead hash 时，这些组仍带标记，但没有组执行末块丢弃（<code>vllm/v1/core/kv_cache_coordinator.py:132-140</code>）。draft 层通常和目标层用同一类 manager，例如 Full，因此持有的是整个序列，而不是只有 k 个 token（推导）。</p>
+<p><strong>滑窗组的额外保留</strong>。多模块 MTP 可能重新 prefill 末尾的 <code>num_spec_prefill − 1</code> 个 token，所以滑窗组把窗口尾沿延长 <code>extra_retained_tokens</code>，即 §7.4 公式里的 <var>r</var>（<code>vllm/v1/core/single_type_kv_cache_manager.py:1058-1063</code>）。协调器也不把末尾那几个 token 视为已定稿，登记时先扣掉它们（<code>vllm/v1/core/kv_cache_coordinator.py:121, 352-358</code>）。</p>
+<p><strong>对前缀缓存的影响</strong>。登记上限截到 <code>request.num_tokens</code>，未验证的草稿不会进 hash（§5.2）。但还有一个更隐蔽的问题：EAGLE 类 drafter 在某位置的 KV，由该位置的隐状态和<strong>下一个</strong> token 共同算出（<code>vllm/config/speculative.py:2126-2133</code>）。所以一个块最后一个位置的 draft KV，依赖块之后的 token，而普通块 hash 没有覆盖这个 token。vLLM 有两种处理办法：</p>
+<ul>
+<li><strong>EAGLE 末块丢弃</strong>：命中后丢掉最后一块，让 drafter 重算这一块（<code>vllm/v1/core/kv_cache_coordinator.py:142-162</code>）。只对 EAGLE、EAGLE3、MTP 生效，DFlash、DSpark 不需要（<code>vllm/config/speculative.py:2126-2137</code>）。</li>
+<li><strong>lookahead hash</strong>（默认）：让每块的 hash 额外覆盖块之后的 L 个 token，即 <code>extra_keys = (E, *后续 L 个 token)</code>，而且这 L 个 token 出现之后才生成这块的 hash（<code>vllm/v1/core/kv_cache_utils.py:942-994</code>）。前缀缓存开启、且没有 connector 或 connector 支持时，<code>num_hash_lookahead_tokens</code> 取 <code>num_prefill_lookahead_tokens</code>，调度器随之不再做末块丢弃（<code>vllm/config/vllm.py:650-671</code>；<code>vllm/v1/core/sched/scheduler.py:344-347</code>）。</li>
+</ul>
+<p>两种办法的命中长度可以手推比较（推导，未运行验证）。块 64，假设 L = 3，第二条请求带着和第一条相同的 200 token prompt：</p>
+<ul>
+<li>lookahead hash：第二条请求创建时能为结尾 ≤ 200 − 3 = 197 的块生成 hash，即 64、128、192 三块；命中上界 199 对齐到 192，命中 3 块。</li>
+<li>末块丢弃：先命中 192，再丢最后一块，得 128。</li>
+<li>如果 prompt 是 194 token：lookahead 只能为结尾 ≤ 191 的块生成 hash，命中 128，和末块丢弃一样。</li>
+</ul>
+<p>只有当 prompt 末尾越过块边界至少 L 个 token 时，lookahead 才多保住一块。</p>
+<p>相关约束和开关：</p>
+<ul>
+<li>多模块 MTP 加前缀缓存，要求 <code>scheduler_block_size ≥ num_speculative_tokens</code>（<code>vllm/v1/core/kv_cache_coordinator.py:153-162</code>）。</li>
+<li><code>disable_eagle_block_drop</code> 和 <code>disable_lookahead_block_hashes</code> 默认都是 False（<code>vllm/config/speculative.py:572-582</code>）。</li>
+<li>lookahead hash 改变了 hash 的内容，所以共享同一 KV 存储的各引擎、以及 KV 事件的外部消费者，必须使用相同的 <code>disable_lookahead_block_hashes</code> 设置，否则彼此的 hash 对不上。</li>
+</ul>
+
+<h2 id="9-mla-在-tp-dcp-下存几份">9. MLA 在 TP / DCP 下存几份</h2>
+<p>普通 GQA 模型把 TP 从 1 加到 8，每卡的 KV head 数随之除以 8，每卡 KV 占用也减到约 1/8。MLA 模型却不变。原因在 MLA 的 KV 规格：每个 token 只存一个所有 head 共用的 latent 向量，加一小段 RoPE key，无法按 head 切开。在 vLLM 里，MLA 层的 spec 是 <code>head_size = kv_lora_rank + qk_rope_head_dim</code>、<code>num_kv_heads = 1</code>、<code>max_tp_shards = 1</code>、<code>head_size_v = 0</code>（<code>vllm/model_executor/layers/attention/mla_attention.py:495, 501, 1641-1672</code>；<code>vllm/v1/kv_cache_interface.py:519-538</code>）。</p>
+<ul>
+<li><strong>DCP = 1（默认）</strong>：每个 TP rank 都存完整的 latent，副本数 <code>kv_tp_replicas = tp_size</code>。TP 不减少每个 rank 的 KV。</li>
+<li><strong>DCP &gt; 1</strong>：解码上下文并行（decode context parallel，DCP）把 KV 按 token 在 DCP 各 rank 之间交错分片，DCP 复用 TP 的 rank。<code>AttentionSpec.dcp_sharded</code> 默认 True，此时副本数记为 1（<code>vllm/v1/kv_cache_interface.py:456-460</code>）。一个块覆盖 <code>block_size × dcp</code> 个 token（<code>vllm/v1/core/kv_cache_utils.py:730-732</code>），每请求的最大块数按 <code>cdiv(max_model_len, dcp)</code> 个 token 计（<code>vllm/v1/core/single_type_kv_cache_manager.py:133-136</code>）。</li>
+</ul>
+<p>DCP 的适用条件：</p>
+<ul>
+<li>没有 PCP 时要求 <code>tp % dcp == 0</code>。</li>
+<li>参数是 <code>decode_context_parallel_size</code>（默认 1）和 <code>cp_kv_cache_interleave_size</code>（默认 1，block_size 必须能被它整除）（<code>vllm/config/parallel.py:454-457, 488-498, 662-667</code>）。</li>
+<li>滑窗和 Mamba 组不支持 DCP 分片（<code>vllm/v1/core/single_type_kv_cache_manager.py:1121-1124, 1169-1170, 1790-1791</code>）。</li>
+<li>混合模型开 DCP 时，只允许全注意力组、Mamba 组和复制型 draft 组（<code>vllm/v1/core/kv_cache_coordinator.py:667-682</code>）。</li>
+</ul>
+<p>按 DeepSeek-V3 的形状算字节账（61 层、每 token 576 维，推导）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>KV dtype</th><th>每层每 token</th><th>block 64 的每层页</th><th>61 层每块</th></tr></thead>
+<tbody>
+<tr><td>BF16</td><td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>576</mn><mo>×</mo><mn>2</mn><mo>=</mo><mn>1152</mn></math> B</td><td>73,728 B = 72 KiB</td><td>4,497,408 B ≈ 4.29 MiB</td></tr>
+<tr><td><code>fp8_ds_mla</code></td><td>656 B（NoPE、RoPE 与 scale 打包，<code>vllm/v1/kv_cache_interface.py:32</code>）</td><td>41,984 B = 41 KiB</td><td>2,561,024 B ≈ 2.44 MiB</td></tr>
+<tr><td><code>nvfp4_ds_mla</code></td><td>352 B</td><td>—</td><td>—</td></tr>
+<tr><td>普通 <code>fp8</code></td><td>576 B（推导）</td><td>—</td><td>—</td></tr>
+</tbody></table></div>
+<p>代入假设：TP8，BF16，block 64，每个 rank 可用 40 GiB。每 rank 块数 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mn>42949672960</mn><mo>/</mo><mn>4497408</mn><mo>⌋</mo><mo>=</mo><mn>9549</mn></math>，扣掉 null 块剩 9,548。</p>
+<ul>
+<li>DCP = 1：8 个 rank 存的是同一份内容，整个引擎的 token 容量是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>9548</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>611072</mn></math>。一条 131,072 token 的请求在每个 rank 上都占 2,048 块。</li>
+<li>DCP = 8：每块覆盖 512 个 token，容量变成 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>9548</mn><mo>×</mo><mn>512</mn><mo>=</mo><mn>4888576</mn></math>，同一条请求每 rank 只占 256 块。</li>
+</ul>
+<p>这个模型在本基线下实际选用哪个 MLA 后端、哪种 KV dtype 没有核实。选 CUTLASS-MLA 时块是 128（§3.1），用 <code>fp8_ds_mla</code> 时每层每 token 是 656 B。代入时要先确认这两项。DCP = 1 时 8 份副本对原生 offload 的影响见 §10.2，模型层面的解释见<a href="model-variants.html#23-tp-下的特殊之处">复杂模型 §2.3</a>。</p>
+
+<h2 id="10-下沉与执行原生-offload-与-cuda-graph-下的块表">10. 下沉与执行：原生 offload 与 CUDA Graph 下的块表</h2>
+<p>前面九节只管 GPU 上的块。这一节看块管理和两个外部环节怎样衔接：一是 GPU 之外的 KV（外部命中和原生 CPU 下沉），二是 GPU 执行时块表怎样以固定地址交给 CUDA Graph。</p>
+
+<h3 id="101-本地命中与外部命中的先后">10.1 本地命中与外部命中的先后</h3>
+<p>接入外部缓存时，调度器按固定顺序处理：</p>
+<ol>
+<li>先用本地 hash 表找出 GPU 上已经命中的块（<code>get_computed_blocks</code>）。</li>
+<li>再问 KV connector：本地命中之后，外部还能再补多少 token（<code>get_num_new_matched_tokens</code>）。请求设了 <code>prefix_cache_hit_limit</code> 时，<code>skip_reading_external_kv</code> 为真，这一步的结果被置为 0（<code>vllm/v1/request.py:358-362</code>；<code>vllm/v1/core/sched/scheduler.py:1149-1155</code>）。原因是 connector 的命中不受这个上限约束，所以这类请求最多只复用受上限约束的本地缓存。</li>
+<li>为外部命中的部分分配新块，由 worker 加载数据。加载完成之前，attention 不能使用这些块。</li>
+</ol>
+<p>所以外部缓存只补“本地没命中的那一段”。做实验时要分开统计本地命中和外部命中，否则会把本地前缀缓存的收益算到外部缓存头上。“命中”“加载完成”“可以释放”三步各由哪个完成事件决定，见<a href="implementations/vllm/integration.html#10-mooncake-store">vLLM 外部 KV 接入 §10</a>。</p>
+
+<h3 id="102-原生-offload">10.2 原生 offload</h3>
+<p>原生下沉是 vLLM 自带的 GPU → CPU 下沉，用 vLLM 自己的块 hash 作键，不需要外部进程。配置字段 <code>kv_offloading_size</code>（单位 GiB；TP &gt; 1 时是所有 rank 的总和）一旦设置就启用，后端由 <code>kv_offloading_backend</code> 选择（<code>vllm/config/cache.py:412-421</code>；<code>vllm/config/vllm.py:1092-1126</code>）：</p>
+<ul>
+<li><code>native</code>（默认）：connector 设为 <code>OffloadingConnector</code>；<code>VLLM_USE_SIMPLE_KV_OFFLOAD=1</code> 时改为 <code>SimpleCPUOffloadConnector</code>。同时写入 <code>cpu_bytes_to_use = size × 2³⁰</code>。</li>
+<li><code>lmcache</code>：connector 设为 <code>LMCacheMPConnector</code>，容量由 LMCache server 管理，不传递 size。</li>
+<li>两种情况下 <code>kv_role</code> 都是 <code>"kv_both"</code>。</li>
+</ul>
+<p>原生 offload 分三方：</p>
+<ul>
+<li>调度侧的 <code>OffloadingManager</code>。<code>lookup</code> 返回 MISS、HIT、HIT_PENDING 或 RETRY 之一。读取走 <code>prepare_load</code>（加引用，防止被淘汰）→ <code>complete_load</code>；写入走 <code>prepare_store</code>（可能淘汰别的块）→ <code>complete_store(success)</code>（<code>vllm/v1/kv_offload/base.py:324-546</code>）。</li>
+<li>worker 侧的 <code>OffloadingWorker</code>：<code>submit_store</code>、<code>submit_load</code>、<code>get_finished</code>、<code>wait</code>（<code>vllm/v1/kv_offload/base.py:734-766</code>）。</li>
+<li>键 <code>OffloadKey</code>：块 hash 加 4 字节组号（<code>vllm/v1/kv_offload/base.py:33-51</code>）。</li>
+</ul>
+<p>CPU 后端以 chunk 为单位存放，有关参数：</p>
+<ul>
+<li>一个 chunk 是 <code>blocks_per_chunk</code> 个 GPU 块，默认 1。也可以用 <code>block_size</code> 按 token 数指定，但必须是 GPU 块的整数倍，且所有组块大小相同（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py:106-143</code>）。</li>
+<li>每 chunk 字节 = 每 worker 每块 KV 字节 × 副本数 × <code>blocks_per_chunk</code>，再按 <code>mmap.PAGESIZE</code> 向上取整。</li>
+<li>chunk 数 = <code>cpu_bytes_to_use</code> // 每 chunk 字节。</li>
+</ul>
+<p>（<code>vllm/v1/kv_offload/cpu/spec.py:105-129</code>；<code>vllm/v1/kv_offload/cpu/shared_offload_region.py:110</code>）</p>
+<p>副本数通常等于 world_size。只有 <code>replicated_layout</code> 为真时才只存 1 份，这要求以下条件同时满足（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py:175-188</code>；<code>vllm/v1/kv_offload/cpu/spec.py:109, 175-180</code>）：</p>
+<ul>
+<li>纯 MLA，且 <code>kv_tp_replicas == tp</code>；</li>
+<li><code>tp &gt; 1</code>，PP、PCP、DCP 都为 1，world_size 等于 TP（只有 TP）；</li>
+<li>mp executor，单机；</li>
+<li>使用共享内存区域（<code>_uses_shared_region</code>，即 CUDA 非 ROCm 平台或 XPU）。</li>
+</ul>
+<p>代入两个例子（假设页大小 4 KiB，推导）：</p>
+<ul>
+<li>§2.3 的 GQA 模型，TP1，每块 8 MiB，<code>kv_offloading_size</code> = 64：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>64</mn><mo>×</mo><msup><mn>2</mn><mn>30</mn></msup><mo>/</mo><mn>8</mn><mtext> MiB</mtext><mo>=</mo><mn>8192</mn></math> 个 chunk。</li>
+<li>§9 的 MLA 模型，TP8、DCP1、BF16，同样 64 GiB：
+<ul>
+<li>满足 <code>replicated_layout</code> 时，每 chunk 4,497,408 B，共 15,279 个 chunk。</li>
+<li>不满足时（例如跨机），每 chunk 要存 8 份，即 35,979,264 B，只有 1,909 个 chunk。</li>
+</ul></li>
+</ul>
+<p>写入和读取的语义：</p>
+<ul>
+<li><strong>淘汰与准入</strong>：<code>eviction_policy</code> 默认 <code>lru</code>，可选 <code>arc</code>，也支持外部策略模块（<code>vllm/v1/kv_offload/cpu/spec.py:141-144</code>；<code>vllm/v1/kv_offload/cpu/policies/factory.py:85-91</code>）。<code>store_threshold</code> 默认 0；取值小于 2 时不过滤，大于等于 2 时，一个 chunk 被提供至少这么多次才入库（<code>vllm/v1/kv_offload/cpu/spec.py:155-162</code>；<code>vllm/v1/kv_offload/cpu/manager.py:283-306</code>）。</li>
+<li><strong>写入时机</strong>：两种触发。<code>StoreTrigger.ON_COMPUTE</code> 是 chunk 一算完就急切下沉；<code>ON_HANDOFF</code> 是状态块即将被复用时下沉。默认 <code>offload_prompt_only = True</code>，只下沉 prompt 的块（<code>vllm/v1/kv_offload/base.py:164-171, 802-808</code>）。所以原生 offload 不是“抢占时把 KV 卸到 CPU”：抢占仍按 §6.5 释放。</li>
+<li><strong>写入完成</strong>：所有 worker 都上报后，才调用 <code>complete_store(success)</code>；失败的块被丢弃、不发布。发布之前，<code>lookup</code> 返回 HIT_PENDING，数据还不能加载（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:1482-1524</code>；<code>vllm/v1/kv_offload/cpu/manager.py:211-217</code>）。</li>
+<li><strong>读取</strong>：<code>sync_load_budget_bytes</code> 默认 0，所以有命中就走异步加载。加载失败的请求标为 <code>load_failed</code>，此后不再从下沉层加载（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:916-1012, 1526-1534</code>）。</li>
+<li><strong>释放 GPU 源块</strong>：<code>request_finished</code> 返回 False，不推迟释放。connector 改为登记“延迟 fence”：如果一个仍有在途 store 的 GPU 块在后续 step 被重新分配，就把对应的 job 放进 <code>jobs_to_flush</code>，由 worker 先等它完成（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:1368-1391, 1577-1630</code>）。</li>
+</ul>
+<p>和 LMCache 的分工：原生 offload 只管本机 CPU（以及 <code>vllm/v1/kv_offload/tiering/</code> 里的多级后端），以 chunk 和组为单位；LMCache 走 <code>LMCacheMPConnector</code>，容量和跨实例共享由外部进程管理。<code>vllm/v1/kv_offload/tiering/</code> 里 fs、obj、p2p 等后端的层间提升与降级语义本页未读；整个下沉链路的通用视角见<a href="../04-storage/tiered-offload.html">KV 分层卸载</a>。</p>
+
+<h3 id="103-cuda-graph-下的块表与-slot-mapping">10.3 CUDA Graph 下的块表与 slot mapping</h3>
+<p>CUDA Graph 回放时，kernel 读写的张量地址必须和捕获时相同；每轮的块表和 slot mapping 却都在变。解决办法是：用持久的 GPU 缓冲承载它们，每轮只改内容，不换地址。</p>
+<p><strong>模式</strong>。默认优化级别 O2 对应 <code>FULL_AND_PIECEWISE</code>：纯 decode 批用整图（FULL），prefill 或混合批用分段图（PIECEWISE）。O1 对应 <code>PIECEWISE</code>，<code>enforce_eager</code> 对应 <code>NONE</code>（<code>vllm/config/vllm.py:304-366, 465</code>；<code>vllm/config/compilation.py:137-160, 700-725</code>）。后端支持不足时自动降级（<code>vllm/config/compilation.py:1553-1630</code>）：</p>
+<ul>
+<li>混合批要用 FULL，需要后端支持级别为 ALWAYS。</li>
+<li>投机 decode（每请求一次多于 1 个 query token）要用 FULL，至少需要 UNIFORM_BATCH。</li>
+<li>达不到时退到 PIECEWISE 或 NONE；后端是 NEVER 而用户又硬要混合批 FULL 时报错。</li>
+</ul>
+<div class="table-scroll"><table>
+<thead><tr><th>后端</th><th>CUDA Graph 支持级别</th><th>位置</th></tr></thead>
+<tbody>
+<tr><td>FlashAttention</td><td>FA3、FA4 或 XPU 上为 ALWAYS，否则（FA2）为 UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/flash_attn.py:593-597</code></td></tr>
+<tr><td>Triton</td><td>ALWAYS</td><td><code>vllm/v1/attention/backends/triton_attn.py:97</code></td></tr>
+<tr><td>FlexAttention</td><td>ALWAYS</td><td><code>vllm/v1/attention/backends/flex_attention.py:836</code></td></tr>
+<tr><td>FlashInfer-MLA</td><td>ALWAYS</td><td><code>vllm/v1/attention/backends/mla/flashinfer_mla.py:140</code></td></tr>
+<tr><td>FlashMLA</td><td>UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/mla/flashmla.py:110</code></td></tr>
+<tr><td>FA-MLA</td><td>UNIFORM_BATCH；XPU 子类为 UNIFORM_SINGLE_TOKEN_DECODE</td><td><code>vllm/v1/attention/backends/mla/flashattn_mla.py:127, 278-281</code></td></tr>
+<tr><td>Triton-MLA</td><td>UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/mla/triton_mla.py:94</code></td></tr>
+<tr><td>Mamba</td><td>UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/mamba_attn.py:94</code></td></tr>
+<tr><td>GDN</td><td>UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/gdn_attn.py:145</code></td></tr>
+<tr><td>FlashInfer</td><td>DCP &gt; 1 时一律 UNIFORM_SINGLE_TOKEN_DECODE；其余情况视 FA2 原生 decode、TRTLLM 是否可用等条件，为 UNIFORM_BATCH 或 UNIFORM_SINGLE_TOKEN_DECODE</td><td><code>vllm/v1/attention/backends/flashinfer.py:1309-1352</code></td></tr>
+<tr><td>linear_attn</td><td>UNIFORM_SINGLE_TOKEN_DECODE；Bailing 子类为 UNIFORM_BATCH</td><td><code>vllm/v1/attention/backends/linear_attn.py:55, 124-130</code></td></tr>
+</tbody></table></div>
+<p>HiSparse 不允许 FULL 图（<code>vllm/config/vllm.py:1841-1845</code>）。</p>
+<p><strong>持久缓冲</strong>（<code>vllm/v1/worker/gpu/block_table.py</code>）：</p>
+<ul>
+<li>每组一个 <code>[max_num_reqs, max_num_blocks]</code> 的 int32 块表，外加持久的 <code>input_block_tables</code>（<code>vllm/v1/worker/gpu/block_table.py:34-110</code>）。<code>gather_block_tables</code> 由 GPU kernel 把本批各行拷进持久缓冲，同时清掉上一批更大 batch 留下的脏行。对滑窗组，它把窗口以下的条目换成 null 块，防止 kernel 读到已释放、又被别的请求复用的块里的 NaN（<code>vllm/v1/worker/gpu/block_table.py:173-224</code>）。</li>
+<li>slot mapping 是 <code>[num_groups, round_up(max_num_batched_tokens, 16)]</code> 的 int64，由 kernel 计算，padding 位置填 <code>PAD_SLOT_ID = -1</code>（<code>vllm/v1/worker/gpu/block_table.py:20-31, 242-273</code>；<code>vllm/v1/attention/backends/utils.py:55</code>）。</li>
+<li>dummy 运行和捕获时返回同一地址的持久张量：块表行清零（即指向 null 块 0），slot 全部填 -1（<code>vllm/v1/worker/gpu/block_table.py:226-284</code>）。</li>
+</ul>
+<p>算一下缓冲大小（假设 3 个组、<code>max_num_batched_tokens</code> 8,192，推导）：slot mapping 是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>3</mn><mo>×</mo><mn>8192</mn><mo>×</mo><mn>8</mn><mo>=</mo><mn>196608</mn></math> B = 192 KiB。块表行宽是否还要按 128 token 对齐没有核实；按 <code>cdiv(max_model_len, block_size)</code> 粗估，<code>max_num_reqs</code> 128、<code>max_model_len</code> 131,072、块 64 时，每组 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>128</mn><mo>×</mo><mn>2048</mn><mo>×</mo><mn>4</mn></math> B = 1 MiB。</p>
+<p><strong>捕获尺寸</strong>（用户没有显式给出捕获列表时；<code>vllm/config/vllm.py:2429-2535</code>）：</p>
+<ul>
+<li><strong>上限</strong>：先取 <code>min(max_num_seqs × decode_query_len × 2, 512)</code>，SM100 家族用 1024 代替 512，再与 <code>max_num_batched_tokens</code> 取 min。</li>
+<li><strong>通用档位</strong>：1、2、4，然后 256 以下每 8 一档，256 起每 16 一档；<code>max_num_batched_tokens</code> 不超过上限时，也补进去。</li>
+<li><strong>普通 decode</strong>（<code>decode_query_len = 1</code>）：<code>max_num_seqs</code> 不超过上限时，也补进去。</li>
+<li><strong>投机解码</strong>（<code>decode_query_len &gt; 1</code>）：整图派发要求 token 数正好是 <code>decode_query_len</code> 的整数倍，所以还要把按请求数排的档位 <var>n</var>（同样是 1、2、4、每 8、每 16）乘以 query 长度，不超过上限的并入捕获列表（<code>vllm/config/vllm.py:2440-2478</code>）。</li>
+</ul>
+<p>代入假设：<code>max_num_seqs</code> 128，<code>max_num_batched_tokens</code> 8,192。普通 decode 时上限 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>256</mn><mo>,</mo><mn>512</mn><mo stretchy="false">)</mo><mo>=</mo><mn>256</mn></math>；每步 1 + 3 个草稿时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>1024</mn><mo>,</mo><mn>512</mn><mo stretchy="false">)</mo><mo>=</mo><mn>512</mn></math>。如果是 1 + 2 个草稿（query 长 3），上限也是 512；设该档的最大请求数为 128（该值来自 <code>target_query_lens</code>，未核），则 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mo>=</mo><mn>88</mn></math> 给出 264，不在“256 起每 16 一档”里，会被补进捕获列表（推导）。slot 公式本身和上下文并行时的局部换算，见<a href="../02-runtime/implementations/vllm/request-walkthrough.html#slot-mapping">请求源码 R7</a>。</p>
+
+<h2 id="11-练习">11. 练习</h2>
+<ol>
+<li>
+<p><strong>（代入）</strong>80 GiB 的卡，不设 <code>gpu_memory_utilization</code>。启动时空闲 79 GiB；warmup 后空闲 20 GiB，已提交 0 GiB，激活峰值 6 GiB，torch 增长 2 GiB；每块 8 MiB。求 KV 字节和块数。如果改设 <code>gpu_memory_utilization = 0.9</code>，结果怎样变化，会不会打警告？</p>
+<details><summary>参考答案</summary>
+<p>不设时 <var>R</var> = 80 GiB。<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>U</mi><mo>=</mo><mn>79</mn><mo>−</mo><mn>20</mn><mo>−</mo><mn>0</mn><mo>=</mo><mn>59</mn></math>，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>R</mi><mo>−</mo><mi>U</mi><mo>=</mo><mn>21</mn></math>。margin = max(1, 0.75 × 6) = 4.5，<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>20</mn><mo>+</mo><mn>0</mn><mo>−</mo><mn>4.5</mn><mo>=</mo><mn>15.5</mn></math>。<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>M</mi><mtext>avail</mtext></msub><mo>=</mo><mo>min</mo><mo stretchy="false">(</mo><mn>21</mn><mo>,</mo><mn>15.5</mn><mo stretchy="false">)</mo><mo>−</mo><mo>max</mo><mo stretchy="false">(</mo><mn>6</mn><mo>,</mo><mn>2</mn><mo stretchy="false">)</mo><mo>=</mo><mn>9.5</mn></math> GiB，即 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>9.5</mn><mo>×</mo><mn>1024</mn><mo>/</mo><mn>8</mn><mo>=</mo><mn>1216</mn></math> 块。这时起约束作用的是设备余量，不是预算。</p>
+<p>设 0.9 时 <var>R</var> = 72 GiB，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>R</mi><mo>−</mo><mi>U</mi><mo>=</mo><mn>13</mn></math>，比 15.5 小，变成预算在约束：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>13</mn><mo>−</mo><mn>6</mn><mo>=</mo><mn>7</mn></math> GiB，896 块。警告的判据是：以启动时空闲量 79 GiB 作预算重算一遍，得 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>20</mn><mo>,</mo><mn>15.5</mn><mo stretchy="false">)</mo><mo>−</mo><mn>6</mn><mo>=</mo><mn>9.5</mn></math>；被扣下的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>9.5</mn><mo>−</mo><mn>7</mn><mo>=</mo><mn>2.5</mn></math> GiB ≥ 1 GiB，且 0.7 &lt; 0.9 &lt; 1.0，所以会打警告（<code>vllm/v1/worker/extensible_kv_cache.py:650-676</code>）。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入）</strong>一个模型有 20 层全注意力和 30 层滑窗，页大小相同，走统一页分组。会分成几组、每组几层？会不会告警？如果滑窗改成 29 层呢？</p>
+<details><summary>参考答案</summary>
+<p>最少 20、最多 30。判据是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>30</mn><mo>&lt;</mo><mn>1.5</mn><mo>×</mo><mn>20</mn><mo>=</mo><mn>30</mn></math>，不成立（不是严格小于），所以 <code>group_size</code> = 20。</p>
+<ul>
+<li>全注意力：1 组 20 层，不告警。</li>
+<li>滑窗：⌈30/20⌉ = 2 组，隔层取，各 15 层。补齐量 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>20</mn><mo>−</mo><mn>30</mn><mo>mod</mo><mn>20</mn><mo>=</mo><mn>10</mn></math>，告警“最多浪费 33.33%”。</li>
+</ul>
+<p>浪费从哪里来：layer-outermost 布局下，每块字节取最大组（20 层）的页之和；两个滑窗组的块各只用 15 层，各空 5 层。</p>
+<p>滑窗改成 29 层时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>29</mn><mo>&lt;</mo><mn>30</mn></math> 成立，<code>group_size</code> = 29：滑窗 1 组 29 层；全注意力 1 组 20 层，补 9 层，告警“最多浪费 45%”。源码注释承认这条启发式对“20 + 30”这类模式不理想（理想的组大小是 10），见 <code>vllm/v1/core/kv_cache_planning.py:476-482</code>；分组与告警代码见 <code>vllm/v1/core/kv_cache_planning.py:483-517</code>。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入）</strong>块 64，<code>num_computed_tokens = 252</code>，<code>request.num_tokens = 253</code>，此前各步已把能登记的满块都登记了。本步调度 1 个真实 token 加 4 个草稿，lookahead 取 4（假设）。求：</p>
+<ol type="a">
+<li>本步需要的块数；</li>
+<li>截至本步累计可登记的满块数，以及本步有没有新增登记满块；</li>
+<li>4 个草稿全被拒之后，下一步（同样 1 + 4 个草稿、lookahead 4）还要新分配块吗？</li>
+</ol>
+<details><summary>参考答案</summary>
+<p>(a) 槽位 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>252</mn><mo>+</mo><mn>5</mn><mo>+</mo><mn>4</mn><mo>,</mo><msub><mi>L</mi><mtext>max</mtext></msub><mo stretchy="false">)</mo><mo>=</mo><mn>261</mn></math>，需要 ⌈261/64⌉ = 5 块。</p>
+<p>(b) 含草稿的 252 + 5 = 257 已越过第 4 块的边界 256。但登记上限截到 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo stretchy="false">(</mo><mn>257</mn><mo>,</mo><mn>253</mn><mo stretchy="false">)</mo><mo>=</mo><mn>253</mn></math>，累计满块仍是 ⌊253/64⌋ = 3 块。这 3 块在前几步已登记，<code>cache_full_blocks</code> 遇到“已登记数 ≥ 满块数”直接返回（<code>vllm/v1/core/block_pool.py:238-240</code>），所以本步新增 0 块。如果忘了按 <code>request.num_tokens</code> 截断，会误算成 ⌊257/64⌋ = 4 块，把含未验证草稿的第 4 块登记进去。</p>
+<p>(c) 全被拒时，<code>num_computed_tokens</code> 先按本步推进到 257，再减去 4，回到 253；5 块全部保留。下一步：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>253</mn><mo>+</mo><mn>5</mn><mo>+</mo><mn>4</mn><mo>=</mo><mn>262</mn></math>，仍是 5 块，不用新分配。</p>
+</details>
+</li>
+<li>
+<p>空闲队列是 [3, 5, 6]。请求 B 持有 [1, 2, 4]，其中块 1、2 带 hash，块 2 同时被请求 C 引用（ref = 2）。B 结束、按默认规则释放后，队列是什么？若以 <code>evict_first=True</code> 释放呢？在后一种情况下，再来一个要 2 个新块的请求，此后一个与 B 同前缀的新请求能命中多少？</p>
+<details><summary>参考答案</summary>
+<p>倒序传入 [4, 2, 1]。块 4 归零且无 hash，插队首；块 2 只减到 1，不入队；块 1 归零且有 hash，追加到队尾。结果是 [4, 3, 5, 6, 1]。<code>evict_first=True</code> 时，块 4 和块 1 按传入顺序整体插到队首，结果是 [4, 1, 3, 5, 6]（<code>vllm/v1/core/block_pool.py:798-839</code>）。</p>
+<p>后一种情况下，新请求拿走 4 和 1，h1 被淘汰。块 2 仍被 C 持有，h2 也还在表里。但全注意力的查找从左到右、遇到第一个未命中就停（§7.3），新请求第一块就未命中，到不了 h2，所以命中 0。由此可见，“表里还有 h2”不等于“h2 还能被命中”（推导）。</p>
+</details>
+</li>
+<li>
+<p>DeepSeek-V3 形状、BF16、TP8、块 64、<code>max_model_len</code> 131,072。比较 DCP = 1 和 DCP = 4 时，每个 rank 每请求最多占多少块、一块覆盖多少 token。哪些条件下，原生 offload 在 CPU 上只存 1 份？</p>
+<details><summary>参考答案</summary>
+<p>DCP = 1：每 rank 占 ⌈131,072/64⌉ = 2,048 块，一块 64 个 token，8 个 rank 内容相同。DCP = 4（8 % 4 = 0，满足条件）：每 rank 按 131,072/4 = 32,768 个 token 计，占 512 块，一块覆盖 64 × 4 = 256 个 token。</p>
+<p>原生 offload 只存 1 份，需要 <code>replicated_layout</code> 为真，即以下条件同时满足；否则按 world_size 存 8 份，CPU 容量对应少约 8 倍（§10.2）。</p>
+<ul>
+<li>纯 MLA，且 <code>kv_tp_replicas == tp</code>；</li>
+<li>TP &gt; 1，PP、PCP、DCP 都为 1，只有 TP；</li>
+<li>单机、mp executor；</li>
+<li>使用共享内存区域（CUDA 非 ROCm 或 XPU）。</li>
+</ul>
+<p>注意 DCP = 4 本身就不满足这些条件。实际使用前还要确认后端和 KV dtype，它们会改变块大小和每 token 字节（§9）。</p>
+</details>
+</li>
+</ol>
+
+<h2 id="源码证据与验证边界">源码证据与验证边界</h2>
+<p>定位格式是“仓库 短 SHA · 相对仓库根的路径:起-止行”，固定提交为 vLLM <code>dadf740edf</code>。性质一列分三类：<strong>实现事实</strong>是源码可直接读出的；<strong>推导</strong>是由源码组合或代入假设参数算出的，未运行验证；<strong>未核</strong>是没有取得完整证据的。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>B01</td><td>初始化顺序：收集层配置 → 判定 extensible → 分组 → profile → 换算块数并取各 rank 最小 → 解析两个块粒度 → warmup → extensible 定稿</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/engine/core.py:285-403</code>、<code>vllm/v1/core/kv_cache_planning.py:1554-1569</code>、<code>vllm/v1/core/kv_cache_planning.py:1735-1774</code></td><td>实现事实</td></tr>
+<tr><td>B02</td><td><code>DEFAULT_BLOCK_SIZE = 64</code>、<code>DEFAULT_GPU_MEMORY_UTILIZATION = 0.92</code>；<code>gpu_memory_utilization</code> 默认 None，extensible 下按 1.0，并列出需要设置的场景</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/cache.py:186-187</code>、<code>vllm/config/cache.py:217-235</code></td><td>实现事实</td></tr>
+<tr><td>B03</td><td>extensible 的定容公式、margin 与非 torch 预留常量、0.7–1.0 区间的警告；请求预算 <var>R</var> = ⌈T × u⌉</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/worker/extensible_kv_cache.py:64-74</code>、<code>vllm/v1/worker/extensible_kv_cache.py:592-618</code>、<code>vllm/v1/worker/extensible_kv_cache.py:650-676</code>、<code>vllm/v1/worker/utils.py:795-804</code></td><td>实现事实；§2.3 与练习 1 的数字为推导</td></tr>
+<tr><td>B04</td><td>extensible 的自动判定与关闭条件；显式开启但不支持时报错；<code>kv_cache_memory_bytes</code> 会忽略利用率并关闭 extensible</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/cache.py:388-410</code>、<code>vllm/config/vllm.py:3211-3300</code>、<code>vllm/v1/worker/gpu_worker.py:724-749</code></td><td>实现事实；对应的 CLI 写法未核，正文只写配置字段名</td></tr>
+<tr><td>B05</td><td>估算路径：请求预算减去非 KV 占用与 CUDA Graph 估计；预算按 <code>gpu_memory_utilization</code> 计，回退路径下未设时为 0.92；CUDA Graph 估计的开关</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/worker/gpu_worker.py:778-783</code>、<code>vllm/v1/worker/gpu_worker.py:812-816</code>、<code>vllm/v1/worker/utils.py:803-804</code>、<code>vllm/config/cache.py:227-228</code>、<code>vllm/envs.py:2394-2396</code></td><td>实现事实</td></tr>
+<tr><td>B06</td><td>块数换算与 override；<code>bytes_per_block</code> 两种布局的算法（先对齐再求和 / 先求和再对齐）；组的页是全部层之和；各组别名同一 backing</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_planning.py:529-546</code>、<code>vllm/v1/core/kv_cache_planning.py:583-636</code>、<code>vllm/v1/kv_cache_interface.py:633-654</code>、<code>vllm/v1/kv_cache_interface.py:750-752</code></td><td>实现事实</td></tr>
+<tr><td>B07</td><td>注意力页公式；混合模型按组计 token 容量（<code>kv_cache_size_tokens</code>）</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_cache_interface.py:494-509</code>、<code>vllm/config/cache.py:356-359</code></td><td>实现事实；GQA 字节账为推导</td></tr>
+<tr><td>B08</td><td>未指定块大小时的首选规则与各后端内核块</td><td>vLLM <code>dadf740edf</code> · <code>vllm/platforms/interface.py:777-804</code>、<code>vllm/v1/attention/backend.py:134-176</code>、<code>vllm/v1/attention/backends/flash_attn.py:332-350</code>、<code>vllm/v1/attention/backends/flashinfer.py:611-612</code>、<code>vllm/v1/attention/backends/mla/flashmla.py:57-58</code>、<code>vllm/v1/attention/backends/mla/flashinfer_mla.py:204-205</code>、<code>vllm/v1/attention/backends/mla/cutlass_mla.py:49-50</code></td><td>实现事实</td></tr>
+<tr><td>B09</td><td>自定义打包行大小的模型直接取其返回值且不 pad；其余含 Mamba 模型的注意力块公式；对齐取 max(内核最小块, 当前块)；MLA ≥ 128；只往大改；align 模式下 <code>mamba_block_size</code> 同值；Mamba 页 pad 到相等</td><td>vLLM <code>dadf740edf</code> · <code>vllm/platforms/interface.py:1118-1199</code>（打包分支 1151-1162、1185-1186）</td><td>实现事实；2,000,000 B 的例子为推导</td></tr>
+<tr><td>B10</td><td>页统一；有效块大小；单组时按 <code>dcp_sharded</code> 决定是否乘 DCP，只在启用前缀缓存或 connector 时拒绝不一致的 <code>prefix_match_unit</code>；多组时调度粒度取 LCM，hash 粒度在未启用缓存与 connector 或有非 align Mamba 组时退回调度粒度，否则取 <code>prefix_match_unit</code> 或可缓存组有效块大小的 GCD；命中对齐粒度</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_planning.py:331-394</code>、<code>vllm/v1/core/kv_cache_utils.py:730-732</code>、<code>vllm/v1/core/kv_cache_utils.py:803-926</code></td><td>实现事实</td></tr>
+<tr><td>B11</td><td>三种协调器的选择；单一 BlockPool</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_coordinator.py:973-1035</code>、<code>vllm/v1/core/kv_cache_coordinator.py:123-130</code></td><td>实现事实；HiSparse host pool 是例外</td></tr>
+<tr><td>B12</td><td>manager 子类，以及由层声明 manager</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/single_type_kv_cache_manager.py:848, 1003, 1054, 1371, 1497, 1671, 2434, 2505, 2517, 2710, 2826</code>、<code>vllm/v1/kv_cache_interface.py:168-185, 662-684</code>、<code>vllm/model_executor/layers/attention/mla_attention.py:1641-1672</code></td><td>实现事实；表中标“—”的子类只读了签名</td></tr>
+<tr><td>B13</td><td><code>KVCacheBlock</code> 字段；空闲队列操作（<code>prepend_n</code> 保持传入顺序）</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:159-214</code>、<code>vllm/v1/core/kv_cache_utils.py:248-509</code>（<code>prepend_n</code> 428-447）</td><td>实现事实</td></tr>
+<tr><td>B14</td><td>null 块；hash 表存块号且不去重；分配、命中、可写判定、释放、unpin、evict、reset 的行为</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/block_pool.py:38-104</code>、<code>vllm/v1/core/block_pool.py:164-165</code>、<code>vllm/v1/core/block_pool.py:681-901</code></td><td>实现事实</td></tr>
+<tr><td>B15</td><td><code>evict_first</code> 的两个调用方</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/simple_kv_offload/manager.py:1238-1241</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/umbp/scheduler.py:96-113</code></td><td>实现事实</td></tr>
+<tr><td>B16</td><td>hash 链的构成、默认算法、<code>NONE_HASH</code> 种子规则、额外 key 的组成</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:104-156</code>、<code>vllm/v1/core/kv_cache_utils.py:512-624</code>、<code>vllm/v1/core/kv_cache_utils.py:697-727</code>、<code>vllm/config/cache.py:270-285</code></td><td>实现事实；<code>cache_salt</code> 只加在首块的组装代码未逐行跟</td></tr>
+<tr><td>B17</td><td>hash 在请求创建和追加 token 时计算；在 <code>allocate_slots</code> 中、forward 之前登记，上限截到 <code>num_tokens</code>；已登记块不重复处理；PD 下推迟登记</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/request.py:300-303, 333-334</code>、<code>vllm/v1/core/block_pool.py:203-278</code>（已登记即返回 238-240，创建时计算的说明 218-219）、<code>vllm/v1/core/kv_cache_manager.py:631-645</code></td><td>实现事实；126/127 的例子为推导；“同一步内被其他请求命中仍然安全”依赖 MRV2 内的执行顺序，未核</td></tr>
+<tr><td>B18</td><td>块内细粒度命中的启用条件：align Mamba 组块大于 hash 粒度（DCP &gt; 1 时不小于）；其余有效块大小不等于 hash 粒度的可缓存组必须支持细粒度查找</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:752-788</code>、<code>vllm/v1/core/block_pool.py:459-578</code></td><td>实现事实；Mamba align 模式的检查点粒度未核</td></tr>
+<tr><td>B19</td><td>命中上界与 <code>prefix_cache_hit_limit</code>；有上限时跳过外部命中</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/request.py:352-377</code>、<code>vllm/v1/core/kv_cache_manager.py:250-252, 317-328</code>、<code>vllm/v1/core/sched/scheduler.py:1149-1155</code></td><td>实现事实</td></tr>
+<tr><td>B20</td><td>watermark 的换算与生效条件；整序列准入与本步分配两道检查的不同比较对象</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/scheduler.py:226-237</code>、<code>vllm/v1/core/kv_cache_manager.py:206-209, 538-608</code>（整序列 551-568，本步 602-608）</td><td>实现事实；51 块为推导</td></tr>
+<tr><td>B21</td><td>抢占：释放（可延迟）、计算进度回 0、插回队首</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/sched/scheduler.py:1814-1858, 3164-3180</code></td><td>实现事实；“没有 swap、只能重算”与“恢复后可再命中”为推导</td></tr>
+<tr><td>B22</td><td>分组判据与各条路径；统一页分组的 1.5 倍规则与隔层分配；混合页对布局的要求；MLA + 滑窗的全量回退</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_planning.py:402-521</code>、<code>vllm/v1/core/kv_cache_planning.py:549-580</code>、<code>vllm/v1/core/kv_cache_planning.py:687-810</code>、<code>vllm/v1/core/kv_cache_planning.py:848-969</code>、<code>vllm/v1/core/kv_cache_planning.py:1043-1131</code></td><td>实现事实；容量账与练习 2 为推导；<code>can_share_block_table</code>、<code>_bucket_layers</code> 的函数体未逐行跟</td></tr>
+<tr><td>B23</td><td>跨组命中折叠（迭代不动点）、联合查找组、<code>shared_prefix_boundary</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_coordinator.py:782-922</code>、<code>vllm/v1/kv_cache_interface.py:807-839</code>、<code>vllm/v1/core/kv_cache_manager.py:340-349</code></td><td>实现事实；1,024 与 1,280 的例子为示意</td></tr>
+<tr><td>B24</td><td>Full、滑窗、Mamba 三种查找方向；滑窗找不够窗口时保留从第 0 块起的短前缀</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/single_type_kv_cache_manager.py:852-941</code>、<code>vllm/v1/core/single_type_kv_cache_manager.py:1139-1248</code>（短前缀 1224-1228）、<code>vllm/v1/core/single_type_kv_cache_manager.py:1777-1849</code></td><td>实现事实</td></tr>
+<tr><td>B25</td><td>滑窗提前释放（以已处理 token 为基准）、释放块数、准入上限、在途 token 定义</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_manager.py:575-588</code>、<code>vllm/v1/core/single_type_kv_cache_manager.py:764-829, 1085-1111, 1333-1368</code>、<code>vllm/config/vllm.py:569-577</code></td><td>实现事实；92 块、321 块为推导</td></tr>
+<tr><td>B26</td><td>retention 掩码的三种取值与正数校验；回放边界在“不做末块丢弃”时为 <code>num_prompt − max(1, L)</code>；DSv4.1 的 <code>swa_bounded_replay</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/cache.py:286-292, 381-386</code>、<code>vllm/v1/core/single_type_kv_cache_manager.py:1250-1331</code>、<code>vllm/v1/core/kv_cache_coordinator.py:30-89, 360-384</code>（<code>use_eagle</code> 传参 370-375）、<code>vllm/v1/core/block_pool.py:229-257</code></td><td>实现事实；A、B、C 三请求的后果为推导，交汇点的具体对齐没有逐行跟</td></tr>
+<tr><td>B27</td><td>HMA 的自动判定、自动关闭、显式冲突报错、HiSparse 必须开启</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/vllm.py:2175-2256</code>、<code>vllm/config/scheduler.py:218-224</code></td><td>实现事实；KV events 只检查了这一段，其他位置未核</td></tr>
+<tr><td>B28</td><td>含注意力层与 Mamba 层的混合模型关闭 HMA 后提升失败（纯 Mamba 模型在提升函数开头即返回）；自动关闭告警说明 SSM 混合模型需要 HMA；内置回退版 connector 不支持 HMA，多于一组时报错</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_planning.py:701-702, 739-740</code>、<code>vllm/config/vllm.py:2218-2229</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:70-83, 458, 1192-1218</code></td><td>提升失败与“回退版两种模式都不可用”为推导；其余为实现事实；外部 LMCache 实现是否支持 HMA 未核</td></tr>
+<tr><td>B29</td><td>投机解码的槽位公式；<code>num_lookahead_tokens</code> 的来源</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_manager.py:570-573</code>、<code>vllm/config/vllm.py:618-631</code></td><td>实现事实；各方法的 L 取值未核，算例为示意</td></tr>
+<tr><td>B30</td><td>草稿被拒只回退计算进度、不还块</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/sched/scheduler.py:2344-2368</code>、<code>vllm/v1/core/single_type_kv_cache_manager.py:335-341</code></td><td>实现事实</td></tr>
+<tr><td>B31</td><td><code>is_draft</code> 不参与分组比较；<code>is_eagle_group</code> 的标注；lookahead hash 下保留标记但不丢块；draft 层与目标层同池</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_cache_interface.py:669-671</code>、<code>vllm/v1/core/kv_cache_planning.py:1626-1633</code>、<code>vllm/v1/core/kv_cache_coordinator.py:123-140</code></td><td>实现事实；“draft 层持有整个序列”为推导</td></tr>
+<tr><td>B32</td><td>EAGLE 末块丢弃的原因与适用方法；lookahead hash 的构成与默认启用条件；两个开关及其一致性要求</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/speculative.py:572-582, 2126-2137</code>、<code>vllm/config/vllm.py:650-671</code>、<code>vllm/v1/core/sched/scheduler.py:344-347</code>、<code>vllm/v1/core/kv_cache_coordinator.py:142-162</code>、<code>vllm/v1/core/kv_cache_utils.py:942-994</code></td><td>实现事实；200 与 194 token 的命中对比为推导</td></tr>
+<tr><td>B33</td><td>滑窗为多模块 MTP 额外保留；登记时扣除可重新 prefill 的尾部；MTP 要求调度粒度不小于草稿数</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/single_type_kv_cache_manager.py:1058-1063</code>、<code>vllm/v1/core/kv_cache_coordinator.py:121, 153-162, 352-358</code></td><td>实现事实</td></tr>
+<tr><td>B34</td><td>MLA 的 spec 字段；DCP = 1 时副本数等于 TP；DCP 分片、有效块大小、每请求块数；DCP 的限制</td><td>vLLM <code>dadf740edf</code> · <code>vllm/model_executor/layers/attention/mla_attention.py:495, 501</code>、<code>vllm/v1/kv_cache_interface.py:456-460, 519-538</code>、<code>vllm/v1/core/kv_cache_utils.py:730-732</code>、<code>vllm/v1/core/single_type_kv_cache_manager.py:133-136</code>、<code>vllm/config/parallel.py:454-457, 488-498, 662-667</code>、<code>vllm/v1/core/kv_cache_coordinator.py:667-682</code></td><td>实现事实</td></tr>
+<tr><td>B35</td><td>DeepSeek-V3 字节账；<code>fp8_ds_mla</code> 656 B、<code>nvfp4_ds_mla</code> 352 B</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_cache_interface.py:32</code></td><td>字节常量为实现事实；普通 fp8 的 576 B 与容量数字为推导；该模型在本基线下实际选用的后端和 dtype 未核</td></tr>
+<tr><td>B36</td><td>原生 offload 的启用方式与后端选择；<code>kv_offloading_size</code> 是各 rank 总和</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/cache.py:412-421</code>、<code>vllm/config/vllm.py:1092-1126</code></td><td>实现事实</td></tr>
+<tr><td>B37</td><td>OffloadingManager、OffloadingWorker 的接口与键；store 触发方式；默认只下沉 prompt</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_offload/base.py:33-51, 155-171, 324-546, 734-766, 802-808</code></td><td>实现事实</td></tr>
+<tr><td>B38</td><td>CPU chunk 的换算与页大小对齐；<code>replicated_layout</code> 的全部门控（含 <code>tp &gt; 1</code> 与共享内存区域）；淘汰策略默认值；<code>store_threshold</code> 小于 2 时不过滤</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py:106-143, 175-188</code>、<code>vllm/v1/kv_offload/cpu/spec.py:105-129, 141-144, 155-162, 175-180</code>、<code>vllm/v1/kv_offload/cpu/shared_offload_region.py:110</code>、<code>vllm/v1/kv_offload/cpu/policies/factory.py:85-91</code>、<code>vllm/v1/kv_offload/cpu/manager.py:283-306</code></td><td>实现事实；8,192、15,279、1,909 为推导</td></tr>
+<tr><td>B39</td><td>store 与 load 的完成语义、HIT_PENDING、<code>load_failed</code>、延迟 fence</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:916-1012, 1368-1391, 1482-1534, 1577-1630</code>、<code>vllm/v1/kv_offload/cpu/manager.py:211-217</code></td><td>实现事实</td></tr>
+<tr><td>B40</td><td><code>vllm/v1/kv_offload/tiering/</code> 下多级后端的语义</td><td>—</td><td>未核（未读）</td></tr>
+<tr><td>B41</td><td>CUDA Graph 模式、默认 O2、降级规则、HiSparse 不允许 FULL；各后端的支持级别</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/compilation.py:137-160, 700-725, 1553-1630</code>、<code>vllm/config/vllm.py:304-366, 465, 1841-1845</code>；后端：<code>vllm/v1/attention/backends/flash_attn.py:593-597</code>、<code>vllm/v1/attention/backends/triton_attn.py:97</code>、<code>vllm/v1/attention/backends/flex_attention.py:836</code>、<code>vllm/v1/attention/backends/flashinfer.py:1309-1352</code>、<code>vllm/v1/attention/backends/mla/flashinfer_mla.py:140</code>、<code>vllm/v1/attention/backends/mla/flashmla.py:110</code>、<code>vllm/v1/attention/backends/mla/flashattn_mla.py:127, 278-281</code>、<code>vllm/v1/attention/backends/mla/triton_mla.py:94</code>、<code>vllm/v1/attention/backends/mamba_attn.py:94</code>、<code>vllm/v1/attention/backends/gdn_attn.py:145</code>、<code>vllm/v1/attention/backends/linear_attn.py:55, 124-130</code></td><td>实现事实；O0 的模式未读；FlashInfer 中 TRTLLM 可用性判定的细节没有逐项展开</td></tr>
+<tr><td>B42</td><td>持久块表与 slot 缓冲、GPU kernel 填写、padding 为 -1、dummy 行清零、滑窗行换 null</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/worker/gpu/block_table.py:20-31, 34-110, 173-284</code>、<code>vllm/v1/attention/backends/utils.py:55</code></td><td>实现事实；缓冲大小为推导，块表行宽的 128 对齐未核</td></tr>
+<tr><td>B43</td><td>CUDA Graph 捕获尺寸：上限、通用档位、补入 <code>max_num_batched_tokens</code> 与 <code>max_num_seqs</code>、投机解码按请求数乘 query 长度的档位</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/vllm.py:2429-2535</code>（投机档位 2440-2478）</td><td>实现事实；256、512 与 264 为推导；<code>target_query_lens</code> 中各档最大请求数未核</td></tr>
+</tbody></table></div>
 </article>
 <footer><a href="../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-三个核心数据结构">1. 三个核心数据结构</a><a class="level-2" href="#2-前缀-hash-怎么算">2. 前缀 hash 怎么算</a><a class="level-2" href="#3-分配释放与命中">3. 分配、释放与命中</a><a class="level-3" href="#31-为什么这样排顺序">3.1 为什么这样排顺序</a><a class="level-2" href="#4-一步步看全过程">4. 一步步看全过程</a><a class="level-2" href="#5-和外部缓存怎样衔接">5. 和外部缓存怎样衔接</a><a class="level-2" href="#6-常见问题">6. 常见问题</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-一条请求问块管理器的三个问题">1. 一条请求问块管理器的三个问题</a><a class="level-2" href="#2-显存怎样变成-num_gpu_blocks">2. 显存怎样变成 num_gpu_blocks</a><a class="level-3" href="#21-两条定容路径">2.1 两条定容路径</a><a class="level-3" href="#22-每块多少字节">2.2 每块多少字节</a><a class="level-3" href="#23-一次代入从显存到-token-容量">2.3 一次代入：从显存到 token 容量</a><a class="level-2" href="#3-block_size-由谁决定">3. block_size 由谁决定</a><a class="level-3" href="#31-从默认值到后端内核块">3.1 从默认值到后端内核块</a><a class="level-3" href="#32-含-mamba-的模型会把块调大">3.2 含 Mamba 的模型会把块调大</a><a class="level-3" href="#33-分组后各组块大小与-lcm-gcd">3.3 分组后：各组块大小，以及 LCM 与 GCD</a><a class="level-2" href="#4-三层结构与数据结构">4. 三层结构与数据结构</a><a class="level-3" href="#41-谁管什么">4.1 谁管什么</a><a class="level-3" href="#42-kvcacheblock空闲队列与-hash-表">4.2 KVCacheBlock、空闲队列与 hash 表</a><a class="level-3" href="#43-blockpool-的其他入口">4.3 BlockPool 的其他入口</a><a class="level-2" href="#5-前缀-hash输入粒度与登记时机">5. 前缀 hash：输入、粒度与登记时机</a><a class="level-3" href="#51-hash-的输入">5.1 hash 的输入</a><a class="level-3" href="#52-什么时候算什么时候登记">5.2 什么时候算，什么时候登记</a><a class="level-3" href="#53-命中上界最多复用到长度减-1">5.3 命中上界：最多复用到长度减 1</a><a class="level-2" href="#6-分配释放淘汰抢占与-watermark">6. 分配、释放、淘汰、抢占与 watermark</a><a class="level-3" href="#61-四个基本操作">6.1 四个基本操作</a><a class="level-3" href="#62-为什么这样排顺序">6.2 为什么这样排顺序</a><a class="level-3" href="#63-一步步看全过程">6.3 一步步看全过程</a><a class="level-3" href="#64-其他进出空闲队列的路径">6.4 其他进出空闲队列的路径</a><a class="level-3" href="#65-watermark-与抢占">6.5 watermark 与抢占</a><a class="level-3" href="#66-常见问题">6.6 常见问题</a><a class="level-2" href="#7-混合模型分组页对齐与命中折叠">7. 混合模型：分组、页对齐与命中折叠</a><a class="level-3" href="#71-哪些层能共用一张块表">7.1 哪些层能共用一张块表</a><a class="level-3" href="#72-页大小怎样对齐">7.2 页大小怎样对齐</a><a class="level-3" href="#73-跨组命中折叠">7.3 跨组命中折叠</a><a class="level-3" href="#74-滑窗组提前释放与稀疏登记">7.4 滑窗组：提前释放与稀疏登记</a><a class="level-3" href="#75-hma-开关与-connector">7.5 HMA 开关与 connector</a><a class="level-2" href="#8-投机解码怎样占块回退和影响缓存">8. 投机解码怎样占块、回退和影响缓存</a><a class="level-2" href="#9-mla-在-tp-dcp-下存几份">9. MLA 在 TP / DCP 下存几份</a><a class="level-2" href="#10-下沉与执行原生-offload-与-cuda-graph-下的块表">10. 下沉与执行：原生 offload 与 CUDA Graph 下的块表</a><a class="level-3" href="#101-本地命中与外部命中的先后">10.1 本地命中与外部命中的先后</a><a class="level-3" href="#102-原生-offload">10.2 原生 offload</a><a class="level-3" href="#103-cuda-graph-下的块表与-slot-mapping">10.3 CUDA Graph 下的块表与 slot mapping</a><a class="level-2" href="#11-练习">11. 练习</a><a class="level-2" href="#源码证据与验证边界">源码证据与验证边界</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

@@ -38,13 +38,16 @@
 <a href="../../capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../../block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../../model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="integration.html" aria-current="page">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="../sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -190,18 +202,11 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <li>KV 量化的 scale、对齐与元数据，不仅是 dtype 字节数。</li>
 <li>Full/SWA 混合、跨层 KV 共享、MLA、Mamba 状态等特殊模型。</li>
 </ul>
-<p>对异构层，应按每层真实的缓存状态求和。MLA 的 latent cache 不能直接代入普通的 Hkv 公式；SWA 可以只保存窗口内的状态，但实际的回收与前缀复用规则仍由实现决定。MLA、滑窗和混合状态的逐项算例见<a href="../../model-variants.html">复杂模型与 KV 存储</a>。vLLM 怎样为不同注意力类型分组管理，官方文档的描述见 Hybrid KV Cache Manager 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V5</a>）。</p>
+<p>对异构层，应按每层真实的缓存状态求和。MLA 的 latent cache 不能直接代入普通的 Hkv 公式；SWA 可以只保存窗口内的状态，但实际的回收与前缀复用规则仍由实现决定。MLA、滑窗和混合状态的逐项算例见<a href="../../model-variants.html">复杂模型与 KV 存储</a>。以上是按模型配置做的估算。vLLM 怎样把实测可用显存换算成块数、块大小怎样被后端和混合模型改写，见<a href="../../block-manager.html#2-显存怎样变成-num_gpu_blocks">块管理器 §2–§3</a>；怎样为不同注意力类型分组管理，见<a href="../../block-manager.html#7-混合模型分组页对齐与命中折叠">块管理器 §7</a>，官方文档的描述见 Hybrid KV Cache Manager 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V5</a>）。</p>
 
 <h2 id="4-vllm-的分页管理">4. vLLM 的分页管理</h2>
 <p>vLLM 用固定粒度的 block 管理 KV，让逻辑连续序列映射到物理非连续内存。</p>
-<p>核心对象可以从概念上分成：</p>
-<ul>
-<li><strong>请求 block table</strong>：逻辑块到物理块的映射。</li>
-<li><strong>block pool</strong>：统一管理可用物理块。</li>
-<li><strong>引用计数</strong>：多少活跃使用者仍依赖此块。</li>
-<li><strong>hash 索引</strong>：哪些完整块代表可复用前缀。</li>
-<li><strong>free/eviction 结构</strong>：哪些块可重新分配，哪些缓存内容被淘汰。</li>
-</ul>
+<p>每条请求有一张块表，把逻辑块映射到物理块；物理块、引用计数、前缀 hash 表和空闲（淘汰）队列都由 BlockPool 统一管理。具体的三层结构、字段和分配释放顺序见<a href="../../block-manager.html#4-三层结构与数据结构">块管理器 §4</a>和<a href="../../block-manager.html#6-分配释放淘汰抢占与-watermark">§6</a>。</p>
 <p><code>ref_cnt=0</code> 不必意味着内容立即被清零。一个没有请求引用的完整块可以保留 hash 和内容，供后续前缀命中；当容量需要时才移除其映射并复用内存。缓存有效性、活跃引用和物理可分配性是不同属性。</p>
 <h3 id="d10本地-block-的概念生命周期">D10：本地 block 的概念生命周期</h3>
 <figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="设计图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>stateDiagram-v2
@@ -262,7 +267,7 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 </tbody>
 </table></div>
 <p>tokenizer 与 chat template 应固定，它们决定实际 token 序列。temperature/top-p 通常不改变已给定 token 前缀的 forward，因此不必机械地将所有采样参数放入 KV key；应区分计算相关配置与输出选择策略。</p>
-<p>哈希冲突处理、强 hash、命名空间和访问控制都很重要，不能把普通 hash 当作权限系统。块 hash 的构造与淘汰顺序见<a href="../../block-manager.html">块管理器深入</a>；官方文档的描述见 Automatic Prefix Caching 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V4</a>）。</p>
+<p>哈希冲突处理、强 hash、命名空间和访问控制都很重要，不能把普通 hash 当作权限系统。块 hash 的构造、登记时机与淘汰顺序见<a href="../../block-manager.html#5-前缀-hash输入粒度与登记时机">块管理器 §5–§6</a>；官方文档的描述见 Automatic Prefix Caching 设计页（<a href="../../../08-career/implementations/vllm/references.html#2-vllm">资料索引 V4</a>）。</p>
 
 <h2 id="6-三个框架分别负责什么">6. 三个框架分别负责什么</h2>
 <h3 id="d11可组合的框架关系">D11：可组合的框架关系</h3>
@@ -402,6 +407,7 @@ Attention(Q,K,V) = softmax(Q K^T / sqrt(d) + causal_mask) V
 <p><strong>能否使用，由执行侧的完成事件决定。</strong>worker 在 forward 之前调用 <code>start_load_kv()</code> 发起加载，在每层 attention 计算之前调用 <code>wait_for_layer_load()</code> 等待本层数据就绪（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:365-393</code>）。异步加载走另一条路：请求停在 <code>WAITING_FOR_REMOTE_KVS</code>，直到 worker 在 <code>get_finished()</code> 里把它报为接收结束（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:430-446</code>）。失败也必须报为接收结束，失败块的 ID 由 <code>get_block_ids_with_load_errors()</code> 在同一轮或更早上报（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:458-476</code>）。调度器据此把进度截到第一个失败块，后续处理见<a href="../../../02-runtime/implementations/vllm/architecture.html#7-外部缓存如何加入运行链路">vLLM 设计图 §7</a>。</p>
 <p><strong>能否释放，由保存侧的完成事件决定。</strong>请求结束时，调度器在归还块之前恰好调用一次 <code>request_finished()</code>。connector 返回 True，表示还在异步保存或发送，块要等该请求出现在 <code>get_finished()</code> 的发送集合中才归还（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:675-694</code>）。<code>wait_for_save()</code> 的约定是：异步保存必须保住源块，直到完成被上报；否则就要在返回前等保存完成（<code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:418-428</code>）。</p>
 <p>用一个数字说明为什么这三步不能合并：8K 前缀为 1 GiB，网络有效带宽 20 GiB/s，H2D 25 GiB/s。查询回执只是一次控制面往返，而数据真正可读还要再等约 50 + 40 = 90 ms（串行、无重叠，口径同<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html#7-专家应审查的资源预算">联合链路 §7</a>）。把“查询命中”当成“数据就绪”，就会在这 90 ms 里读到还没写完的块。</p>
+<p>vLLM 原生的 CPU 下沉（<code>OffloadingConnector</code>）也走这套接口，但有两点不同：<code>request_finished()</code> 返回 False，源块不推迟归还，改为登记“延迟 fence”，块被重新分配时 worker 先等对应的 store 完成；写入在全部 worker 上报之前，查询只返回 HIT_PENDING，不可加载。细节见<a href="../../block-manager.html#102-原生-offload">块管理器 §10.2</a>。</p>
 
 <h2 id="11-集成路线怎么选">11. 集成路线怎么选</h2>
 <div class="table-scroll"><table>

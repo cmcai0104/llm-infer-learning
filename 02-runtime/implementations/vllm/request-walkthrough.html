@@ -38,13 +38,16 @@
 <a href="../../../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../../../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../../../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../../../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../../../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -315,6 +327,7 @@
 <li><strong>内存够不够</strong>：物理 blocks、引用、预留与组布局决定。</li>
 <li><strong>数据是否 ready</strong>：本地完成或外部传输状态决定。</li>
 </ol>
+<p>这三问分别由 KV 管理的哪一层回答，以及一组可以手推的数字，见<a href="../../../03-kv-cache/block-manager.html#1-一条请求问块管理器的三个问题">块管理器 §1</a>。下面按函数入口跟源码。</p>
 <h3 id="get_computed_blocks"><code>get_computed_blocks</code></h3>
 <p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/kv_cache_manager.py">kv_cache_manager.py</a>，约 287 行。当前签名多了一个可选参数 <code>max_cache_hit_length</code>，调用方可以用它收紧命中上界，但只能收紧，不能放宽（<code>vllm/v1/core/kv_cache_manager.py:287-297</code>）。</p>
 <p>当前快照返回三个值：缓存 blocks、命中 token 数，以及与混合/稀疏状态有关的共享边界 <code>shared_prefix_boundary</code>。旧文章写成两个返回值，不能直接照抄为当前代码。</p>
@@ -325,7 +338,7 @@
 <li>其他普通生成请求取 <code>None</code>，上界就是 <code>num_tokens − 1</code>。</li>
 </ul>
 <p>受完整块对齐影响，实际重算的有时不止一个 token。</p>
-<p>例子：块大小 16、prompt 长度 32，只复用完整块并遵守这个上界时，最大可用的对齐命中可能是 16，而不是 32。prompt 长度为 33 时，命中 32 个 token 后只需处理最后一个 token，更容易实现。当前基准未显式指定 <code>--block-size</code> 时默认块大小为 64 token，注意力后端还可以再确认或改写这个值。按同样的规则，一个恰好 64 token 的 prompt 即使全部在缓存里，上界 63 也凑不满一个完整块，命中数为 0，整段都要重算。特殊缓存组和后端需要按实际规则分析。</p>
+<p>例子：块大小 16、prompt 长度 32，只复用完整块并遵守这个上界时，最大可用的对齐命中可能是 16，而不是 32。prompt 长度为 33 时，命中 32 个 token 后只需处理最后一个 token，更容易实现。当前基准未显式指定 <code>--block-size</code> 时默认块大小为 64 token，注意力后端还可以再确认或改写这个值。按同样的规则，一个恰好 64 token 的 prompt 即使全部在缓存里，上界 63 也凑不满一个完整块，命中数为 0，整段都要重算。特殊缓存组和后端需要按实际规则分析；块大小怎样被注意力后端、混合 Mamba 对齐和分组改写，见<a href="../../../03-kv-cache/block-manager.html#3-block_size-由谁决定">块管理器 §3</a>。</p>
 
 <h3 id="allocate_slots"><code>allocate_slots</code></h3>
 <p>入口在同一文件，约 400 行。除了新 token，它还区分：</p>
@@ -336,12 +349,12 @@
 <li>投机 lookahead。</li>
 <li>延迟发布缓存、全序列可容纳 admission、保留给其他在途请求的 blocks。</li>
 </ul>
-<p>这说明“为请求分配多少内存”不只是 <code>ceil(new_tokens/block_size)</code>。已有块、共享引用、模型缓存组和在途工作都影响结果。</p>
+<p>这说明“为请求分配多少内存”不只是 <code>ceil(new_tokens/block_size)</code>。已有块、共享引用、模型缓存组和在途工作都影响结果。watermark 与整序列准入见<a href="../../../03-kv-cache/block-manager.html#65-watermark-与抢占">块管理器 §6.5</a>，投机 lookahead 怎样占块见<a href="../../../03-kv-cache/block-manager.html#8-投机解码怎样占块回退和影响缓存">§8</a>。</p>
 <h3 id="touch--free_blocks"><code>touch</code> / <code>free_blocks</code></h3>
 <p>入口：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/core/block_pool.py">block_pool.py</a>。</p>
 <ul>
 <li><code>touch()</code>：命中的块被重新使用时增加引用，必要时从 free queue 移除。</li>
-<li><code>free_blocks()</code>：减少引用，引用归零后按是否可缓存等条件放回可重用结构。默认情况下，有 hash 的块排到空闲队列末尾，最后才被复用。当前基准新增了参数 <code>evict_first</code>：调用方传 <code>True</code>，表示这些块的内容已由其他层持有（例如 simple KV offload 的 lazy 模式），有 hash 的块就改放到队首，最先被复用（<code>vllm/v1/core/block_pool.py:798-839</code>）。细节见<a href="../../../03-kv-cache/block-manager.html#31-为什么这样排顺序">块管理器 3.1</a>。</li>
+<li><code>free_blocks()</code>：减少引用，引用归零后按是否可缓存等条件放回可重用结构。默认情况下，有 hash 的块排到空闲队列末尾，最后才被复用。当前基准新增了参数 <code>evict_first</code>：调用方传 <code>True</code>，表示这些块的内容已由其他层持有（例如 simple KV offload 的 lazy 模式），有 hash 的块就改放到队首，最先被复用（<code>vllm/v1/core/block_pool.py:798-839</code>）。细节见<a href="../../../03-kv-cache/block-manager.html#62-为什么这样排顺序">块管理器 §6.2</a>。</li>
 <li><code>_maybe_evict_cached_block()</code>：物理块准备改作他用时，移除它的旧缓存身份。</li>
 </ul>
 <p>“在 free queue 中”“没有请求引用”“没有有效缓存内容”不是同义词。缓存内容可以保留到真正被驱逐时；设备 pool 也可能一直持有物理内存。</p>
@@ -366,7 +379,7 @@ physical_block = block_table[request][logical_block]
 slot = physical_block × C + offset
 </code></pre>
 <p>例如 C=4，A 的 block table 为 <code>[7,2]</code>，position=5，则落到物理 block 2 的 offset 1，slot=9。这个 slot 是概念上的 token 槽索引，具体 K/V 各维物理排布还由 backend 决定。</p>
-<p>阅读：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/block_table.py">gpu/block_table.py</a> 中的 <code>BlockTables</code> 与 <code>compute_slot_mappings()</code>，以及 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/input_batch.py">gpu/input_batch.py</a>。当前基准由一个 Triton kernel 在 GPU 上逐 token 计算上面的公式，对应语句是 <code>slot_ids = block_numbers * kv_block_size + block_offsets</code>（<code>vllm/v1/worker/gpu/block_table.py:415-422</code>）。启用上下文并行时，kernel 先把位置换算成本 rank 的局部位置（<code>vllm/v1/worker/gpu/block_table.py:398-413</code>），不属于本 rank 的 token 写成填充值（<code>vllm/v1/worker/gpu/block_table.py:423-424</code>）。</p>
+<p>阅读：<a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/block_table.py">gpu/block_table.py</a> 中的 <code>BlockTables</code> 与 <code>compute_slot_mappings()</code>，以及 <a href="https://github.com/vllm-project/vllm/blob/dadf740edf4e5339afcfc6ae39df6a6a9dbf1548/vllm/v1/worker/gpu/input_batch.py">gpu/input_batch.py</a>。当前基准由一个 Triton kernel 在 GPU 上逐 token 计算上面的公式，对应语句是 <code>slot_ids = block_numbers * kv_block_size + block_offsets</code>（<code>vllm/v1/worker/gpu/block_table.py:415-422</code>）。启用上下文并行时，kernel 先把位置换算成本 rank 的局部位置（<code>vllm/v1/worker/gpu/block_table.py:398-413</code>），不属于本 rank 的 token 写成填充值（<code>vllm/v1/worker/gpu/block_table.py:423-424</code>）。块表和 slot mapping 为什么要放在持久 GPU 缓冲里，CUDA Graph 捕获时 padding 填什么，见<a href="../../../03-kv-cache/block-manager.html#103-cuda-graph-下的块表与-slot-mapping">块管理器 §10.3</a>。</p>
 <h3 id="为什么要-persistent-state">为什么要 persistent state</h3>
 <p>连续两轮大多数请求仍相同。每轮重建完整 block table 和采样参数会增加 CPU 成本，因此 worker 保留状态并应用变化。</p>
 <p>MRV2 的设计进一步区分“请求存储位置”和“本轮输入顺序”：为活跃请求分配状态行，再按本轮需要 gather。相比反复重排全部持久状态，这可以减少耦合与 CPU 工作。</p>

@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>性能测量与排障：口径、仪器与拆解 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details open><summary>07 实验与验证</summary>
+<a href="index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="perf-troubleshooting.html" aria-current="page">性能测量与排障：口径、仪器与拆解</a>
+<a href="implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">07 实验与验证 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">性能测量与排障：口径、仪器与拆解</h1>
+<p><strong>本页定位</strong>：本页讲性能数字从哪里来：同一个指标在客户端、引擎和响应体里分别怎样计时，压测开始前的缓存状态怎样改变结果，现成指标自身会带来哪些误差，以及怎样把一次变慢拆到具体环节。分层测量的脚本、公开参考数据和故障演练放在<a href="measurement-and-drills.html">实测与故障演练</a>；怎样根据瓶颈选择优化手段，见<a href="../06-serving/optimization-playbook.html">推理优化方法</a>；LMCache 导出了哪些指标、各自注册在哪里，见 <a href="../06-serving/implementations/lmcache/observability.html">LMCache 可观测</a>；LMCache 实验的操作步骤见 <a href="implementations/lmcache/labs.html">LMCache 实验</a>。本页涉及的 LMCache 都是多进程（MP）架构：LMCache server 独立运行，vLLM 通过 MP connector 连接它。源码基线是 vLLM <code>dadf740edf</code>、SGLang <code>8f44124e60</code>、LMCache <code>bcafb031</code>，文中路径都相对各自仓库根。文中数字都是在注明的假设下按公式推出的，不是实测；第 8 节的验证清单也都没有执行。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>你可能遇到的现象</th><th>背后的问题</th><th>本页</th></tr></thead>
+<tbody>
+<tr><td>客户端 TTFT、Grafana 上的 TTFT 和响应体里的 TTFT 三个数对不上</td><td>起点和终点不同</td><td>§1</td></tr>
+<tr><td>vLLM bench 和 SGLang bench 测同一个服务端，TPOT 差好几倍</td><td>输出 token 数的来源不同</td><td>§2</td></tr>
+<tr><td>同一条命令跑第二遍，TTFT 明显变好</td><td>固定 seed 加上一轮留下的前缀缓存</td><td>§3</td></tr>
+<tr><td>开了 LMCache 之后，排队时间反而变长</td><td>vLLM 把外部 KV 的等待算进了排队</td><td>§4、§5</td></tr>
+<tr><td>查找耗时总是几十毫秒的整数倍</td><td>轮询量化</td><td>§6</td></tr>
+</tbody></table></div>
+
+<h2 id="1-同一个-ttft-有四种口径">1. 同一个“TTFT”有四种口径</h2>
+<p>假设一次压测里，某条请求在客户端测得 TTFT 640 ms，从 trace 里读到 vLLM 引擎侧的 TTFT 是 615 ms，响应体里的 <code>time_to_first_token_ms</code> 却只有 125 ms。三个数都没有算错，只是各自从不同的时刻算起。TTFT（Time To First Token，首 token 时延）只有在说清“从哪一刻算到哪一刻、用哪个时钟”之后，才能拿来比较。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>口径</th><th>起点</th><th>终点</th><th>包含</th><th>不包含</th><th>怎样拿到</th></tr></thead>
+<tbody>
+<tr><td>客户端（压测工具）</td><td>请求函数里的 <code>perf_counter()</code>，在拿到并发信号量<strong>之后</strong>才取</td><td>收到第一个被判定为 token 的块（两个工具的判定规则不同，见 §2.1）</td><td>网络往返、服务端排队与 prefill、SSE 序列化；SGLang bench 还包括每个请求新建 TCP 连接的时间（推导）</td><td>客户端在信号量上的等待</td><td>bench 默认输出</td></tr>
+<tr><td>引擎 Prometheus</td><td>vLLM：前端记录的 <code>arrival_time</code>（wall-clock）</td><td>前端处理第一批输出时，本轮统计对象创建时取的 <code>time.time()</code></td><td>引擎内排队（含外部 KV 的等待，§4.1）、prefill</td><td>请求到达服务端之前、首 token 离开前端之后的网络时间</td><td><code>vllm:time_to_first_token_seconds</code>；SGLang 是 <code>sglang:time_to_first_token_seconds</code>，带 <code>is_streaming</code> 标签，需要 <code>--enable-metrics</code>（默认关）</td></tr>
+<tr><td>每请求响应</td><td>vLLM：<code>scheduled_ts</code>，即请求第一次被调度</td><td><code>first_token_ts</code></td><td>prefill 的全部步，包括 chunked prefill 的多步和抢占</td><td>排队</td><td>服务端加 <code>--enable-per-request-metrics</code>（与 <code>--disable-log-stats</code> 互斥），流式最后一个 usage 块带 <code>metrics.time_to_first_token_ms</code> 和 <code>metrics.queue_time_ms</code>；bench 只在 <code>--save-detailed</code> 时把它们写进 JSON</td></tr>
+<tr><td>trace</td><td colspan="2">按阶段给出时长：vLLM 的请求 span 带 <code>gen_ai.latency.time_to_first_token</code>（与 Prometheus TTFT 取同一个值）、<code>gen_ai.latency.time_in_queue</code>、<code>gen_ai.latency.time_in_model_prefill</code> 等</td><td>引擎内各阶段</td><td>网络</td><td>vLLM 设 <code>--otlp-traces-endpoint</code> 即可导出这些请求级属性；<code>--collect-detailed-traces</code> 只用于模块级的细粒度追踪，官方说明它可能有性能开销</td></tr>
+</tbody></table></div>
+<p>vLLM 的命名最容易误读：响应里的 <code>time_to_first_token_ms</code> 定义为 <code>(first_token_ts − scheduled_ts) × 1000</code>（<code>vllm/entrypoints/generate/base/serving.py:69-70</code>），不含排队，含义更接近“prefill 时长”；Prometheus 和 trace 里的 TTFT 则从到达算起。把前者当成用户感受到的首字时间，会把排队整段漏掉。</p>
+<p>把上面的假设数字代进去。响应里 <code>queue_time_ms</code> = 480，<code>time_to_first_token_ms</code> = 125，引擎 TTFT = 615 ms，于是“到达 → 入队”与前端处理合计约 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>615</mn><mo>−</mo><mn>480</mn><mo>−</mo><mn>125</mn><mo>=</mo><mn>10</mn></math> ms；客户端比引擎多出的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>640</mn><mo>−</mo><mn>615</mn><mo>=</mo><mn>25</mn></math> ms，是请求进入服务端之前和首 token 离开前端之后的网络与协议处理时间。§5 会把这几段正式编号，并说明哪几段能这样相减。</p>
+<p>这张表有两个使用前提。第一，Prometheus 直方图只给分布，不给某一条请求的值；要逐请求配对，必须用每请求字段或 trace。第二，vLLM 前端的 <code>arrival_time</code> 用 wall-clock，EngineCore 的 QUEUED、SCHEDULED 等时间戳用 monotonic 时钟（<code>vllm/v1/metrics/stats.py:265-272</code>），客户端用 <code>perf_counter</code>。trace 属性和每请求字段已经换算成时长，可以直接比较；原始时间戳跨时钟域相减之前，要先确认它们属于同一个时钟。</p>
+
+<h2 id="2-基准工具怎样计时">2. 基准工具怎样计时</h2>
+<p>vLLM 的 <code>vllm bench serve</code>（入口 <code>vllm/benchmarks/serve.py</code>，HTTP 计时在 <code>vllm/benchmarks/lib/endpoint_request_func.py</code>）和 SGLang 的 <code>python3 -m sglang.benchmark.serving</code>（<code>python/sglang/benchmark/serving.py</code>）输出的表头几乎一样，都有 TTFT、TPOT、ITL、E2EL。但首 token 怎样识别、终点取哪个时刻、ITL 按什么粒度记、输出 token 数从哪来，两边都不同。用一个工具测两个引擎可以比较；用两个工具各测一个引擎，差异里会混进工具本身的口径。下文说的 SGLang bench “OAI 后端”，指 <code>sglang-oai</code>、<code>sglang-oai-chat</code>、<code>vllm</code>、<code>vllm-chat</code>、<code>lmdeploy</code> 这几个走 OpenAI 兼容接口的后端；“原生后端”指 <code>sglang</code>（<code>/generate</code>）。</p>
+
+<h3 id="21-起点终点与-itl-粒度">2.1 起点、终点与 ITL 粒度</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>项</th><th>vLLM <code>vllm bench serve</code></th><th>SGLang <code>sglang.benchmark.serving</code></th></tr></thead>
+<tbody>
+<tr><td>起点 <code>st</code></td><td>请求函数内的 <code>perf_counter()</code>，在拿到信号量之后</td><td>同样在拿到信号量之后</td></tr>
+<tr><td>首 token（completions）</td><td>第一个带 <code>choices</code> 的 SSE 消息，<code>text</code> 为空也算</td><td>第一个 <code>choices[0].text</code> 非空的消息；空文本块（例如特殊 token）被跳过</td></tr>
+<tr><td>首 token（chat）</td><td>第一个带 content、reasoning、reasoning_content、tool_calls 或 function_call 的增量；<code>content</code> 为空字符串且不带 <code>role</code> 的增量也算</td><td>第一个 <code>reasoning_content</code>（或 <code>reasoning</code>）与 <code>content</code> 拼接后非空的增量</td></tr>
+<tr><td>终点（latency）</td><td>最后一个 token 块的时间戳；尾部的 usage 块和 <code>[DONE]</code> 不推进终点</td><td>每读到一行 SSE 都更新，包括 usage 块和 <code>[DONE]</code></td></tr>
+<tr><td>ITL（Inter-Token Latency，相邻输出的间隔）</td><td>每个 chunk 记一个样本，一个 chunk 里可能有多个 token</td><td>OAI 后端每个 chunk 一个样本；原生后端把 chunk 间隔按新增 token 数平分。只有后端是 <code>sglang-oai</code> 或 <code>sglang-oai-chat</code>、并且从 <code>/server_info</code> 读到 <code>avg_spec_accept_length &gt; 0</code>（即服务端开了投机解码）时，才改为按重新分词的结果拆分</td></tr>
+</tbody></table></div>
+<p>ITL 粒度的差别会直接改变分布。假设一个 chunk 带着 3 个 token，在上一个 chunk 之后 30 ms 到达：vLLM 记 1 个 30 ms 的样本；SGLang 原生后端记 3 个 10 ms 的样本。同样的服务端行为，vLLM 的 ITL P99 会偏向 30 ms，SGLang 的会偏向 10 ms。投机解码或 <code>stream_interval &gt; 1</code> 时一个 chunk 带多个 token 的情况最常见；两边服务端的 <code>stream_interval</code> 默认都是 1。用 <code>--backend vllm</code> 打一个开了投机解码的 vLLM 服务端时，SGLang bench 不会触发重新分词的拆分，ITL 仍按 chunk 记。</p>
+<p>SGLang 的终点包含 usage 块和 <code>[DONE]</code>，所以它的 E2EL 比 vLLM 口径多出最后一个 token 到流结束之间的时间。这段有多长取决于服务端，本页没有量化。</p>
+
+<h3 id="22-输出-token-数从哪来">2.2 输出 token 数从哪来</h3>
+<p>两边的 TPOT（Time Per Output Token，除首 token 外每个输出 token 的平均时间）公式相同：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>TPOT</mtext><mo>=</mo><mfrac><mrow><mtext>latency</mtext><mo>−</mo><mtext>ttft</mtext></mrow><mrow><mtext>output_len</mtext><mo>−</mo><mn>1</mn></mrow></mfrac></math></div>
+<p>例如 latency = 2.500 s、ttft = 0.300 s、output_len = 129，则 TPOT = (2.500 − 0.300) ÷ 128 ≈ 17.19 ms。输出不超过 1 个 token 的请求，两边都不放进 TPOT 的均值和百分位统计；只在算 goodput 时把它的 TPOT 记为 0（vLLM 的 <code>tpots</code> 与 <code>all_tpots</code> 两个列表，见 <code>vllm/benchmarks/serve.py:659-665</code>、<code>vllm/benchmarks/serve.py:683-684</code>；SGLang 见 <code>python/sglang/benchmark/serving.py:1176-1177</code>、<code>python/sglang/benchmark/goodput.py:32-35</code>）。</p>
+<p>公式相同，分母却可能来自不同地方。vLLM 的 completions 和 chat 请求都写死了 <code>stream: True</code> 和 <code>stream_options.include_usage</code>，所以 output_len 优先取服务端 usage 里的 <code>completion_tokens</code>；usage 缺失时用 bench 端的分词器重新分词，源码注释说明这可能略微偏多；连分词器都没有时记为 1（<code>vllm/benchmarks/serve.py:641-656</code>）。</p>
+<p>SGLang bench 的 OAI 后端先把 output_len 初始化为请求里给的值，读到 usage 才覆盖（<code>python/sglang/benchmark/serving.py:341</code>、<code>:386-388</code>、<code>:497</code>、<code>:551-553</code>）。它的 OAI 请求体不带 <code>stream_options</code>；SGLang 服务端的 <code>stream_response_default_include_usage</code> 默认是 False，vLLM 服务端的 <code>enable_force_include_usage</code> 也默认是 False。由源码可以推出（未运行验证）：用 SGLang bench 的 OAI 后端打这两种服务端时，服务端不发 usage，output_len 停在请求值。默认开着 <code>ignore_eos</code> 时，请求值和实际值相等，看不出问题；一旦加 <code>--disable-ignore-eos</code>，请求在 EOS 处提前结束，TPOT、<code>total_output</code>、<code>output_throughput</code> 以及 goodput 里的 TPOT 判定就都按请求长度算了。completions 路径还有一个细节：读 usage 的那一行写在 <code>choices[0].text</code> 非空的分支里，usage 放在空文本块里时不会被读到；遇到 <code>choices=[]</code> 的纯 usage 块时，<code>data["choices"][0]</code> 会越界，请求被判为失败。各服务端是否会发这种块：未核。chat 路径在检查 <code>choices</code> 之前就读 usage，不受这一条影响。</p>
+<p>代入一组假设：请求 output_len = 1024，模型在第 200 个 token 遇到 EOS，latency = 4.0 s，ttft = 0.3 s。真实 TPOT = 3.7 ÷ 199 ≈ 18.59 ms；按请求值算成 3.7 ÷ 1023 ≈ 3.62 ms，低估约 1023 ÷ 199 ≈ 5.1 倍，输出吞吐则被高估 1024 ÷ 200 = 5.12 倍。SGLang 的结果里另有一行 <code>Total generated tokens (retokenized)</code>，按 bench 端重新分词计数，它与 <code>Total generated tokens</code> 明显不一致时，就是这个问题。</p>
+<p>输入 token 数也有类似差别：vLLM 在服务端 usage 带 <code>prompt_tokens</code> 时用它覆盖数据集长度；SGLang 统计 <code>total_input</code> 时用数据集给的 <code>prompt_len</code>。对 <code>random</code> 和 <code>prefix_repetition</code> 数据集，vLLM 会先用服务端 <code>/tokenize</code> 给第 1 条 prompt 分词，长度与预期不同时，逐条检查：只有服务端分出的 token 比预期多的 prompt 才截断到预期长度再解码回文本，比预期少的原样保留（<code>vllm/benchmarks/serve.py:143-159</code>）。</p>
+
+<h3 id="23-百分位goodput-与峰值吞吐">2.3 百分位、goodput 与峰值吞吐</h3>
+<p>vLLM 默认只报 <code>ttft,tpot,itl</code> 三项的 P99，不报 E2EL 的百分位；<code>--percentile-metrics</code> 可以加 <code>e2el</code>、<code>client_queue_time</code>、<code>e2el_including_client_queue</code>，<code>--metric-percentiles</code> 默认 <code>"99"</code>。SGLang 固定输出 mean、median、std、p90、p95、p99，ITL 另加 max，不能配置。两边的百分位都用 <code>np.percentile</code> 的默认插值。</p>
+<p>两边都支持 <code>--goodput KEY:VALUE</code>（单位 ms，KEY 只能是 <code>ttft</code>、<code>tpot</code>、<code>e2el</code>）。判定都在客户端事后进行：只看成功的请求，各项指标都不超过 SLO 才算达标。分母不同：vLLM 的 <code>request_goodput</code> = 达标请求数 ÷ 测试时长；SGLang 另报 <code>slo_attainment</code> = 达标数 ÷ 全部请求数，分母<strong>包含失败请求</strong>。假设 1,000 条请求里 20 条失败、成功的 980 条中有 900 条达标，SGLang 报 900 ÷ 1000 = 90.0%；如果按成功请求算，会得到 900 ÷ 980 ≈ 91.8%。两个百分比都可以用，报告里写明分母即可。</p>
+<p>“峰值输出吞吐”（<code>max_output_tokens_per_s</code>）在两边都是把 <code>ttft</code> 加上逐个累加的 <code>output.itl</code> 得到的时刻放进 1 秒的桶里计数，每个时刻记 1（<code>vllm/benchmarks/serve.py:730-743</code>、<code>python/sglang/benchmark/serving.py:1219-1232</code>）。所以它数的是 <code>itl</code> 列表里的条目，而这取决于 §2.1 的粒度：vLLM 和 SGLang 的 OAI 后端每个 chunk 一条，数的是 chunk；SGLang 原生后端已按新增 token 数展开，除首块外数的是 token（首块含多个 token 时只记 1 次）。重新分词的拆分只用于 ITL 统计，不改变峰值吞吐的计数（<code>python/sglang/benchmark/serving.py:1269</code>）。由此可以推出（未运行验证）：在按 chunk 计数的路径上，投机解码平均每个 chunk 带 2.5 个 token 时，报出的峰值 400 tok/s 实际约是 1,000 tok/s。</p>
+
+<h3 id="24-非流式连接与测试时长">2.4 非流式、连接与测试时长</h3>
+<p>vLLM 的 OpenAI 系请求函数（completions、chat、responses、audio）都写死了 <code>stream: True</code>，没有关闭流式的开关。<code>--extra-body '{"stream":false}'</code> 会通过 <code>payload.update(extra_body)</code> 覆盖这个字段；覆盖之后流式解析器怎样处理非 SSE 响应、请求会不会被判为失败：未核。池化类后端记 <code>ttft = latency</code>。SGLang bench 用 <code>--disable-stream</code> 时，chat 路径直接把 TTFT 设成总延迟，客户端的非流式 TTFT 没有意义；但 SGLang 引擎侧的 <code>sglang:time_to_first_token_seconds</code> 在非流式请求下用调度器记录的首 token 时间，并用 <code>is_streaming</code> 标签区分，所以引擎侧的值仍然可用。</p>
+<p>连接方式也不同。SGLang bench 的各请求函数都 <code>async with</code> 新建一个 <code>ClientSession</code>，vLLM 用一个带 keepalive 的 <code>TCPConnector</code> 连接池复用连接。由源码可以推出（未运行验证）：SGLang bench 的 TTFT 包含每个请求的 TCP 建连，走 https 时还包含 TLS 握手。后端名含 <code>sglang</code> 时，SGLang 的 <code>benchmark_duration</code> 在一次 <code>/server_info</code> GET 之后才取值，测试时长多算一次 HTTP 往返（推导）；vLLM 在所有请求 <code>gather</code> 结束后立即取时长。</p>
+
+<h2 id="3-负载形状与缓存状态是口径的一部分">3. 负载形状与缓存状态是口径的一部分</h2>
+<p>同一个服务端，换一种到达方式、少一次 warmup、换一个 seed，TTFT 就可能差一个量级。对 KV 缓存实验来说，压测开始时缓存里已经有什么，和请求长什么样一样重要。这一节讲为什么；具体操作步骤见 <a href="../06-serving/implementations/lmcache/observability.html#2-实验按阶梯一步一步做">LMCache 可观测 §2 的阶梯实验</a>和 <a href="implementations/lmcache/labs.html#b2-排除-apc-造成的假收益">LMCache 实验 B2</a>。</p>
+
+<h3 id="31-到达过程与并发上限">3.1 到达过程与并发上限</h3>
+<p>两边的 <code>--request-rate</code> 默认都是 inf，也就是全部请求在 t = 0 一起发出，测到的是“瞬时灌满”下的表现。设成有限值时，vLLM 的请求间隔服从 Gamma 分布，形状参数 <var>k</var> 取 <code>--burstiness</code>（默认 1.0，即指数分布），尺度 <var>θ</var> = 1/(<var>λ</var><var>k</var>)，<var>λ</var> 是请求速率：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>E</mi><mo stretchy="false">[</mo><mi>Δ</mi><mo stretchy="false">]</mo><mo>=</mo><mi>k</mi><mi>θ</mi><mo>=</mo><mfrac><mn>1</mn><mi>λ</mi></mfrac><mo>,</mo><mspace width="2em"></mspace><mtext>CV</mtext><mo>=</mo><mfrac><mn>1</mn><msqrt><mi>k</mi></msqrt></mfrac></math></div>
+<p>例如 <var>λ</var> = 4 req/s、burstiness = 0.25，则 <var>θ</var> = 1/(4 × 0.25) = 1 s，平均间隔仍是 0.25 s，变异系数 CV = 1/√0.25 = 2，到达比泊松过程更成簇。vLLM 还会把累计间隔<strong>归一化</strong>，让最后一条请求恰好在 N/<var>λ</var> 时刻发出（只在没有 ramp-up 时这样做，<code>vllm/benchmarks/serve.py:515-531</code>）：1,000 条请求、<var>λ</var> = 4 时，总发送时长固定为 250 s。SGLang 只有指数间隔，不归一化，没有 burstiness 参数；它可以用 <code>--use-trace-timestamps</code> 按 mooncake trace 的时间戳回放。</p>
+<p>并发上限的影响更隐蔽。两个工具都在 <code>async with semaphore</code> 之内才调用请求函数，<code>st</code> 也在函数内取（<code>vllm/benchmarks/serve.py:1012-1022</code>、<code>python/sglang/benchmark/serving.py:1437-1443</code>），所以 TTFT 和 E2EL 都<strong>不含</strong>客户端排队。假设 <var>λ</var> = 10 req/s，<code>--max-concurrency 2</code>，每条请求 E2EL 约 0.5 s：客户端最多每秒完成 2 ÷ 0.5 = 4 条，60 s 内到达 600 条、最多完成 240 条，积压 360 条，最后到达的请求还要在客户端等约 360 ÷ 4 = 90 s。这 90 s 一点也不会出现在 TTFT 里，TTFT 看起来和空载差不多。vLLM 为此另记 <code>client_queue_time = start_time − request_arrival_time</code>，只在设了 <code>--max-concurrency</code> 时报告；<code>e2el_including_client_queue</code> 还要求 <code>request_rate</code> 有限（<code>vllm/benchmarks/serve.py:1369-1378</code>）。SGLang 没有对应口径。因此“有限速率 + 并发上限”的组合下，TTFT 会<strong>偏低</strong>，而不是偏高。</p>
+<p>vLLM 另有 <code>--probe-request-rate</code>（默认 0）：大于 0 时另起一个协程，用独立的单连接发送 prompt 为 “Hi”、输出 1 个 token 的探测请求，不受 <code>--max-concurrency</code> 限制，结果单独报告完成数、失败数和 E2EL 的中位数、P99、最大值。这个协程是串行的：发一条、等它完成、再 sleep 1/rate，所以实际周期约为“探测 E2EL + 1/rate”（<code>vllm/benchmarks/serve.py:1027-1046</code>）。由此可以推出，它适合用来观察“外部 KV 传输会不会拖慢无关请求”，也可以作为 §7.3 的锚点。</p>
+
+<h3 id="32-warmupseed-与-reset">3.2 warmup、seed 与 reset</h3>
+<p>KV 实验最常见的失误，是基线组在不知情的情况下已经命中了前缀缓存。基线代码里有五条机制会造成这种情况。</p>
+<p><strong>warmup 复用第 1 条正式请求的 prompt。</strong>vLLM 的 warmup 直接用 <code>input_requests[0]</code> 的 prompt 和长度，<code>--num-warmups</code> 默认 0；开启 <code>--ready-check-timeout-sec</code>（默认 0，即跳过）时，就绪检查也用同一个 prompt 发真实的生成请求，失败后每 5 s 重试（<code>vllm/benchmarks/serve.py:880-954</code>、<code>vllm/benchmarks/lib/ready_checker.py:18-80</code>）。SGLang 默认 <code>--warmup-requests 1</code>，非 mooncake 数据集时同样用 <code>input_requests[0]</code>，只把 output_len 截到不超过 32；它的就绪检查（<code>--ready-check-timeout-sec</code> 默认 60）只是对 <code>/v1/models</code> 反复发 GET，不污染缓存。推导：开了 warmup 或 vLLM 的就绪检查后，第 1 条正式请求的 TTFT 会命中前缀缓存。</p>
+<p>命中多少有上限。vLLM 查找时只用前 <code>num_tokens − 1</code> 个 token，最后一个 token 总要重算，而且只命中满块（<code>vllm/v1/core/kv_cache_manager.py:270-273</code>）。块大小为 <var>b</var>、prompt 长 <var>n</var> 时，完全重复的请求本地最多命中：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>H</mi><mtext>max</mtext></msub><mo>=</mo><mrow><mo>⌊</mo><mfrac><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow><mi>b</mi></mfrac><mo>⌋</mo></mrow><mo>×</mo><mi>b</mi></math></div>
+<p>假设块大小 64，1,024 token 的 prompt 最多命中 ⌊1023/64⌋ × 64 = 15 × 64 = 960 个 token，命中率上限 960/1024 = 93.75%。块大小由注意力后端和配置决定，代入前先查实际值。</p>
+<p><strong>seed 是固定的。</strong>vLLM 的 <code>--seed</code> 默认 0，SGLang 默认 42，它们决定数据集采样（vLLM 的 random 数据集直接用它做随机种子）。同一条命令重跑，prompt 完全相同。推导：对一个没重启的服务端重跑，第二轮会命中 vLLM 的 APC（Automatic Prefix Caching，自动前缀缓存）或 SGLang 的 radix 树；接了 LMCache server 时还会命中 LMCache。</p>
+<p><strong>SGLang 的 flush 条件很窄。</strong>只有后端名字里含 <code>sglang</code> 并且设置了环境变量 <code>SGLANG_IS_IN_CI</code>，或者显式加了 <code>--flush-cache</code>，才会在 warmup 之后 flush；之后无论是否 flush，都固定 sleep 1 s 再开始正式压测。后端名以 <code>vllm</code> 开头时，flush 调用 vLLM 的 <code>/reset_prefix_cache</code>；无论打哪种服务端，都只用 <code>raise_for_status()</code> 检查 HTTP 状态码。</p>
+<p><strong>vLLM 的 <code>/reset_prefix_cache</code> 有三个限制。</strong>第一，它只在 <code>VLLM_SERVER_DEV_MODE=1</code> 时注册。第二，还有块被占用时（例如有请求在跑，或异步 offload 还在进行），它返回 <code>{"success": false}</code>，HTTP 状态仍是 200（<code>vllm/entrypoints/serve/dev/cache/api_router.py:20-44</code>）；只检查状态码的调用方看不出失败。第三，<code>reset_external</code> 默认 False，不清外部 connector 的缓存；即使设为 true，vLLM 内置的 <code>LMCacheMPConnector</code> 也没有覆盖 <code>reset_cache()</code>，基类实现只打一条 debug 日志。LMCache 包里的 MP connector 实现了 <code>reset_cache()</code>，但发给各个 LMCache server 的是非强制 CLEAR，正在被读写锁保护的对象会保留。</p>
+<p><strong><code>vllm bench sweep</code> 每轮之后可能自动 reset。</strong>它用 <code>VLLM_SERVER_DEV_MODE=1</code> 启动服务端；没有指定 <code>--after-bench-cmd</code>、并且服务端命令是 <code>vllm</code> 时，每轮之后依次调用 <code>/reset_prefix_cache</code>、<code>/reset_mm_cache</code>、<code>/reset_encoder_cache</code>，但不带 <code>reset_external</code>，也只检查 HTTP 状态码，不读 <code>success</code>。</p>
+<p>由这五条可以得出一组做法建议（不是工具的默认行为）：每轮换一个 seed，或每轮重启引擎；需要冷缓存时，连外部缓存一起换成新的 LMCache server 实例或新存储目录（与 <a href="implementations/lmcache/labs.html#b3-l2-与性能矩阵">LMCache 实验 B3</a>“每次实验用新目录”同理）；调用 reset 后读响应体里的 <code>success</code>；每轮开始和结束时各抓一次 <code>vllm:prefix_cache_hits</code> 和 <code>lmcache_mp.lookup_hit</code>，用增量确认这一轮的命中符合设定。</p>
+
+<h3 id="33-数据集与采样默认值">3.3 数据集与采样默认值</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>项</th><th>vLLM</th><th>SGLang</th></tr></thead>
+<tbody>
+<tr><td>默认数据集</td><td><code>random</code></td><td><code>sharegpt</code></td></tr>
+<tr><td>random 数据集的输入 / 输出长度参数默认值</td><td>1024 / 128</td><td>1024 / 1024</td></tr>
+<tr><td><code>ignore_eos</code></td><td><code>--ignore-eos</code> 默认关，但数据集为 <code>random</code>、<code>random-mm</code> 且后端兼容 OpenAI 时强制开启，<code>timed_trace</code> 数据集也强制开启</td><td>completions、chat、原生和 truss 后端都按 <code>ignore_eos = not --disable-ignore-eos</code> 设置，即默认开启；trt 后端不支持 <code>ignore_eos</code>，改用 <code>min_length</code>/<code>end_id</code> 实现；gserver 后端未核</td></tr>
+<tr><td>temperature</td><td><code>--temperature</code> 默认不设，由服务端默认值决定，并打印警告</td><td>OAI 后端默认发 0.0；原生后端 <code>--temperature</code> 默认 0.0</td></tr>
+<tr><td><code>--seed</code></td><td>0</td><td>42</td></tr>
+<tr><td><code>--num-prompts</code></td><td>1000</td><td>1000</td></tr>
+</tbody></table></div>
+<p>所以“<code>ignore_eos</code> 两边默认相反”的说法在这个基线上已经不成立：vLLM 用默认的 random 数据集时，同样强制开启。SGLang chat 函数里有一行注释写 “Default to False”，紧接着的代码却按默认开启设置，读代码时以代码为准。temperature 不影响 <code>ignore_eos</code> 下的输出长度，但会改变采样路径和投机解码的接受率，对比引擎时必须写明。</p>
+
+<h2 id="4-引擎指标的定义与更新时机">4. 引擎指标的定义与更新时机</h2>
+<p>看板上一个“KV 使用率 70%”，可能表示显存快满了，也可能表示还能再接很多请求；一个“命中率 25%”，换个分母就是 96.9%。读引擎指标之前，要先知道它的分子分母、记录时机和刷新周期。</p>
+
+<h3 id="41-vllm">4.1 vLLM</h3>
+<p><strong>KV 使用率。</strong><code>vllm:kv_cache_usage_perc</code> 的定义是</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>u</mi><mo>=</mo><mn>1</mn><mo>−</mo><mfrac><msub><mi>N</mi><mtext>free</mtext></msub><mrow><msub><mi>N</mi><mtext>gpu_blocks</mtext></msub><mo>−</mo><mn>1</mn></mrow></mfrac></math></div>
+<p>减 1 是扣掉 null 块。<var>N</var><sub>free</sub> 是空闲队列的长度；块的引用数降到 0 时就回到空闲队列，带前缀 hash 的块也一样，只是排在队尾、最后被复用（<code>vllm/v1/core/block_pool.py:824-837</code>、<code>vllm/v1/core/block_pool.py:903-923</code>）。所以 <var>N</var><sub>free</sub> 包含“已缓存但没人引用”的块，这个使用率表示被请求持有的块占比。假设 <var>N</var><sub>gpu_blocks</sub> = 1001，空闲队列 300 块，其中 200 块还挂着前缀缓存：<var>u</var> = 1 − 300/1000 = 70%。那 200 块缓存内容不计入使用率，前缀缓存装得再满也不会把它推高。</p>
+<p><strong>本地前缀命中。</strong>按 token 计：queries 是请求的<strong>全部</strong> <code>num_tokens</code>，hits 是本地命中的 token 数，在请求<strong>被准入时</strong>记录（<code>vllm/v1/core/kv_cache_manager.py:276-285</code>、<code>vllm/v1/core/sched/scheduler.py:1545-1549</code>）。由于最后一个 token 永远不命中（§3.2），这个比值到不了 100%。被抢占后重新准入的请求单独统计，不进主口径。Prometheus 上的 <code>vllm:prefix_cache_queries</code>、<code>vllm:prefix_cache_hits</code> 是累计 counter；控制台日志里的 “Prefix cache hit rate” 来自一个只保留最近 1,000 个请求的滑动窗口（<code>vllm/v1/metrics/stats.py:39-117</code>、<code>vllm/v1/metrics/loggers.py:122-126</code>）。两者在流量变化时会给出不同的数。</p>
+<p><strong>外部命中。</strong><code>vllm:external_prefix_cache_queries</code> = 请求 token 数 − 本地命中；<code>vllm:external_prefix_cache_hits</code> = connector 在准入时<strong>承诺</strong>能加载的 token 数，不代表最终加载成功。</p>
+<p>三种命中率的分母各不相同。教学算例（假设 LMCache chunk 为 256，最后一个 token 预留不命中）：8,192 token 的 prompt，APC 命中 2,048，LMCache 补 5,888，合计 7,936 = 31 × 256。</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtable columnalign="left"><mtr><mtd><mtext>本地命中率</mtext><mo>=</mo><mfrac><mn>2048</mn><mn>8192</mn></mfrac><mo>=</mo><mn>25.0</mn><mo>%</mo></mtd></mtr><mtr><mtd><mtext>外部命中率</mtext><mo>=</mo><mfrac><mn>5888</mn><mrow><mn>8192</mn><mo>−</mo><mn>2048</mn></mrow></mfrac><mo>=</mo><mfrac><mn>5888</mn><mn>6144</mn></mfrac><mo>≈</mo><mn>95.8</mn><mo>%</mo></mtd></mtr><mtr><mtd><mtext>合并口径</mtext><mo>=</mo><mfrac><mn>7936</mn><mn>8192</mn></mfrac><mo>≈</mo><mn>96.9</mn><mo>%</mo></mtd></mtr></mtable></math></div>
+<p>三个数都对，报告里写明分母是什么就行。LMCache 自己的命中率还有第四种分母（<code>lookup_prompt</code> 或 <code>lookup_requested</code>），见 <a href="../06-serving/implementations/lmcache/observability.html#12-四条反直觉的口径">LMCache 可观测 1.2</a>。</p>
+<p><strong>排队与外部 KV 的阶段。</strong><code>vllm:request_queue_time_seconds</code> 从第一次 QUEUED 算到第一次 SCHEDULED。对需要异步加载外部 KV 的请求，调度器先把它置为 <code>WAITING_FOR_REMOTE_KVS</code> 并 <code>continue</code>，不记 SCHEDULED；只有同步路径才记（<code>vllm/v1/core/sched/scheduler.py:1551-1588</code>）。加载完成、请求被放行并选中时才记 SCHEDULED。所以这个“排队时间”同时包含真正的容量排队、LMCache 查找轮询和远端 KV 装载。<code>vllm:num_requests_waiting</code> 也一样：它等于 <code>vllm:num_requests_waiting_by_reason</code> 的 <code>capacity</code> 与 <code>deferred</code> 两项之和，等 KV 传输的请求计入 <code>deferred</code>（<code>vllm/v1/metrics/loggers.py:553-564</code>）。另有 <code>vllm:num_requests_kv_fetch_by_stage{stage=waiting_to_start|in_progress|completed_waiting}</code>，只在 KV consumer 角色下注册（<code>vllm/v1/metrics/loggers.py:575-597</code>）。这几个都是 gauge，只能告诉你“此刻有几条请求处在哪个阶段”，不能给出某条请求在各阶段各待了多久。</p>
+<p><strong>其他。</strong>抢占看 <code>vllm:num_preemptions</code>（counter）和 <code>vllm:request_num_preemptions</code>（每请求直方图）。<code>vllm:prompt_tokens_by_source{local_compute|local_cache_hit|external_kv_transfer}</code> 按来源拆 prompt token；<code>vllm:prompt_tokens_cached_by_source{device|host|disk|p2p|external_unspecified}</code> 按提供命中的层级拆，在准入时计数，各项之和等于本地与外部命中之和。<code>vllm:inter_token_latency_seconds</code> 用相邻两次引擎输出的时间戳之差，每步记一个样本，开投机解码时一步可能产出多个 token，与 §2.1 的客户端 ITL 不是同一个粒度。vLLM 内置的 <code>LMCacheMPConnector</code> 不提供 connector 统计；LMCache 包里的 MP connector 实现另外注册 <code>vllm:lmcache_mp_lookup_duration_seconds</code>，开启 <code>enable_kv_events</code> 时还会给 KV 事件指标绑定标签，名字分两种写法：<code>vllm:lmcache_mp_kv_events_buffered</code>、<code>vllm:lmcache_mp_kv_events_generated_total</code>、<code>vllm:lmcache_mp_kv_events_drained_total</code>，以及 <code>vllm:lmcache_mp_kv_event_batches_total</code>、<code>vllm:lmcache_mp_kv_event_resyncs_total</code>。</p>
+<p><strong>更新时机。</strong>调度统计每步随输出送到前端，Prometheus 的 gauge 和 counter 在 <code>record()</code> 时更新；控制台日志默认每 <code>VLLM_LOG_STATS_INTERVAL</code> = 10.0 s 打一行；直方图分桶可以用 <code>--custom-histogram-buckets</code> 按族替换，排队时间直方图属于 <code>request_latency</code> 族。</p>
+
+<h3 id="42-sglang">4.2 SGLang</h3>
+<p>SGLang 的指标需要 <code>--enable-metrics</code>（默认关）才导出。</p>
+<p><strong>使用率。</strong><code>sglang:full_token_usage</code> 的定义是</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>full_token_usage</mtext><mo>=</mo><mfrac><mrow><mi>C</mi><mo>−</mo><mi>A</mi><mo>−</mo><mi>E</mi></mrow><mi>C</mi></mfrac></math></div>
+<p><var>C</var> 是 token 池容量，<var>A</var> 是空闲槽位，<var>E</var> 是可淘汰的（缓存着但没有请求锁住的）token（<code>python/sglang/srt/managers/scheduler_components/pool_stats_observer.py:272-285</code>）。它等于 1 减去准入时可用的余量 (<var>A</var> + <var>E</var>)/<var>C</var>，反映的是准入压力，不是 HBM 被占了多少。假设 <var>C</var> = 100,000，<var>A</var> = 20,000，<var>E</var> = 50,000：池里有内容的槽位占 80%，但 <code>full_token_usage</code> 只有 0.30，因为那 50,000 个缓存 token 随时可以让出来。<code>sglang:token_usage</code> 取各个池里的最大值，混合 SSM 模型还会把 mamba 池算进来，结果四舍五入到两位小数。另有 <code>sglang:kv_available_tokens</code>、<code>sglang:kv_evictable_tokens</code>、<code>sglang:kv_used_tokens</code> 三个绝对值 gauge。</p>
+<p><strong>命中率。</strong><code>sglang:cache_hit_rate</code> 是<strong>当前这一个 prefill 批次</strong>的 token 命中率，扣除了被 retract 后重算的部分，不是窗口值（<code>python/sglang/srt/managers/scheduler_components/metrics_reporter.py:829-840</code>）。要算窗口命中率，用 <code>sglang:prefill_effective_tokens_total</code>，它的说明文字给出了公式：窗口命中率 = 各 <code>*_hit</code> 模式之和的 <code>rate()</code> ÷ 所有模式之和的 <code>rate()</code>，分层命中率只把单个 <code>*_hit</code> 放进分子（<code>python/sglang/srt/observability/metrics_collector.py:1088-1098</code>）。写成 PromQL 大致是：</p>
+<pre><code class="language-text">sum(rate(sglang:prefill_effective_tokens_total{mode=~"device_hit|host_hit|storage_hit"}[1m]))
+/ sum(rate(sglang:prefill_effective_tokens_total[1m]))</code></pre>
+<p><strong>retract 与排队。</strong>retract（SGLang 把运行中的请求撤回等待队列）有 gauge <code>sglang:num_retracted_reqs</code>、counter <code>sglang:num_retracted_requests_total</code>，以及按输入、输出 token 计的 <code>sglang:num_retracted_input_tokens_total</code>、<code>sglang:num_retracted_output_tokens_total</code>；名为 <code>num_retracted_reqs_total</code> 的指标在基线里不存在。<code>sglang:queue_time_seconds</code> 从进入等待队列算到第一次前向，每请求一个样本；每请求拆分里 <code>other_queue = queue_time − storage_prefetch_wait</code> 的定义（<code>python/sglang/srt/observability/req_time_stats.py:111-114</code>）说明，HiCache 存储预取的等待是算在排队时间里的。它的默认分桶在 10 ms 和 50 ms 之间没有边界（§6）。按阶段的时延另见 <code>sglang:per_stage_req_latency_seconds</code>。</p>
+<p><strong>更新时机。</strong>prefill 指标每批都上报；decode 指标每 <code>--decode-log-interval</code>（默认 40）个 decode 步上报一次。假设每个 decode 步 25 ms，decode 指标约每 1 s 刷新一次，比这更短的波动在 decode 指标里看不到。</p>
+
+<h3 id="43-lmcache-mp">4.3 LMCache MP</h3>
+<p>LMCache MP 的指标都以 <code>lmcache_mp.</code> 开头，名字和注册位置见 <a href="../06-serving/implementations/lmcache/observability.html#11-新基线导出的指标名">LMCache 可观测 1.1</a>。这里只补排障时需要的几类。</p>
+<ul>
+<li><strong>GPU 侧吞吐。</strong><code>l0_l1_store_throughput</code> 和 <code>l0_l1_load_throughput</code> 是 GB/s 直方图（1 GB = 10<sup>9</sup> B），按复合键 <code>(transfer_key, device)</code> 配对 START/END 事件，每配成一对记一个样本（旧版本的发布方没有 <code>transfer_key</code> 时退回 <code>session_id</code>）。所以样本粒度是“每次传输 × 每个设备”：一个请求在 chunked prefill 中有几次传输就有几个样本，TP/PP 下每张卡各记一份。LMCache 驱动的传输，窗口由 GPU 流上的 START/END 事件界定；engine 驱动的传输，窗口是 CPU 上从 worker 交接准备好到 commit，含 RPC 和序列化开销，<code>device</code> 标签为 <code>"cpu"</code>。<code>transfer_staging_throughput</code> 只记 DMA staging 段；<code>transfer_phase_bytes</code> 和 <code>transfer_phase_elapsed</code> 是按阶段累计的字节和耗时，只有 staging 阶段能用两者相除求速率，kernel 阶段的耗时主要是在等同卡上的推理引擎让出 SM。</li>
+<li><strong>在途数。</strong><code>num_submitted_retrieves</code> 减 <code>num_finished_retrieves</code>（store 同理）是某张卡的 GPU 流上在途的传输数。例如提交 1,200、完成 1,180，就有 20 个在途。“finished” 只表示传输离开了流，不表示成功，什么也没取到的 retrieve 也会计入；成功与数据量另看 <code>num_chunks_loaded</code> 和上面的吞吐直方图，超时看 <code>timeouts{exception_type}</code>。</li>
+<li><strong>健康状态。</strong>基线里没有名为 <code>lmcache_is_healthy</code> 的指标。健康状态只存在于 vLLM 侧 MP adapter 的 <code>is_healthy</code> 属性和日志里：每个 server 一个事件标志，全部置位才算健康；查找 RPC 超时会把对应 server 标为不健康并打一条 WARNING。不健康期间提交的 retrieve 会被直接丢弃，相关块交给 vLLM 的错误恢复流程。LMCache server 的 <code>/healthcheck</code> 只检查 <code>app.state.engine</code> 是否存在，详细状态看 <code>/status</code>。所以 <code>/healthcheck</code> 返回正常，不说明查找和加载在正常工作。</li>
+</ul>
+
+<h2 id="5-一次外部命中的-ttft-拆解">5. 一次外部命中的 TTFT 拆解</h2>
+<p>§1 的例子里，排队时间 480 ms 占了 TTFT 的大半。它是容量不够，还是 LMCache 加载太慢？要回答，得把 TTFT 拆成段，并知道每一段有没有现成仪器。下面以 vLLM 加 LMCache MP 的异步加载路径为例，把一条请求从客户端发出到客户端收到首 token 拆成 S0–S5 六段。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>段</th><th>时间区间</th><th>现成仪器</th><th>精度与限制</th></tr></thead>
+<tbody>
+<tr><td>S0</td><td>客户端发出 → 服务端 <code>arrival_time</code></td><td>无；只能用客户端 TTFT 减引擎 TTFT 得到残差</td><td>残差里还混着 S5</td></tr>
+<tr><td>S1</td><td><code>arrival_time</code> → EngineCore 记 QUEUED</td><td>无单独指标</td><td><code>arrival_time</code> 是否早于 chat 模板渲染：未核</td></tr>
+<tr><td>S3</td><td>QUEUED → SCHEDULED</td><td><code>vllm:request_queue_time_seconds</code>；trace 属性 <code>gen_ai.latency.time_in_queue</code>；每请求 <code>queue_time_ms</code></td><td>内含下面四个子段</td></tr>
+<tr><td>S3a</td><td>容量排队</td><td>只有 gauge <code>num_requests_waiting_by_reason{capacity}</code></td><td>没有逐请求值</td></tr>
+<tr><td>S3b</td><td>LMCache 查找轮询</td><td><code>vllm:lmcache_mp_lookup_duration_seconds</code>（仅 LMCache 包里的 MP connector）</td><td>轮询量化：从调度器第一次提交查找量到“某次调度时检查发现已完成”</td></tr>
+<tr><td>S3c</td><td>远端 KV 装载</td><td>vLLM 侧只有阶段 gauge；LMCache 侧有 <code>MP_RETRIEVE_START/END</code> 事件、<code>l0_l1_load_throughput</code>、trace span <code>mp.retrieve</code>；L2 预取另见 span <code>mp.lookup_prefetch</code></td><td>窗口可能偏大，见下文</td></tr>
+<tr><td>S3d</td><td>装载完成 → 再次被调度</td><td>只有 gauge <code>completed_waiting</code></td><td>见下文：0～1 个调度步，容量不足时更长（推导）</td></tr>
+<tr><td>S4</td><td>SCHEDULED → 首 token</td><td><code>vllm:request_prefill_time_seconds</code>；每请求 <code>time_to_first_token_ms</code>；trace 属性 <code>gen_ai.latency.time_in_model_prefill</code></td><td>包含 chunked prefill 的多步和抢占</td></tr>
+<tr><td>S5</td><td>前端收到首个输出 → 客户端收到</td><td>无</td><td>与 S0 一起构成残差</td></tr>
+</tbody></table></div>
+<p>（表中没有 S2，编号沿用研究记录，便于对照。）S3 之所以包含装载，是因为 §4.1 讲过的调度规则：异步加载的请求在加载完成、被放行并选中之前不记 SCHEDULED。所以 S3 = S3a + S3b + S3c + S3d。</p>
+<p>S3d 的长短取决于调度器什么时候得知“装载完成”。worker 侧传输结束后，完成信息随某一步的输出以 <code>finished_recving</code> 报回，调度器在 <code>update_from_output()</code> 里把请求记为已收完，阶段 gauge 改成 <code>completed_waiting</code>（<code>vllm/v1/core/sched/scheduler.py:3665-3671</code>）。下一次 <code>schedule()</code> 遍历等待队列时，<code>_handle_blocked_waiting_request()</code> 发现它已收完，就把状态改回 WAITING（被抢占过的改回 PREEMPTED）并返回 True，同一次 <code>schedule()</code> 接着往下走准入流程（<code>vllm/v1/core/sched/scheduler.py:1087-1093</code>、<code>vllm/v1/core/sched/scheduler.py:3614-3650</code>）。由此可以推出（未运行验证）：从物理传输结束到步末报回有 0～1 个调度步的余量；报回之后，如果容量和 token 预算够，下一次 <code>schedule()</code> 当场就记 SCHEDULED，不会再多等一步；只有容量受限时，请求才会在 <code>completed_waiting</code> 里多停若干步。</p>
+<p>S3c 的窗口可能偏大：<code>MP_RETRIEVE_START</code> 先作为 host callback 挂到 GPU 流上，之后才在同一条流上等待 vLLM 侧的 producer event（<code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py:1063-1076</code>、<code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py:1120-1123</code>）。由此可以推出（未运行验证），<code>l0_l1_load_throughput</code> 的窗口包含这段等待，不是纯 H2D 速率；这段等待有多长，需要实测。LMCache 用 <code>(transfer_key, device)</code> 配对 START 和 END，因为一个请求在 chunked prefill 中会产生多次传输，<code>session_id</code> 不唯一，TP/PP 下同一请求在多张卡上还各有一对事件。</p>
+<p>在同一个请求内，可以做闭合校验：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtable columnalign="left"><mtr><mtd><msub><mtext>TTFT</mtext><mtext>engine</mtext></msub><mo>≈</mo><msub><mi>S</mi><mn>1</mn></msub><mo>+</mo><msub><mi>S</mi><mn>3</mn></msub><mo>+</mo><msub><mi>S</mi><mn>4</mn></msub><mo>+</mo><msub><mi>T</mi><mtext>前端</mtext></msub></mtd></mtr><mtr><mtd><msub><mtext>TTFT</mtext><mtext>client</mtext></msub><mo>−</mo><msub><mtext>TTFT</mtext><mtext>engine</mtext></msub><mo>≈</mo><msub><mi>S</mi><mn>0</mn></msub><mo>+</mo><msub><mi>S</mi><mn>5</mn></msub></mtd></mtr></mtable></math></div>
+<p>第一行的各项都在 vLLM 内部，但分属 wall-clock 和 monotonic 两个时钟域；trace 的同一个 span 里同时有 <code>gen_ai.latency.time_to_first_token</code>、<code>time_in_queue</code> 和 <code>time_in_model_prefill</code>，都已换算成时长，可以直接比较。闭合的前提是各段互不重叠；有重叠时要按关键路径解释，不能直接相加，这与 <a href="../06-serving/implementations/lmcache/observability.html#3-慢在哪里怎样拆">LMCache 可观测 §3</a> 的说法一致。</p>
+<p>回到 §1 的数字（假设）：S3 = 480 ms，S4 = 125 ms，S1 + 前端 ≈ 10 ms，S0 + S5 ≈ 25 ms。S3 里面能估多少？假设前缀 8K token、每 token 28 KiB（§8 的小模型），一共 224 MiB = 234,881,024 B，按 25 GB/s 的 H2D 估算：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>234,881,024</mn><mtext> B</mtext></mrow><mrow><mn>25</mn><mo>×</mo><msup><mn>10</mn><mn>9</mn></msup><mtext> B/s</mtext></mrow></mfrac><mo>≈</mo><mn>9.40</mn><mtext> ms</mtext></math></div>
+<p>再假设调度步长 30 ms，查找占一个步（S3b ≈ 30 ms），S3d 按上界计入约 1 个步长的报回与再调度等待（≈ 30 ms），那么 S3b + S3c + S3d 最多约 70 ms，剩下约 410 ms 才可能是容量排队。这只是估计：S3a–S3d 没有逐请求的分界时间戳。要证实，可以同时看 <code>num_requests_waiting_by_reason{capacity}</code> 是否持续非零，再降低并发看 S3 是否随之下降。“排队 480 ms”本身并不说明 LMCache 慢。</p>
+<p>SGLang 的拆分更细一些。开启 <code>--enable-metrics</code> 后，请求结束时的 <code>meta_info</code> 里带：<code>storage_prefetch_wait</code>（用 PollTimer 从第一次轮询发现“未就绪”量到之后某次轮询发现“已就绪”，同样有轮询量化；PD 分离的 decode 节点不记）、<code>other_queue</code> = queue_time − prefetch_wait、<code>prefill_latency</code>，以及只在请求没被 retract 过时才给的 <code>before_queue</code> 和 <code>after_prefill</code>。原生 <code>/generate</code> 路径能读到这些字段；OAI 路由是否也带：未核。SGLang 的 trace 用 <code>--enable-trace</code> 打开，<code>--trace-modules</code>（默认 <code>request</code>）可选 <code>request</code>、<code>mooncake</code>、<code>hicache</code>。</p>
+<p>需要自己加打点的有：vLLM 侧 S3a–S3d 的逐请求边界、connector 在 worker 侧的提交和完成时刻、客户端到服务端的网络时间。vLLM 内部 request_id、<code>x-request-id</code> 与 LMCache <code>session_id</code> 三者怎样对应：未核；vLLM 的 trace span 里带的是 <code>external_req_id</code>。各时钟的使用条件：LMCache 事件的时间戳是 wall-clock（<code>time.time()</code>），挂在 GPU 流上的事件在 host callback 执行时打戳（<code>lmcache/v1/mp_observability/event.py:178-181</code>）；同一台 Linux 主机上，CPython 的 monotonic 和 <code>perf_counter</code> 都基于 CLOCK_MONOTONIC，可以跨进程比较（通用知识，不在这三个仓库内）；wall-clock 受 NTP 调整影响；跨机器的时钟都不能直接相减。</p>
+
+<h2 id="6-仪器自身是嫌疑人">6. 仪器自身是嫌疑人</h2>
+<p>排障时，指标常被当成“真相”。但仪器有自己的采样方式、刷新节拍和容量上限，有时变化的不是系统，而是仪器。下面六类问题在基线代码里都有直接例证。</p>
+<p><strong>轮询量化。</strong>如果完成状态靠轮询发现，测到的时长会向上取整到轮询节拍。<code>vllm:lmcache_mp_lookup_duration_seconds</code> 从调度器第一次提交查找开始计时，到某次调度时 <code>check_lookup_result()</code> 拿到结果为止（<code>lmcache/integration/vllm/lmcache_mp_connector.py:1461-1485</code>）；SGLang 的 <code>storage_prefetch_wait</code> 由 PollTimer 测量；LMCache 的 <code>l2_load_throughput</code> 窗口从提交到完成，包含 adapter 排队、网络和磁盘时间（<code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:21-23</code>）。假设调度步长 25 ms，一次真实耗时 8 ms 的查找，若在发起后的下一步才被检查到，会记成约 25 ms。识别方法是看分布是否在步长的整数倍附近成簇（第 8 节 V10）。</p>
+<p><strong>采样率。</strong>LMCache 的 <code>--metrics-sample-rate</code> 默认 0.01，表示生命周期类直方图只跟踪 1% 的 chunk/块，counter 始终全量计数（<code>lmcache/v1/mp_observability/config.py:206-214</code>）。要让 P99 之上至少有约 100 个样本，需要约 10,000 个样本，也就是</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>n</mi><mtext>chunk</mtext></msub><mo>=</mo><mfrac><mn>10,000</mn><mn>0.01</mn></mfrac><mo>=</mo><mn>1,000,000</mn></math></div>
+<p>个 chunk。8K token 的请求按 256 token 一个 chunk 是 32 个，相当于 31,250 条请求。一次几百条请求的实验，从生命周期直方图里读 P99 没有意义；测试环境可以调高采样率，但要按 V11 的方法确认采样本身没有改变结果。</p>
+<p><strong>EventBus 丢事件。</strong>LMCache MP 的大部分指标由订阅 EventBus 的 subscriber 根据事件计算。队列上限默认 10,000（<code>--event-bus-queue-size</code>），满了以后新事件被直接丢弃，warning 每秒最多打一次（<code>lmcache/v1/mp_observability/event_bus.py:214-236</code>）。EventBus 自身的状态不靠事件，而是直接读总线：gauge <code>lmcache_mp.event_bus.queue_depth</code>、<code>lmcache_mp.event_bus.drain_lag_seconds</code>，以及 counter <code>lmcache_mp.event_bus.dropped_events_total</code>、<code>lmcache_mp.event_bus.subscriber_exceptions</code>，所以它们不会因丢事件而失真。假设事件产生速率 50,000/s、消费速率 45,000/s，队列每秒净增 5,000，2 s 后填满，此后每秒约丢 5,000 个事件（10%）。由此可以推出（未运行验证），依赖这些事件的计数和直方图会少计，而且少计集中在负载最高的时段。读高负载数据之前，先确认 <code>dropped_events_total</code> 没有增长。</p>
+<p><strong>直方图分桶。</strong>SGLang 的 <code>sglang:queue_time_seconds</code> 默认分桶是 0、1 ms、5 ms、10 ms、50 ms、100 ms……（<code>python/sglang/srt/observability/metrics_collector.py:885-907</code>）。一组请求排队 18 ms，另一组 33 ms，都落在 (10 ms, 50 ms] 这个桶里，两组的桶计数完全相同，在直方图上无法区分。毫秒级的差异要用逐请求数据（<code>meta_info</code>）看。vLLM 可以用 <code>--custom-histogram-buckets</code> 改分桶。</p>
+<p><strong>观测扰动。</strong>tracing、DEBUG 日志和高采样率都有开销，开着它们测到的时延不是关着时的时延；vLLM 的配置说明也写明 <code>--collect-detailed-traces</code> 可能影响性能。只报“同一负载下开、关两组之差”，并写明重复了多少轮（V11）。</p>
+<p><strong>配对键与压测客户端。</strong>只按 <code>session_id</code> 配对 LMCache 的 START/END，会把同一请求在 chunked prefill 中的多次传输、或多张卡上的同一次传输配错，得到虚假的时长；要用 <code>(transfer_key, device)</code>。压测客户端本身也可能是瓶颈：SGLang bench 原生后端的源码注释承认，累积式 chunk 的解析在单个 asyncio 线程上是每请求 O(n²)（<code>python/sglang/benchmark/serving.py:750-751</code>），加上每请求新建连接（§2.4），客户端 CPU 吃满时，测到的 TTFT 和 ITL 会把客户端的处理时间算进去。做法建议：记录压测进程的 CPU 占用；怀疑时把负载拆给两个客户端进程，看结果是否改变。</p>
+
+<h2 id="7-排障框架排除链判别实验与六类问题">7. 排障框架：排除链、判别实验与六类问题</h2>
+<p>“开了 LMCache 之后 TTFT 没有下降”这类问题，往往同时有四五种解释，每一种都说得通。下面的框架用来在有限的实验次数里把它们逐个排除。</p>
+
+<h3 id="71-排除链与判别实验">7.1 排除链与判别实验</h3>
+<p>先把所有候选解释列出来，按“验证成本从低到高”排好，这就是排除链。然后为每个候选设计一个判别实验：只改一个条件，让不同的解释预测出不同的结果。如果两个解释对同一个实验给出相同的预测，这个实验就区分不了它们，要换一个。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>候选解释</th><th>判别实验</th><th>支持这个解释的结果</th></tr></thead>
+<tbody>
+<tr><td>基线被污染：warmup 或固定 seed 让“不开 LMCache”组已经命中 APC</td><td>基线组换 seed 或重启后重跑</td><td>基线 TTFT 明显变差，两组差距随之出现；基线第 1 条请求的 TTFT 明显低于其他请求</td></tr>
+<tr><td>命中被 APC 覆盖：LMCache 有命中，但引擎用不上</td><td>同时看 <code>lmcache_mp.lookup_hit</code> 与 <code>vllm:external_prefix_cache_hits</code>；按 <a href="implementations/lmcache/labs.html#b2-排除-apc-造成的假收益">LMCache 实验 B2</a> 只重启 vLLM</td><td>重启前外部命中很少，重启后外部命中出现、TTFT 下降</td></tr>
+<tr><td>装载慢，而且被算进了排队</td><td>按命中与未命中分组比较 <code>vllm:request_queue_time_seconds</code>；数据全在 L1 与逼到 L2 两种情况各测一次</td><td>命中组的排队时间更高，<code>num_requests_kv_fetch_by_stage{in_progress}</code> 非零；只有 L2 路径变慢</td></tr>
+<tr><td>压测客户端成为瓶颈</td><td>负载不变，拆给两个客户端进程</td><td>TTFT 和 ITL 明显改善，而引擎侧指标不变</td></tr>
+<tr><td>配置写了但没生效</td><td>读启动日志和运行时状态里的实际值（例如协商后的 chunk 大小）</td><td>实际值与配置不同；与 <a href="implementations/lmcache/labs.html#b4-多-l1-lane-与可证伪的验收">LMCache 实验 B4</a> 的“协商后的 chunk 实际值”同类</td></tr>
+</tbody></table></div>
+<p>LMCache 本身五个慢的分支（查找、加载、H2D、命中用不上、Decode）各自的分辨实验，已经整理在 <a href="../06-serving/implementations/lmcache/observability.html#3-慢在哪里怎样拆">LMCache 可观测 §3</a>；上表处理的是先于它们的问题：测量本身是否可信。</p>
+
+<h3 id="72-变异自证">7.2 变异自证</h3>
+<p>找到一个看起来能解释现象的机制之后，再做一步：把这个机制去掉，现象应当随之消失。好比给测试代码故意引入一个 bug，测试应该变红；不变红，说明测试没有测到你以为它测到的东西。例如，认定“L2 adapter 慢”是 TTFT 没下降的原因后，让数据全部留在 L1 再测一次：如果 TTFT 下降了，这个解释成立；如果仍然不降，说明 L2 至少不是唯一原因，要回到排除链的下一项。</p>
+
+<h3 id="73-同轮对照与锚点归一">7.3 同轮对照与锚点归一</h3>
+<p>同一台机器在不同时间的表现会漂移（温度、后台进程、其他租户）。对照组和实验组应在同一轮里交替运行，并且选一个理论上不受改动影响的请求作为锚点，用它来归一。假设第一轮对照组 TTFT P50 = 200 ms、锚点（同轮探测请求的 E2EL 中位数）50 ms；第二轮实验组 185 ms、锚点 46 ms。只看原始数字，实验组快了 7.5%；归一后，对照组 200/50 = 4.00，实验组 185/46 ≈ 4.02，几乎没有差别，那 7.5% 来自机器整体变快了约 8%。vLLM 的 <code>--probe-request-rate</code> 探测请求绕过并发上限、单独报告 E2EL，是现成的锚点候选（推导）；它的 prompt 只有 “Hi”，只能反映调度和前向的整体快慢，不能代表长 prompt 的行为。</p>
+<p>还有一条与之配套的原则：先做微基准，再做端到端。H2D、RDMA、Store 读写这些底层环节先单独测出能力上限（<a href="measurement-and-drills.html#3-分层测量从硬件到端到端">实测与故障演练 §3</a>），端到端变慢时才能判断是哪一层达不到预期。</p>
+
+<h3 id="74-六类问题">7.4 六类问题</h3>
+<p>KV 路径上的性能问题大致可以归为六类。拿到一个现象，先判断它可能属于哪几类，再从对应的指标和实验入手。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>类别</th><th>典型现象</th><th>基线里的例证或入手点</th></tr></thead>
+<tbody>
+<tr><td>介质与拷贝几何</td><td>字节数不大但很慢；小对象吞吐塌陷</td><td><a href="measurement-and-drills.html#34-store-读写与加载链路">实测 3.4</a> 的 α + D/v 模型：在其教学假设下，128 KiB 对象串行读 1 GiB 约 2,558 ms，32 MiB 对象约 110 ms</td></tr>
+<tr><td>宿主侧开销</td><td>GPU 有空闲，CPU 某个线程吃满</td><td>SGLang bench 原生后端每请求 O(n²) 的解析、各后端每请求新建连接（§2.4、§6）</td></tr>
+<tr><td>同步与放行契约</td><td>数据已到但请求迟迟不开始；或一开始就整段等待</td><td>请求被 <code>WAITING_FOR_REMOTE_KVS</code> 按住，加载完成后由 <code>_handle_blocked_waiting_request()</code> 放行（§5）；LMCache MP 不做逐层等待（<a href="../06-serving/implementations/lmcache/observability.html#42-逐层加载的收益上限与当前基线">LMCache 可观测 4.2</a>）</td></tr>
+<tr><td>步级管线</td><td>耗时总是步长的整数倍；完成后还要等到下一次调度</td><td>S3b 的轮询量化；S3d 在报回后的下一次 <code>schedule()</code> 才被放行，余量 0～1 个调度步，容量受限时更长（§5）</td></tr>
+<tr><td>布局与寻址</td><td>配置改了，行为没变；或命中了却用不上</td><td>“解析了不等于生效了”：协商后的 chunk 实际值（LMCache 实验 B4）；块大小决定命中上限（§3.2）</td></tr>
+<tr><td>观测与口径自身</td><td>两个看板矛盾；改动前后差异落在仪器精度之内</td><td>§1–§6 的全部内容</td></tr>
+</tbody></table></div>
+
+<h2 id="8-单卡可做的验证清单">8. 单卡可做的验证清单</h2>
+<p>前几节里标“推导”的结论，都可以在一台单卡机器上验证。下面的清单只给方案和判据，<strong>全部未执行</strong>。设想环境是 RTX 4070 Ti 12 GiB 单卡、无 RDMA。vLLM、SGLang 和 LMCache MP 都要求 Linux 加 CUDA；在 Windows 主机上要用 Docker Desktop 里启用 GPU 的 Linux 容器运行，这条路能否跑通三个引擎：未核。</p>
+<p>模型选 0.5B–1.5B 的 BF16 模型。以 Qwen2.5-1.5B 为例，按 28 层、2 个 KV head、head_dim 128 计算（这些配置值使用前要用模型的 <code>config.json</code> 核对，未核）：每 token KV = 2 × 28 × 2 × 128 × 2 B = 28,672 B = 28 KiB。给 KV 留 6 GiB 时，可放 6 × 1024<sup>2</sup> KiB ÷ 28 KiB ≈ 224,694 个 token。一个 256 token 的 chunk 是 7 MiB，8K 前缀是 32 个 chunk、224 MiB；按 PCIe Gen4 常见的 25 GB/s 算，H2D 约 9.40 ms（§5 的算式），实际带宽用<a href="measurement-and-drills.html#31-h2d-与-d2h-带宽">实测 3.1</a> 的脚本测。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>要验证什么</th><th>做法</th><th>判据</th><th>状态</th></tr></thead>
+<tbody>
+<tr><td>V1</td><td>vLLM 客户端口径自洽</td><td><code>vllm bench serve --save-detailed</code></td><td>每个请求满足 sum(itl) ≈ latency − ttft；用 output_tokens 复算 TPOT 与报表一致</td><td>未执行</td></tr>
+<tr><td>V2</td><td>客户端 TTFT 与引擎 TTFT 的差</td><td>服务端加 <code>--enable-per-request-metrics</code></td><td>客户端 ttft − 服务端 <code>time_to_first_token_ms</code> − <code>queue_time_ms</code> 得到 S0 + S1 + S5（含前端处理）的残差；再与 Prometheus TTFT 直方图对照</td><td>未执行</td></tr>
+<tr><td>V3</td><td>seed 造成的跨轮污染</td><td>同一条命令连跑两次，中间不 reset</td><td>第二轮 <code>vllm:prefix_cache_hits</code> 的增量明显大于第一轮；改 <code>--seed</code> 后消失</td><td>未执行</td></tr>
+<tr><td>V4</td><td>warmup 污染第 1 条请求</td><td><code>--num-warmups 1</code> 与 0 对照</td><td>只有第 1 条正式请求的 TTFT 下降</td><td>未执行</td></tr>
+<tr><td>V5</td><td>reset 的真实效果</td><td>用 <code>VLLM_SERVER_DEV_MODE=1</code> 启动，在压测进行中 POST <code>/reset_prefix_cache</code></td><td>HTTP 200 但 <code>success: false</code>；再查 <code>lmcache_mp.lookup_hit</code> 是否仍然命中</td><td>未执行</td></tr>
+<tr><td>V6</td><td>并发上限下 TTFT 是否含客户端排队</td><td><code>--max-concurrency 2</code>，并给一个有限的 rate</td><td><code>client_queue_time</code> 增长而 TTFT 不增长</td><td>未执行</td></tr>
+<tr><td>V7</td><td><code>random</code> 数据集强制 <code>ignore_eos</code></td><td>默认参数跑一次</td><td>所有输出都正好 128 token</td><td>未执行</td></tr>
+<tr><td>V8</td><td>SGLang bench 的 output_len 退回请求值（推导待证）</td><td>用 SGLang bench 的 <code>--backend vllm --disable-ignore-eos</code> 打 vLLM</td><td><code>Total generated tokens</code> 与 retokenized 的值明显不一致</td><td>未执行</td></tr>
+<tr><td>V9</td><td>排队时间包含外部 KV 装载</td><td>按 LMCache 实验 B2：重启 vLLM 后让请求命中 LMCache 的 L1（CPU）</td><td>命中组的 <code>vllm:request_queue_time_seconds</code> 高于未命中组，同时 <code>num_requests_kv_fetch_by_stage{in_progress}</code> 出现非零值</td><td>未执行</td></tr>
+<tr><td>V10</td><td>查找时长被轮询量化</td><td>对比 <code>vllm:lmcache_mp_lookup_duration_seconds</code> 的分布与引擎步时间</td><td>分布在步时间的整数倍附近成簇</td><td>未执行</td></tr>
+<tr><td>V11</td><td>仪器扰动</td><td>同一负载下开、关 tracing 和 DEBUG 日志</td><td>只报两组之差，并写明重复轮数</td><td>未执行</td></tr>
+</tbody></table></div>
+<p>单卡环境验证不了的结论包括：RDMA 和 Mooncake Transfer Engine 的带宽与尾延迟；多卡 TP/PP/DCP；跨机 PD 分离；MLA 模型；HBM 级别的 decode 带宽；生产并发下的 P99；跨机器的时钟对齐。这些结论在本资料库里仍按推导或公开数据对待。</p>
+
+<h2 id="9-报告必须声明的字段">9. 报告必须声明的字段</h2>
+<p>两份报告 TTFT 差了一倍，最后发现只是一份用了默认 seed 连跑两轮、另一份每轮重启。前面各节的口径差异，最终都要落到报告字段上；字段写全了，读者才能判断两个数字能不能放在一起比较。<a href="measurement-and-drills.html#5-结果记录模板">实测与故障演练 §5</a> 的模板已经按下表补齐，LMCache 专有的字段（各层命中 token、L1 占用、staging 等）沿用 <a href="implementations/lmcache/labs.html#b3-l2-与性能矩阵">LMCache 实验 B3</a> 的清单。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>字段</th><th>为什么必须写</th><th>相关小节</th></tr></thead>
+<tbody>
+<tr><td>压测工具与版本（commit）、后端名</td><td>首 token 判定、终点、ITL 粒度、output_len 来源都随工具和后端而变</td><td>§2</td></tr>
+<tr><td>数据集与 <code>--seed</code></td><td>固定 seed 重跑会命中上一轮的前缀缓存</td><td>§3.2</td></tr>
+<tr><td>warmup 条数与所用 prompt；就绪检查方式</td><td>两个工具的 warmup 都复用第 1 条正式请求的 prompt；vLLM 的就绪检查也发真实请求</td><td>§3.2</td></tr>
+<tr><td>每轮之间的清理方式与 reset 的返回值，是否带 <code>reset_external</code>，外部缓存怎样清理</td><td><code>success: false</code> 时 HTTP 仍是 200；默认不清外部缓存</td><td>§3.2</td></tr>
+<tr><td><code>ignore_eos</code> 的实际取值、temperature</td><td>决定输出长度与采样路径；vLLM 在 random 数据集下强制开启</td><td>§3.3</td></tr>
+<tr><td>是否流式</td><td>非流式下客户端 TTFT 没有意义</td><td>§2.4</td></tr>
+<tr><td><code>--request-rate</code>、burstiness、<code>--max-concurrency</code></td><td>并发上限会把等待挡在客户端，不进 TTFT</td><td>§3.1</td></tr>
+<tr><td>百分位设置与 goodput 的 SLO、分母</td><td>vLLM 默认只报 P99；SGLang 的达标率分母含失败请求</td><td>§2.3</td></tr>
+<tr><td>输入、输出 token 数的来源（服务端 usage / bench 端重新分词 / 请求值）</td><td>SGLang OAI 后端可能停在请求值</td><td>§2.2</td></tr>
+<tr><td>TTFT 口径（客户端 / 引擎 / 每请求 / trace）与命中率分母</td><td>同名指标的起点和分母不同</td><td>§1、§4</td></tr>
+<tr><td>仪器设置：tracing、日志级别、采样率、直方图分桶、指标快照的时间窗口</td><td>仪器有扰动、有精度上限</td><td>§6</td></tr>
+</tbody></table></div>
+
+<h2 id="10-练习">10. 练习</h2>
+<ol>
+<li>
+<p><strong>（代入）</strong>用 SGLang bench 的 OAI 后端、加 <code>--disable-ignore-eos</code> 压测一个不返回 usage 的服务端。某请求设定 output_len = 1024，实际在第 300 个 token 结束，latency = 3.1 s，ttft = 0.25 s。报表里的 TPOT 是多少？真实 TPOT 是多少？输出吞吐被高估多少倍？报表中哪一行能暴露这个问题？</p>
+<details><summary>参考答案</summary>
+<p>没有 usage 时，output_len 停在请求值 1024（这一结论是由源码推出的，见 V8）。报表 TPOT = (3.1 − 0.25) ÷ 1023 = 2.85 ÷ 1023 ≈ 2.79 ms；真实 TPOT = 2.85 ÷ 299 ≈ 9.53 ms，低估约 1023 ÷ 299 ≈ 3.42 倍。输出吞吐按 output_len 计，被高估 1024 ÷ 300 ≈ 3.41 倍。<code>Total generated tokens (retokenized)</code> 按 bench 端重新分词计数，会显示约 300 个 token，与 <code>Total generated tokens</code> 对不上。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入）</strong>vLLM，块大小 64。一个 4,096 token 的 prompt，本地 APC 命中 1,024 个 token，LMCache（chunk 256）承诺再补 2,816 个。分别求本地命中率、外部命中率和合并口径。如果这条 prompt 与之前某条请求完全相同，本地命中率最高能到多少？<code>vllm:external_prefix_cache_hits</code> 记下的 2,816 能保证都加载成功吗？</p>
+<details><summary>参考答案</summary>
+<p>本地 = 1024 ÷ 4096 = 25%；外部 = 2816 ÷ (4096 − 1024) = 2816 ÷ 3072 ≈ 91.7%；合并 = (1024 + 2816) ÷ 4096 = 3840 ÷ 4096 = 93.75%（3,840 = 15 × 256）。完全重复时，查找只用前 4,095 个 token，⌊4095/64⌋ × 64 = 63 × 64 = 4,032，上限 4032 ÷ 4096 ≈ 98.4%。外部 hits 是 connector 在准入时承诺能加载的数量，不保证最终加载成功；加载失败时按 <code>kv_load_failure_policy</code> 处理，默认 <code>fail</code> 直接让请求报错，<code>recompute</code> 则重算失败的块。</p>
+</details>
+</li>
+<li>
+<p><strong>（拆解）</strong>某条命中 LMCache 的请求：客户端 TTFT 900 ms；trace 里引擎 TTFT 870 ms；响应里 <code>queue_time_ms</code> = 700，<code>time_to_first_token_ms</code> = 150；同一时段 <code>num_requests_kv_fetch_by_stage{in_progress}</code> 非零。能否得出“LMCache 加载用了 700 ms”？还缺什么证据，各用什么实验补？</p>
+<details><summary>参考答案</summary>
+<p>S1 + 前端 ≈ 870 − 700 − 150 = 20 ms，S0 + S5 ≈ 900 − 870 = 30 ms。700 ms 是 S3，包含容量排队 S3a、查找轮询 S3b、装载 S3c 和装载后等待放行 S3d，现成仪器给不出逐请求的分界，所以不能把 700 ms 都归给加载。<code>in_progress</code> 非零只说明此刻有请求在加载。补证据的办法：看 <code>num_requests_waiting_by_reason{capacity}</code> 并降低并发，判断 S3a 有多大；按命中与未命中分组比较排队时间（V9）；用 LMCache 的 <code>mp.retrieve</code> span 或 <code>MP_RETRIEVE_START/END</code> 估 S3c，同时记住它的窗口可能包含等待 producer event 的时间；如需逐请求边界，在 connector 的提交与完成处自己加打点。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入）</strong>LMCache 采样率保持默认。负载是 2K token 的请求，chunk 256。要让某个生命周期直方图积累 5,000 个样本，大约需要多少条请求？测试环境里有什么替代办法，代价是什么？</p>
+<details><summary>参考答案</summary>
+<p>每条请求 2048 ÷ 256 = 8 个 chunk。需要跟踪的 chunk 数 = 5,000 ÷ 0.01 = 500,000，对应 500,000 ÷ 8 = 62,500 条请求。替代办法是在测试环境调高 <code>--metrics-sample-rate</code>，或只用全量计数的 counter 回答“有多少”类问题。调高采样率会增加观测开销，要按 V11 做开、关对照，确认它没有改变被测时延；高负载下还要确认 <code>lmcache_mp.event_bus.dropped_events_total</code> 没有增长。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入）</strong>vLLM bench 设 <code>--request-rate 6 --max-concurrency 3</code>，每条请求 E2EL 约 1.0 s，连续发送 100 s。100 s 时客户端积压多少条？最后到达的请求大约要在客户端等多久？TTFT 能看出来吗？报告里应补哪些字段？</p>
+<details><summary>参考答案</summary>
+<p>客户端最多每秒完成 3 ÷ 1.0 = 3 条。100 s 内到达约 600 条、完成约 300 条，积压约 300 条；最后到达的请求约需等 300 ÷ 3 = 100 s。TTFT 从拿到信号量之后才计时，看不出这段等待，甚至可能和空载时差不多。报告里应写明 rate 与并发上限，并补报 <code>client_queue_time</code> 和 <code>e2el_including_client_queue</code>（后者要求设了并发上限且 rate 有限，这里满足），用 <code>--percentile-metrics</code> 把它们加进百分位输出。</p>
+</details>
+</li>
+</ol>
+
+<h2 id="源码证据与验证边界">源码证据与验证边界</h2>
+<p>定位格式是“仓库 短 SHA · 相对仓库根的路径:起-止行”。性质一列分三类：<strong>实现事实</strong>是源码可直接读出的；<strong>推导</strong>是由源码组合或代入假设参数得出的，未运行验证；<strong>未核</strong>是没有取得完整证据的。本页所有算例都是推导，没有实测。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>M01</td><td>vLLM bench 的 completions、chat、responses、audio 写死 <code>stream: True</code>；completions、chat 带 <code>include_usage</code>；<code>ignore_eos</code> 只在为 True 时写入，之后 <code>extra_body</code> 覆盖 payload；池化后端 <code>ttft = latency</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/lib/endpoint_request_func.py:150-157</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:227-240</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:431-441</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:605</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:723-726</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:891</code></td><td>实现事实；强制非流式后的解析结果未核</td></tr>
+<tr><td>M02</td><td>vLLM completions：首块为第一个带 <code>choices</code> 的消息（text 可为空）、ITL 每 chunk 一个样本、usage 回填 output_tokens 与 prompt_len、未收到有效块判失败、<code>latency = most_recent_timestamp − st</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/lib/endpoint_request_func.py:249-314</code></td><td>实现事实</td></tr>
+<tr><td>M03</td><td>vLLM chat 首块判定 <code>_choice_has_streamed_output</code>；只有 token 块推进终点</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/lib/endpoint_request_func.py:399-414</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:474-501</code></td><td>实现事实</td></tr>
+<tr><td>M04</td><td>vLLM output_len 取值顺序（usage → 重新分词 → 1）与 TPOT 公式；输出 ≤ 1 token 的请求不进 <code>tpots</code>，只在 goodput 的 <code>all_tpots</code> 里记 0；goodput 判定</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:641-665</code>、<code>vllm/benchmarks/serve.py:674-697</code></td><td>实现事实</td></tr>
+<tr><td>M05</td><td>vLLM 对 random、prefix_repetition 数据集做分词对齐：第 1 条长度一致就跳过；否则只截断服务端分词更长的 prompt</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:81-167</code>、<code>vllm/benchmarks/serve.py:2233-2236</code></td><td>实现事实</td></tr>
+<tr><td>M06</td><td>SGLang completions：output_len 初值为请求值，usage 只在 <code>choices[0].text</code> 非空的分支里读；每行 SSE 都更新 latency；首 token 要求文本非空；ITL 每 chunk 一条</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:304-318</code>、<code>python/sglang/benchmark/serving.py:338-393</code></td><td>实现事实；<code>choices=[]</code> 时越界判失败为推导，服务端是否发送这种块未核</td></tr>
+<tr><td>M07</td><td>SGLang chat：在检查 <code>choices</code> 之前读 usage；内容为 reasoning 与 content 拼接；非流式时 TTFT = 总延迟</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:150-156</code>、<code>python/sglang/benchmark/serving.py:465-479</code>、<code>python/sglang/benchmark/serving.py:494-588</code></td><td>实现事实</td></tr>
+<tr><td>M08</td><td>SGLang 原生后端：output_len 取 <code>meta_info.completion_tokens</code>，ITL 按新增 token 数平分；源码注释承认累积式 chunk 解析每请求 O(n²)</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:693-806</code>（注释 750-751）</td><td>实现事实；客户端成为瓶颈为推导</td></tr>
+<tr><td>M09</td><td>SGLang bench 后端到请求函数的映射（<code>vllm</code>、<code>lmdeploy</code> 等走 OAI completions）</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:980-993</code></td><td>实现事实</td></tr>
+<tr><td>M10</td><td>SGLang 服务端 <code>stream_interval</code> 默认 1、<code>stream_response_default_include_usage</code> 默认 False；vLLM <code>stream_interval</code> 默认 1、<code>enable_force_include_usage</code> 默认 False</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/serving.py:262-273</code>；vLLM <code>dadf740edf</code> · <code>vllm/config/scheduler.py:275-279</code>、<code>vllm/entrypoints/common/cli_args.py:162-163</code></td><td>实现事实；“OAI 后端停在请求值”为推导（V8 待证）</td></tr>
+<tr><td>M11</td><td>SGLang 指标汇总：<code>tpots</code> 只收 output_len &gt; 1；重新分词 ITL 只在 <code>sglang-oai</code>/<code>sglang-oai-chat</code> 且 <code>accept_length &gt; 0</code> 时启用，且只替换 ITL 统计；峰值按 <code>output.itl</code> 计数；吞吐与 retokenized 两套输出；固定百分位</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:1158-1197</code>、<code>python/sglang/benchmark/serving.py:1205-1246</code>、<code>python/sglang/benchmark/serving.py:1269-1313</code>、<code>python/sglang/benchmark/serving.py:1716-1722</code></td><td>实现事实</td></tr>
+<tr><td>M12</td><td>SGLang 只在后端名含 <code>sglang</code> 时 GET <code>/server_info</code> 读 <code>avg_spec_accept_length</code>，之后才取 <code>benchmark_duration</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:1652-1675</code></td><td>实现事实；时长多一次往返为推导</td></tr>
+<tr><td>M13</td><td>SGLang goodput：只看成功请求，单 token TPOT 记 0，<code>slo_attainment</code> 分母为全部请求；KEY 限 ttft/tpot/e2el</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/goodput.py:12-53</code>、<code>python/sglang/benchmark/serving.py:2500-2509</code></td><td>实现事实</td></tr>
+<tr><td>M14</td><td>vLLM 峰值吞吐按 <code>itl</code> 条目计数；<code>request_goodput</code>；goodput KEY 校验与 ms 单位</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:706-758</code>、<code>vllm/benchmarks/serve.py:784</code>、<code>vllm/benchmarks/serve.py:1532-1551</code></td><td>实现事实；多 token chunk 下偏低为推导</td></tr>
+<tr><td>M15</td><td>vLLM 百分位参数默认值与生成 / 池化任务的默认指标</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:1866-1884</code>、<code>vllm/benchmarks/serve.py:2273-2276</code></td><td>实现事实</td></tr>
+<tr><td>M16</td><td>vLLM 连接池（keepalive、上限为并发数）；时长在 <code>gather</code> 后立即取；SGLang 各请求函数新建 <code>ClientSession</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:857-878</code>、<code>vllm/benchmarks/serve.py:1123-1128</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:78-88</code>、<code>python/sglang/benchmark/serving.py:302</code>、<code>python/sglang/benchmark/serving.py:463</code>、<code>python/sglang/benchmark/serving.py:621</code>、<code>python/sglang/benchmark/serving.py:700</code></td><td>实现事实；TTFT 含建连为推导</td></tr>
+<tr><td>M17</td><td>到达过程：vLLM Gamma 采样与归一化及参数默认值；SGLang 指数间隔、trace 时间戳回放及参数</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:502-531</code>、<code>vllm/benchmarks/serve.py:1764-1783</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:1097-1134</code>、<code>python/sglang/benchmark/serving.py:2472-2482</code></td><td>实现事实</td></tr>
+<tr><td>M18</td><td>probe：默认 0；“Hi”、1 token；单连接、绕过并发上限；串行“发送—等待—sleep 1/rate”；单独报告 E2EL</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:1024-1051</code>、<code>vllm/benchmarks/serve.py:1289-1325</code>、<code>vllm/benchmarks/serve.py:1785-1790</code></td><td>实现事实；适合作锚点为推导</td></tr>
+<tr><td>M19</td><td>两个工具都在信号量内调用请求函数；vLLM 的 <code>client_queue_time</code> 与 <code>e2el_including_client_queue</code> 及其报告条件</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:1012-1022</code>、<code>vllm/benchmarks/serve.py:1115-1122</code>、<code>vllm/benchmarks/serve.py:1369-1378</code>、<code>vllm/benchmarks/serve.py:1452-1465</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:1437-1443</code></td><td>实现事实；TTFT 偏低为推导</td></tr>
+<tr><td>M20</td><td>vLLM warmup 与就绪检查复用 <code>input_requests[0]</code>；<code>--num-warmups</code>、<code>--ready-check-timeout-sec</code> 默认 0；就绪检查失败每 5 s 重试</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:880-954</code>、<code>vllm/benchmarks/serve.py:1799-1803</code>、<code>vllm/benchmarks/serve.py:2007-2011</code>、<code>vllm/benchmarks/lib/ready_checker.py:18-80</code></td><td>实现事实；第 1 条请求命中为推导</td></tr>
+<tr><td>M21</td><td>SGLang warmup（非 mooncake 用 <code>input_requests[0]</code>、output_len ≤ 32、默认 1 条）、flush 条件、固定 sleep 1 s、flush 只查 HTTP 状态；就绪检查 GET <code>/v1/models</code>、默认 60 s</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:1445-1535</code>、<code>python/sglang/benchmark/serving.py:1018-1037</code>、<code>python/sglang/benchmark/serving.py:159-177</code>、<code>python/sglang/benchmark/serving.py:2104-2122</code>、<code>python/sglang/benchmark/serving.py:2328-2332</code>、<code>python/sglang/benchmark/serving.py:2709-2725</code></td><td>实现事实</td></tr>
+<tr><td>M22</td><td>seed、num-prompts、数据集与 random 长度默认值；vLLM random 数据集以 <code>--seed</code> 为种子</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/datasets/datasets.py:70</code>、<code>vllm/benchmarks/datasets/datasets.py:1585-1595</code>、<code>vllm/benchmarks/datasets/datasets.py:1889-1898</code>、<code>vllm/benchmarks/datasets/datasets.py:2337-2351</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:2334-2336</code>、<code>python/sglang/benchmark/serving.py:2400-2404</code>、<code>python/sglang/benchmark/serving.py:2418-2428</code>、<code>python/sglang/benchmark/serving.py:2560</code></td><td>实现事实；重跑命中为推导</td></tr>
+<tr><td>M23</td><td><code>ignore_eos</code> 与 temperature 的默认处理：vLLM random/random-mm 与 timed_trace 强制开启、temperature 默认不设并警告；SGLang 各后端的设置、trt 例外、chat 注释与代码矛盾</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/serve.py:1850-1854</code>、<code>vllm/benchmarks/serve.py:1925-1929</code>、<code>vllm/benchmarks/serve.py:2199-2217</code>、<code>vllm/benchmarks/serve.py:2265-2271</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/benchmark/serving.py:180-203</code>、<code>python/sglang/benchmark/serving.py:312-318</code>、<code>python/sglang/benchmark/serving.py:472-479</code>、<code>python/sglang/benchmark/serving.py:622-629</code>、<code>python/sglang/benchmark/serving.py:701-705</code>、<code>python/sglang/benchmark/serving.py:2562-2571</code></td><td>实现事实；gserver 后端未核</td></tr>
+<tr><td>M24</td><td>查找只用前 <code>num_tokens − 1</code> 个 token；命中统计 queries 用全部 <code>num_tokens</code>，被抢占请求单独记</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_manager.py:270-285</code>、<code>vllm/v1/metrics/stats.py:138-150</code></td><td>实现事实；93.75%、98.4% 上限为推导</td></tr>
+<tr><td>M25</td><td><code>/reset_prefix_cache</code>：只在 dev 模式注册；仍有块被占用时返回 <code>success: false</code> 且 HTTP 200；<code>reset_external</code> 默认 False</td><td>vLLM <code>dadf740edf</code> · <code>vllm/entrypoints/serve/dev/cache/api_router.py:20-44</code>、<code>vllm/entrypoints/launchers/api_server/routers.py:46-49</code>、<code>vllm/v1/core/block_pool.py:864-901</code></td><td>实现事实</td></tr>
+<tr><td>M26</td><td>connector 的 <code>reset_cache</code>：vLLM 基类只打 debug 日志；vLLM 内置 <code>LMCacheMPConnector</code> 未覆盖；LMCache 包内 MP connector 发非强制 CLEAR，保留被锁对象</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/base.py:837-849</code>；LMCache <code>bcafb031</code> · <code>lmcache/integration/vllm/lmcache_mp_connector.py:1353-1363</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:898-908</code></td><td>实现事实；“内置 <code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py</code> 无 <code>reset_cache</code>”依据全文件搜索无结果</td></tr>
+<tr><td>M27</td><td><code>vllm bench sweep</code>：dev 模式启动；无 <code>--after-bench-cmd</code> 且服务端为 vllm 时依次调三个 reset 端点，只查 HTTP 状态</td><td>vLLM <code>dadf740edf</code> · <code>vllm/benchmarks/sweep/server.py:14-19</code>、<code>vllm/benchmarks/sweep/server.py:46-54</code>、<code>vllm/benchmarks/sweep/server.py:75-80</code>、<code>vllm/benchmarks/sweep/server.py:124-145</code></td><td>实现事实</td></tr>
+<tr><td>M28</td><td>每请求 <code>time_to_first_token_ms</code> = first_token − scheduled、<code>queue_time_ms</code> = scheduled − queued；开关与 <code>--disable-log-stats</code> 互斥；只在最后一个流式 usage 块下发；bench 只在 <code>--save-detailed</code> 时保存</td><td>vLLM <code>dadf740edf</code> · <code>vllm/entrypoints/generate/base/serving.py:41-93</code>、<code>vllm/entrypoints/common/cli_args.py:158-159</code>、<code>vllm/entrypoints/common/cli_args.py:575-581</code>、<code>vllm/benchmarks/lib/endpoint_request_func.py:111-126</code>、<code>vllm/benchmarks/serve.py:396-408</code>、<code>vllm/benchmarks/serve.py:2446-2462</code></td><td>实现事实</td></tr>
+<tr><td>M29</td><td>KV 使用率公式；引用数归零的块（含带 hash 的块）回到空闲队列</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/block_pool.py:824-837</code>、<code>vllm/v1/core/block_pool.py:903-923</code></td><td>实现事实；70% 算例为推导</td></tr>
+<tr><td>M30</td><td>日志里的 “Prefix cache hit rate” 来自 1,000 请求滑动窗口</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/metrics/stats.py:39-117</code>、<code>vllm/v1/metrics/loggers.py:122-126</code>、<code>vllm/v1/metrics/loggers.py:314-337</code></td><td>实现事实</td></tr>
+<tr><td>M31</td><td>外部 queries/hits 的取值与准入时记录；延迟加载的补记</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/sched/scheduler.py:1222-1225</code>、<code>vllm/v1/core/sched/scheduler.py:1524-1549</code>、<code>vllm/v1/core/sched/scheduler.py:3208-3232</code></td><td>实现事实</td></tr>
+<tr><td>M32</td><td>waiting 按原因拆分（KV 传输计入 <code>deferred</code>，两项之和等于 waiting）；<code>kv_fetch_by_stage</code> 只在 consumer 下注册</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/metrics/loggers.py:543-597</code></td><td>实现事实</td></tr>
+<tr><td>M33</td><td>使用率、命中、抢占、按来源的 prompt token、各时间直方图的注册；按来源的标签值</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/metrics/loggers.py:625-713</code>、<code>vllm/v1/metrics/loggers.py:744-803</code>、<code>vllm/v1/metrics/loggers.py:936-1024</code>、<code>vllm/v1/metrics/stats.py:445-481</code></td><td>实现事实</td></tr>
+<tr><td>M34</td><td>异步加载分支置 <code>WAITING_FOR_REMOTE_KVS</code> 并 <code>continue</code>，同步路径才记 SCHEDULED；QUEUED 事件；<code>finished_recving</code> 置 <code>completed_waiting</code>；下一次 <code>schedule()</code> 中 <code>_handle_blocked_waiting_request()</code> 放行并返回 True</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/sched/scheduler.py:1087-1093</code>、<code>vllm/v1/core/sched/scheduler.py:1551-1588</code>、<code>vllm/v1/core/sched/scheduler.py:3044-3045</code>、<code>vllm/v1/core/sched/scheduler.py:3614-3650</code>、<code>vllm/v1/core/sched/scheduler.py:3652-3675</code></td><td>实现事实；S3 = S3a + S3b + S3c + S3d、S3d 为 0～1 步（容量受限时更长）为推导</td></tr>
+<tr><td>M35</td><td>时钟域：<code>arrival_time</code> 为 wall-clock，EngineCore 时间戳为 monotonic；TTFT = 本轮 <code>time.time()</code> − <code>arrival_time</code>；ITL 为相邻两次引擎输出时间戳之差；queued/prefill 区间</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/metrics/stats.py:265-272</code>、<code>vllm/v1/metrics/stats.py:492</code>、<code>vllm/v1/metrics/stats.py:519-541</code>、<code>vllm/v1/metrics/stats.py:569-576</code>、<code>vllm/v1/metrics/stats.py:590-627</code></td><td>实现事实</td></tr>
+<tr><td>M36</td><td>trace 请求 span 的属性（TTFT 取 <code>first_token_latency</code>、time_in_queue、time_in_model_prefill、<code>external_req_id</code>）；<code>--otlp-traces-endpoint</code> 与 <code>--collect-detailed-traces</code> 的说明</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/engine/output_processor.py:944-982</code>、<code>vllm/tracing/utils.py:34-44</code>、<code>vllm/config/observability.py:40-50</code></td><td>实现事实；request_id、<code>x-request-id</code> 与 LMCache <code>session_id</code> 的映射未核</td></tr>
+<tr><td>M37</td><td>日志间隔 10 s；自定义分桶按族替换；排队直方图用 <code>request_latency</code> 族</td><td>vLLM <code>dadf740edf</code> · <code>vllm/envs.py:49</code>、<code>vllm/envs.py:934-938</code>、<code>vllm/config/observability.py:72-82</code>、<code>vllm/v1/metrics/loggers.py:976-981</code></td><td>实现事实</td></tr>
+<tr><td>M38</td><td>vLLM 内置 <code>LMCacheMPConnector</code> 不提供 connector stats</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:718-720</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py:995-1003</code></td><td>实现事实</td></tr>
+<tr><td>M39</td><td>LMCache 包内 MP connector 的 <code>vllm:lmcache_mp_lookup_duration_seconds</code> 及其起止（首次提交 → 拿到结果）；KV 事件指标的五个名字与 <code>enable_kv_events</code> 条件</td><td>LMCache <code>bcafb031</code> · <code>lmcache/integration/vllm/lmcache_mp_metrics.py:20-87</code>、<code>lmcache/integration/vllm/lmcache_mp_connector.py:1461-1485</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:71-98</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:662-683</code></td><td>实现事实；轮询量化的分布形状为推导（V10 待证）</td></tr>
+<tr><td>M40</td><td><code>kv_load_failure_policy</code> 默认 <code>fail</code>，可选 <code>recompute</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/kv_transfer.py:117-120</code></td><td>实现事实</td></tr>
+<tr><td>M41</td><td>SGLang 使用率：<code>full_token_usage</code> 公式、<code>token_usage</code> 取各池最大值（混合 SSM 含 mamba）并保留两位小数；相关 gauge 的注册</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/scheduler_components/pool_stats_observer.py:107-120</code>、<code>python/sglang/srt/managers/scheduler_components/pool_stats_observer.py:172-177</code>、<code>python/sglang/srt/managers/scheduler_components/pool_stats_observer.py:272-285</code>、<code>python/sglang/srt/observability/metrics_collector.py:402-470</code></td><td>实现事实；0.30 算例为推导</td></tr>
+<tr><td>M42</td><td>SGLang 批次命中率（扣除 retract 重算）与窗口命中率公式</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/scheduler_components/metrics_reporter.py:829-851</code>、<code>python/sglang/srt/observability/metrics_collector.py:1088-1101</code></td><td>实现事实；PromQL 写法未运行验证</td></tr>
+<tr><td>M43</td><td>SGLang retract 的四个指标</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/observability/metrics_collector.py:589-609</code></td><td>实现事实</td></tr>
+<tr><td>M44</td><td>SGLang 排队直方图的默认分桶与观测点（进入等待队列 → 第一次前向）；按阶段直方图</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/observability/metrics_collector.py:885-907</code>、<code>python/sglang/srt/observability/metrics_collector.py:933</code>、<code>python/sglang/srt/observability/req_time_stats.py:863-874</code></td><td>实现事实</td></tr>
+<tr><td>M45</td><td>SGLang TTFT 带 <code>is_streaming</code> 标签、非流式用调度器首 token 时间；ITL 直方图按新增 token 数平分</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/tokenizer_manager.py:3067-3079</code>、<code>python/sglang/srt/managers/tokenizer_manager.py:3474-3492</code>、<code>python/sglang/srt/observability/metrics_collector.py:2120-2130</code>、<code>python/sglang/srt/observability/metrics_collector.py:2233-2257</code></td><td>实现事实</td></tr>
+<tr><td>M46</td><td>SGLang <code>--enable-metrics</code> 默认关；decode 每 <code>decode_log_interval</code>（默认 40）步上报</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/observability.py:76</code>、<code>python/sglang/srt/arg_groups/fields/observability.py:142-145</code>、<code>python/sglang/srt/managers/scheduler_components/metrics_reporter.py:927-929</code></td><td>实现事实</td></tr>
+<tr><td>M47</td><td>SGLang 每请求 TTFT 拆分字段及给出条件；<code>storage_prefetch_wait</code> 由 PollTimer 在调度器检查预取进度时累计，PD decode 节点不记；trace 开关与模块</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/observability/req_time_stats.py:87-134</code>、<code>python/sglang/srt/observability/req_time_stats.py:828-844</code>、<code>python/sglang/srt/managers/tokenizer_manager.py:3028-3040</code>、<code>python/sglang/srt/managers/scheduler.py:4713-4724</code>、<code>python/sglang/srt/arg_groups/fields/observability.py:170-178</code></td><td>实现事实；OAI 路由是否带这些字段未核</td></tr>
+<tr><td>M48</td><td><code>l0_l1_*_throughput</code> 按 <code>(transfer_key, device)</code> 配对（旧发布方退回 <code>session_id</code>），每对一个样本；LMCache 驱动与 engine 驱动的窗口差别</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/metrics/l0_l1_throughput.py:1-26</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/l0_l1_throughput.py:112-171</code></td><td>实现事实</td></tr>
+<tr><td>M49</td><td>staging 吞吐与按阶段累计字节、耗时；只有 staging 可相除</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/metrics/phase_timing.py:3-22</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/phase_timing.py:61-91</code></td><td>实现事实</td></tr>
+<tr><td>M50</td><td>提交 / 完成计数（按 device，“finished”不表示成功）、<code>num_chunks_loaded</code>、<code>timeouts</code></td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/metrics/mp_transfer.py:1-82</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/engine.py:37-44</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/timeout.py:16-31</code></td><td>实现事实</td></tr>
+<tr><td>M51</td><td><code>MP_RETRIEVE_START</code> 先挂到流上，再在同一条流上等待 producer event；每次传输生成唯一 <code>transfer_key</code>；事件时间戳为 wall-clock</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py:1063-1076</code>、<code>lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py:1120-1124</code>、<code>lmcache/v1/platform/base/cache_context.py:119-123</code>、<code>lmcache/v1/mp_observability/event.py:172-204</code></td><td>实现事实；窗口含等待为推导，量级未核</td></tr>
+<tr><td>M52</td><td>trace span 名 <code>mp.retrieve</code>、<code>mp.lookup_prefetch</code>、<code>mp.store</code>，按 <code>transfer_key</code> 关联</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/tracing/mp_server.py:40-56</code></td><td>实现事实</td></tr>
+<tr><td>M53</td><td><code>l2_load_throughput</code> 窗口为提交 → 完成，包含 adapter 排队、网络和磁盘</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:3-23</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/l2_throughput.py:60-69</code></td><td>实现事实</td></tr>
+<tr><td>M54</td><td>EventBus：队列上限默认 10,000、满时丢弃新事件、warning 每秒最多一次；自身的两个 gauge 和两个 counter 直接读总线状态</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/event_bus.py:54-60</code>、<code>lmcache/v1/mp_observability/event_bus.py:100-144</code>、<code>lmcache/v1/mp_observability/event_bus.py:214-240</code>、<code>lmcache/v1/mp_observability/subscribers/metrics/event_bus.py:1-58</code>、<code>lmcache/v1/mp_observability/config.py:188-196</code></td><td>实现事实；丢事件导致少计为推导</td></tr>
+<tr><td>M55</td><td><code>--metrics-sample-rate</code> 默认 0.01，只作用于生命周期直方图，counter 全量</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/config.py:206-214</code>、<code>lmcache/v1/mp_observability/config.py:500-512</code></td><td>实现事实</td></tr>
+<tr><td>M56</td><td>健康状态：每 server 一个事件、全部置位才健康；查找超时标记不健康并打 WARNING；不健康时 retrieve 被丢弃并交给 vLLM 恢复；<code>/healthcheck</code> 只查 engine 是否存在，<code>/status</code> 给详细状态</td><td>LMCache <code>bcafb031</code> · <code>lmcache/integration/vllm/vllm_multi_process_adapter.py:640-647</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:708-711</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:1220-1227</code>、<code>lmcache/integration/vllm/vllm_multi_process_adapter.py:1892-1918</code>、<code>lmcache/v1/multiprocess/http_apis/info_api.py:36-71</code></td><td>实现事实；“没有 <code>lmcache_is_healthy</code> 指标”依据在 LMCache 与 vLLM 两个仓库全仓搜索无结果</td></tr>
+<tr><td>M57</td><td><code>lmcache_mp.lookup_hit</code> 的注册</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/mp_observability/subscribers/metrics/lookup.py:99</code></td><td>实现事实</td></tr>
+<tr><td>M58</td><td>单卡环境能否在 Docker Desktop GPU 容器里运行三个引擎；Qwen2.5-1.5B 的层数与 KV head 配置；vLLM <code>arrival_time</code> 与 chat 模板渲染的先后</td><td>—</td><td>未核</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-同一个-ttft-有四种口径">1. 同一个“TTFT”有四种口径</a><a class="level-2" href="#2-基准工具怎样计时">2. 基准工具怎样计时</a><a class="level-3" href="#21-起点终点与-itl-粒度">2.1 起点、终点与 ITL 粒度</a><a class="level-3" href="#22-输出-token-数从哪来">2.2 输出 token 数从哪来</a><a class="level-3" href="#23-百分位goodput-与峰值吞吐">2.3 百分位、goodput 与峰值吞吐</a><a class="level-3" href="#24-非流式连接与测试时长">2.4 非流式、连接与测试时长</a><a class="level-2" href="#3-负载形状与缓存状态是口径的一部分">3. 负载形状与缓存状态是口径的一部分</a><a class="level-3" href="#31-到达过程与并发上限">3.1 到达过程与并发上限</a><a class="level-3" href="#32-warmupseed-与-reset">3.2 warmup、seed 与 reset</a><a class="level-3" href="#33-数据集与采样默认值">3.3 数据集与采样默认值</a><a class="level-2" href="#4-引擎指标的定义与更新时机">4. 引擎指标的定义与更新时机</a><a class="level-3" href="#41-vllm">4.1 vLLM</a><a class="level-3" href="#42-sglang">4.2 SGLang</a><a class="level-3" href="#43-lmcache-mp">4.3 LMCache MP</a><a class="level-2" href="#5-一次外部命中的-ttft-拆解">5. 一次外部命中的 TTFT 拆解</a><a class="level-2" href="#6-仪器自身是嫌疑人">6. 仪器自身是嫌疑人</a><a class="level-2" href="#7-排障框架排除链判别实验与六类问题">7. 排障框架：排除链、判别实验与六类问题</a><a class="level-3" href="#71-排除链与判别实验">7.1 排除链与判别实验</a><a class="level-3" href="#72-变异自证">7.2 变异自证</a><a class="level-3" href="#73-同轮对照与锚点归一">7.3 同轮对照与锚点归一</a><a class="level-3" href="#74-六类问题">7.4 六类问题</a><a class="level-2" href="#8-单卡可做的验证清单">8. 单卡可做的验证清单</a><a class="level-2" href="#9-报告必须声明的字段">9. 报告必须声明的字段</a><a class="level-2" href="#10-练习">10. 练习</a><a class="level-2" href="#源码证据与验证边界">源码证据与验证边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

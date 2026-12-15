@@ -38,13 +38,16 @@
 <a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -206,6 +218,10 @@
 <tr>
 <td><a href="implementations/lmcache/observability.html">LMCache 观测与运维</a></td>
 <td>观察缓存链路、配置、资源和失败</td>
+</tr>
+<tr>
+<td><a href="implementations/hicache/observability.html">HiCache 观测与诊断</a></td>
+<td>指标、cached_tokens_details、trace 与日志</td>
 </tr>
 <tr>
 <td><a href="../02-runtime/index.html">运行时实现</a></td>

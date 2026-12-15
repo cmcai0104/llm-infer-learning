@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiCache 专项：系统设计——多实例长前缀共享，选 HiCache+Mooncake 还是 LMCache MP+Mooncake · LLM Infer Infra</title>
+<link rel="stylesheet" href="../../../assets/site.css">
+<script defer src="../../../assets/search-index.js"></script><script defer src="../../../assets/mermaid.min.js"></script>
+<script defer src="../../../assets/site.js"></script></head>
+<body data-root="../../..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../../../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../../../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../../../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../../../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../../../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../../../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../../../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../../../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../../../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../../../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../../../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../../../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../../../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../../../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../../../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../../../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../../../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="../../../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../../../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../../../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../../../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="../../../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../../../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../../../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../../../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../../../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../../../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../../../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../../../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../../../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../../../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../../../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../../index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../../expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../../expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../../kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../../interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../../roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../../study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../../references.html">资料索引与版本基线</a>
+<a href="../../coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="system-design.html" aria-current="page">HiCache 专项：系统设计</a>
+<a href="study-plan.html">HiCache 专项：28 天计划</a>
+<a href="index.html">HiCache 专项：学习指南目录</a>
+<a href="../vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../../../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">08 专家能力与面试 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">HiCache 专项：系统设计——多实例长前缀共享，选 HiCache+Mooncake 还是 LMCache MP+Mooncake</h1>
+<div class="note"><p><strong>本页定位</strong>：本页是一道完整的系统设计题，比较两种在多个 SGLang 实例之间共享长前缀 KV 的方案。两种方案的机制分别见 <a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake</a> 和 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake</a>；三方的横向对照见 <a href="../../../04-storage/systems-landscape.html">业界方案横向对比</a>。LMCache 部分只讨论 MP 架构。建议先独立做一遍 1.1–1.3，再对照参考推演。</p></div>
+
+<h2 id="1-设计题">1. 设计题：多实例长前缀共享</h2>
+<h3 id="11-需求与假设">1.1 需求与假设</h3>
+<p><strong>题目</strong>：一个 SGLang 集群有 8 个推理实例，跑同一个 MHA 模型（32 层、8 个 KV head、head_dim 128、bf16），每个实例 TP=1，分布在 2 台机器上。业务有 500 条热门长前缀，每条 16,384 token，例如长系统提示加固定文档。全集群峰值 20 req/s。目标是：任何一个实例算过的前缀，其他实例都能复用，从而降低 TTFT。备选方案有两个：</p>
+<ul>
+<li><strong>方案 A</strong>：每个实例开 HiCache，以 Mooncake Store 作为 L3。</li>
+<li><strong>方案 B</strong>：每个实例开 <code>--enable-lmcache</code>，连接 LMCache MP 服务，LMCache 再以 Mooncake Store 作为 L2。</li>
+</ul>
+<p>以上数字都是练习用的教学假设，不是任何项目的公开测试结果。</p>
+<p><strong>先向面试官问清楚</strong>：</p>
+<ul>
+<li>是否要做 PD 分离？是否开投机解码、DP attention 或 DCP？这几项直接决定方案 B 能否使用。</li>
+<li>所有实例的模型名、dtype、TP 规模是否完全相同？以后会不会混入不同 TP 的实例？</li>
+<li>是否只有 SGLang？引擎重启是否频繁？重启后希望缓存保留在哪一层？</li>
+<li>是否允许跨租户共享？TTFT 看 P95 还是 P99？</li>
+</ul>
+
+<h3 id="12-容量预算">1.2 容量预算</h3>
+<p>每 token 的 KV 为 128 × 8 × 32 × 2 B × 2 = 131,072 B = 128 KiB：</p>
+<ul>
+<li>每条前缀 16,384 × 128 KiB = 2 GiB；500 条共 1,000 GiB。</li>
+<li>Mooncake 默认在使用量达到水位 0.90 时开始淘汰，所以 segment 总量至少要 1,000 / 0.9 ≈ 1,111 GiB，还要给突发和写入中的对象留余量。</li>
+<li><strong>方案 A 的对象数</strong>：page_size 64 时，每条前缀 256 页。Mooncake MHA 每页有 K、V 两个对象，各 4 MiB，所以每条前缀 512 个对象，共 256,000 个。如果改成 TP=2，每页 4 个对象、每个 2 MiB，对象数翻倍。</li>
+<li><strong>方案 B 的对象数</strong>：取决于 LMCache 的 chunk 和 L2 adapter 的对象粒度。教学假设沿用 LMCache 页面的口径，chunk 256 时每个 chunk 一个对象：每条前缀 64 个对象，每个 32 MiB，共 32,000 个。这一项不在本页源码核对范围内，做方案时要按所用版本核对。</li>
+</ul>
+<p>方案 A 还有一项本地开销：每个实例都有自己的 host 池（L2），是 pinned 内存，并且整块注册给 Mooncake。设每个实例的设备 KV 池为 40 GiB、ratio 为 2，则每个实例的 host 池为 80 GiB，每台机器 4 个实例共 320 GiB。这部分 L2 不能在实例之间共享。另外，注册内存的总量要对照 RDMA 注册上限来检查。</p>
+<p>方案 B 的本地开销是每台机器上 LMCache 服务的 L1。一个 LMCache 服务能否被同一台机器上的多个引擎共享，本页未核。</p>
+
+<h3 id="13-带宽与控制面预算">1.3 带宽与控制面预算</h3>
+<p><strong>最坏情况</strong>：20 个请求每秒都从远端读回完整前缀。</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>B</mi><mtext>read</mtext></msub><mo>=</mo><mn>20</mn><mo>×</mo><mn>2</mn><mtext> GiB/s</mtext><mo>=</mo><mn>40</mn><mtext> GiB/s</mtext><mo>≈</mo><mn>343.6</mn><mtext> Gbit/s</mtext></math>
+</div>
+<ul>
+<li>平均到 8 个实例，每个实例 5 GiB/s，约 42.9 Gbit/s。</li>
+<li>单个请求的下界：2 GiB 在 100 Gb/s（12.5 GB/s）线速下约需 171.8 ms，不含协议开销、排队和 H2D。</li>
+<li>两种方案在本机都至少还有一次“host → GPU”的拷贝。方案 A 是 L3 → host 池 → load-back；方案 B 是 Mooncake（LMCache 的 L2）→ LMCache 服务的 L1（host 内存）→ GPU slot。</li>
+</ul>
+<p><strong>方案 A 的控制面（推导）</strong>：</p>
+<ul>
+<li>每个请求每个 rank 发 1 次 <code>batch_is_exist</code>，包含 512 个 key，并给每个可读对象授予 10 s 读租约。</li>
+<li>256 页分两批读，即 2 次 <code>batch_get_into</code>，每次 128 页、256 个对象。</li>
+<li>20 req/s 时，全集群每秒 20 次 exists、40 次 get，TP=2 时都翻倍。</li>
+<li>timeout 预算为 1 + 256 × 0.015625 = 5.0 s，与 10 s 租约是两条独立的时钟。</li>
+</ul>
+<p><strong>方案 B 的控制面</strong>：一次 <code>submit_lookup</code> / <code>poll_lookup</code> 加一次 <code>submit_load</code>。LMCache 服务对 Mooncake 发出的 RPC 次数，取决于 adapter 的实现，本页未核。</p>
+
+<h3 id="14-两种方案的请求流程">1.4 两种方案的请求流程</h3>
+<figure class="diagram" data-status="pending"><div class="mermaid-target" aria-label="两种方案的组件图"></div><details open><summary>查看图源</summary><pre class="mermaid-source"><code>flowchart LR
+  subgraph A["方案 A：HiCache + Mooncake"]
+    A1["SGLang 实例<br/>树(L1/L2) + 4 个存储线程"] --&gt; A2["host 池(L2, pinned, 已注册)"]
+    A2 &lt;--&gt; A3["MooncakeStore 客户端<br/>每 rank 一个"]
+  end
+  subgraph B["方案 B：LMCache MP + Mooncake"]
+    B1["SGLang 实例<br/>LMCacheUnifiedRadixCache"] --&gt; B2["LMCache MP 服务<br/>L1 + L2 adapter"]
+  end
+  A3 &lt;--&gt; M["Mooncake Store<br/>master + store service"]
+  B2 &lt;--&gt; M</code></pre></details></figure>
+<p><strong>方案 A：一次恢复。</strong></p>
+<ol>
+<li>匹配得到 L1、L2 的长度。</li>
+<li>扣除 L1/L2 命中、按页对齐后的待查区间不短于阈值时，钉住锚节点，发起预取。</li>
+<li>每个 rank 查自己的对象，Mooncake 授予租约。</li>
+<li>各 rank 取 MIN。</li>
+<li>按命中长度分配 host 页。</li>
+<li>IO 线程按 128 页一批调用 <code>batch_get_into</code>，直接读进已注册的 host 页。</li>
+<li>插树。</li>
+<li>load-back 按层 H2D，前向计算逐层等待。</li>
+</ol>
+<p><strong>方案 A：一次保存。</strong></p>
+<ol>
+<li>D2H 写穿入队的同时 <code>commit_backup</code>，节点即算作 <code>backuped</code>；<code>write_through</code> 下同时给节点加设备锁并打上 <code>write_through_pending_id</code>，ack 后解锁。</li>
+<li>ack 之后，对每个发布片段钉住 host 锁，放入备份队列。</li>
+<li>exists 之后只 put 缺失的对象。</li>
+<li>各 rank 对已写长度取 MIN，然后解开 host 锁。</li>
+</ol>
+<p><strong>方案 B：一次恢复。</strong></p>
+<ol>
+<li><code>prefetch_from_storage</code> 丢弃页哈希链，以 <code>local_tokens + new_input_tokens</code> 做 page 对齐，然后 <code>submit_lookup</code>。</li>
+<li><code>poll_lookup</code> 返回远端命中 <code>total_hit</code>，先与 key 长度 <code>len(flow.key)</code> 取 min；同时重新匹配本地树，对各 rank 的本地 device 命中单独做一次跨 rank MIN all-reduce，得到 <code>local_hit_tokens</code>。</li>
+<li>本地已覆盖部分按 chunk 向下对齐，与 <code>total_hit</code> 取 min，作为远端 lookup 锁的释放终点；各 rank 同步推进状态，只由 leader 释放远端锁。</li>
+<li>如果 <code>total_hit ≤ local_hit_tokens</code>，远端没有比本地更长的部分，直接结束；否则 <code>submit_load</code> 把 <code>total_hit − local_hit_tokens</code> 这一段直接加载到设备，SGLang 侧没有 host 层。</li>
+<li>失败时走 <code>_finish_failed_load</code>，回退重算。</li>
+</ol>
+<p><strong>方案 B：一次保存。</strong><code>checkpoint</code> 时调用 <code>_submit_store</code>；store 的 future 在 scheduler 的安全点轮询。</p>
+<p>算例：本地 device 命中（rank 间 MIN 后）1,000 token，LMCache 返回 <code>total_hit</code> = 4,096，chunk 为 256（假设）。远端锁的释放终点 = min(4,096, ⌊1,000 / 256⌋ × 256) = 768，即释放 [0, 768)；需要加载的长度为 4,096 − 1,000 = 3,096。</p>
+
+<h3 id="15-按维度对照">1.5 按维度对照</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>维度</th><th>方案 A：HiCache + Mooncake</th><th>方案 B：LMCache MP + Mooncake</th><th>对本题的影响</th></tr></thead>
+<tbody>
+<tr><td>部署形态</td><td>缓存逻辑在推理进程内：scheduler 加每 rank 4 个存储线程；Mooncake 客户端嵌入进程，或以 dummy 模式连接本机的 real client</td><td>独立服务进程，引擎经 <code>mp_host:mp_port</code> 连接</td><td>B 多一类进程要运维；由于服务独立于引擎进程，B 的 L1 不随引擎重启丢失（推导）</td></tr>
+<tr><td>元数据</td><td>L1/L2 在本地树中；L3 没有本地视图，每次都查后端</td><td>服务端的 L1 manager 加 L2 adapter</td><td>两者都要依靠后端判定命中，A 每次预取都要付出一次查询</td></tr>
+<tr><td>命中判定</td><td>后端返回从头开始连续存在的页数，或可恢复集合；跨 rank 取 MIN</td><td><code>poll_lookup</code> 返回远端 <code>total_hit</code>（截到 key 长度）；本地 device 命中单独跨 rank 取 MIN；<code>total_hit</code> 大于本地命中时加载差值段</td><td>两者都对齐 rank；A 对多池模型有逐位 MIN 规则</td></tr>
+<tr><td>加载路径</td><td>L3 → host 页（零拷贝）→ 按层 H2D</td><td>lookup → 服务端预取（Mooncake L2 → LMCache L1 host 内存）→ retrieve 直接写 GPU slot</td><td>A 的 host 池是实例私有的 pinned 内存；B 的中转内存在服务进程里</td></tr>
+<tr><td>写入与发布</td><td>写穿 ack 后才备份；exists 之后再 put；后端返回成功即算写入</td><td><code>submit_store</code> 异步，future 在安全点轮询</td><td>A 的“写成功”可能早于对象可读（<code>OBJECT_ALREADY_EXISTS</code>）</td></tr>
+<tr><td>读保护</td><td>本地靠 host 锁；远端靠 Mooncake 的 10 s 读租约</td><td>L1 读锁 TTL 300 s、写锁 TTL 600 s</td><td>A 在 exists 到 get 之间有租约竞态窗口</td></tr>
+<tr><td>失败降级</td><td>查询异常按 0 处理；读失败截断；写失败不重试；存储线程异常退出时 rank 显式失败</td><td>retrieve 失败后重算；服务不健康时查询返回 0</td><td>两者都以重算兜底</td></tr>
+<tr><td>跨实例共享条件</td><td>model、format_tag、dtype、<code>extra_backend_tag</code> 一致；rank-suffix 要求拓扑相同；Mooncake 的 MHA key 不含 tp_size</td><td>key 由 token 和 chunk 重建，cache_salt 合成了 extra_key；同节点多引擎能否共享一个服务未核</td><td>如果将来混入不同 TP 的实例，A 必须用 tag 隔离，或使用 <code>tp_lcm_size</code> + <code>page_head</code></td></tr>
+<tr><td>PD 与其他特性</td><td>prefill 侧可开 HiCache 加 L3；decode 侧有 offload manager</td><td>只支持 colocated；不支持 spec、DP attention、DCP、streaming session、<code>buffer_only</code></td><td>只要需求中有 PD 或 spec，B 就出局</td></tr>
+<tr><td>多池与新模型</td><td>v2 <code>PoolTransfer</code> 加三种命中策略；Mooncake 后端已支持 KV、Mamba、Draft、DSA、DeepSeek-V4、SWA</td><td>connector 支持 kv group、mamba、sliding window</td><td>纯 MHA 模型上两者没有差别</td></tr>
+<tr><td>可观测</td><td>Prometheus 三类指标、<code>cached_tokens_details</code>、hicache trace；部分计数未导出；MHA 下预取带宽读数偏半，<code>backup_pgs</code> 记对象数</td><td>SGLang 侧口径未核；LMCache 服务自有指标见 LMCache 可观测页</td><td>A 的看板要按本系列可观测页修正口径</td></tr>
+<tr><td>运维成本</td><td>一个后端参数；可在运行时 attach/detach</td><td>多一个服务进程和一份 MP 配置</td><td>A 的部署更简单，B 的生命周期与引擎解耦</td></tr>
+</tbody></table></div>
+
+<h3 id="16-降级与一致性">1.6 降级与一致性</h3>
+<ul>
+<li><strong>任何一层没有命中，或者读取失败：</strong>两种方案都回退重算，不让请求失败。方案 A 有一个例外：存储线程因异常退出时，该 rank 会显式失败，需要进程级的重启和告警。</li>
+<li><strong>写入并发：</strong>方案 A 中，两个实例同时写同一前缀时，第二个写者拿到 <code>OBJECT_ALREADY_EXISTS</code>，当作成功返回，但此时对象可能还没有 completed。如果第一个写者失败，对象会在 30 s discard 超时后被清除，第二个写者却已经报告了成功。所以“写成功”的统计不能作为 L3 覆盖率的证据，要用后续的命中来验证。</li>
+<li><strong>租约竞态：</strong>方案 A 中，exists 到 get 之间如果超过 10 s，而 store 正好到达水位，就可能读失败、出现部分命中。控制办法是限制预取排队，或者给 store 留出水位余量。</li>
+<li><strong>key 一致性：</strong>方案 A 要求所有实例的模型名、format_tag、dtype、tag 一致，TP 也必须一致；否则有撞名风险，后果属推导，大小校验未核。方案 B 由 token 和 chunk 重建 key，与 SGLang 的页链无关。</li>
+<li><strong>隔离：</strong>Mooncake 的 <code>tenant_id</code> 默认为 <code>"default"</code>。要严格隔离，需要在 master 上开启 <code>--enable_multi_tenants=true</code> 并配置配额策略（这是文档中的说法）。</li>
+</ul>
+
+<h3 id="17-选型结论">1.7 选型结论与适用条件</h3>
+<p>这道题没有一个绝对正确的答案。结论由几个硬条件决定：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>条件</th><th>倾向</th><th>理由</th></tr></thead>
+<tbody>
+<tr><td>需要 PD 分离、投机解码、DP attention 或 DCP</td><td>A</td><td>B 的 SGLang 集成不支持这些特性</td></tr>
+<tr><td>只做 colocated、所有实例 TP 相同、只有 SGLang</td><td>两者都可行；默认选 A</td><td>A 少一类进程，可以在运行时挂载和拆除，命中路径的全部细节都在引擎内可观测</td></tr>
+<tr><td>引擎频繁重启，希望本机缓存保留</td><td>倾向 B</td><td>LMCache MP 服务独立于引擎进程（推导）；A 的 L2 随进程消失，只剩 L3</td></tr>
+<tr><td>混合模型（Mamba/SWA/DSA）</td><td>A 的多池语义更完整</td><td>v2 <code>PoolTransfer</code> 加逐位 MIN；Mooncake 后端已覆盖这些池</td></tr>
+<tr><td>将来可能有异构 TP</td><td>A 需要额外设计</td><td>rank-suffix 要求拓扑相同；用 tag 隔离会失去跨 TP 共享，<code>tp_lcm_size</code> 有布局限制</td></tr>
+</tbody></table></div>
+<p><strong>参考答案</strong>：按本题的假设（colocated、同构 TP=1、纯 MHA、只有 SGLang），选方案 A。需要补充的设计有：</p>
+<ul>
+<li>store 的 segment 按 1,111 GiB 以上规划，单独部署 store 节点，避免推理节点同时承担 segment 和本机 320 GiB（4 个实例 × 80 GiB）的 host 池；</li>
+<li>用 <code>extra_backend_tag</code> 固定命名空间，为将来的异构 TP 预留隔离手段；</li>
+<li>监控上按可观测页修正预取带宽系数、按对象数理解 <code>backup_pgs</code>，并为限流不可见单独做容量估算。</li>
+</ul>
+<p>如果面试官追加“必须做 PD 分离”，结论不变，而且 B 直接出局；如果追加“引擎每小时滚动升级一次，冷启动 TTFT 是主要矛盾”，B 的进程独立性就变成加分项，但要先核实 B 的 SGLang 集成限制在你的业务中都不成立。</p>
+
+<h3 id="18-验收标准">1.8 验收标准</h3>
+<p>用同一份请求 trace，比较三组配置：只开 HiCache L1/L2、方案 A、方案 B。比较项：</p>
+<ul>
+<li>TTFT 的 P50/P95/P99；</li>
+<li><code>cached_tokens_details</code> 中 storage 段所占比例（方案 A），或 LMCache 侧的命中；</li>
+<li><code>storage_prefetch_wait</code> 的分布，以及 <code>unfulfilled</code> 各 reason 的占比；</li>
+<li>实际传输字节：Mooncake 在 MHA 下的 <code>prefetch_bandwidth</code> 读数要乘以 2 来修正（修正前先用实验 X3 确认），<code>backup_bandwidth</code> 在全新写入时不需要修正；</li>
+<li>host pinned 内存峰值、segment 使用率与淘汰次数。</li>
+</ul>
+<p>再做三项故障演练：</p>
+<ol>
+<li>停掉一个 store 节点；</li>
+<li>人为拉长 exists 到 get 的间隔，使其超过 10 s；</li>
+<li>滚动重启引擎。</li>
+</ol>
+<p>验收要求是：请求不报错，尾延迟上升有界，重算量与丢失的缓存量相符。平均收益好、一出故障就把 GPU 压垮的方案，还没有达到生产标准。</p>
+
+<h2 id="2-面试官可能的追问">2. 面试官可能的追问</h2>
+<ol>
+<li>
+<p>方案 A 里，为什么不让 rank0 一个 rank 查询，再广播结果？</p>
+<details><summary>参考答案</summary><p>MHA 下每个 rank 的对象不同（key 带 <code>tp_rank</code>），某个 rank 的对象可能已被淘汰，所以必须各查各的，再取 MIN。</p><p>MLA 下各 rank 查同一个对象，从语义上看可以只让一个 rank 查，但源码没有这个分支，各 rank（例如 TP=4 时 4 个 rank）仍然各查一次（推导）。读阶段的去重只在 direct linker 的 MLA dedup 中实现。</p></details>
+</li>
+<li>
+<p>方案 A 的 host 池为什么必须整块注册给 Mooncake？这会带来什么约束？</p>
+<details><summary>参考答案</summary><p>为了零拷贝：put 和 get 直接传 host 页的指针，TE 直接读写这些页。</p><p>约束是：注册的内存量等于 host 池的大小，要对照 RDMA 注册上限检查；pinned 内存还会挤压同一台机器上其他进程可用的内存。</p></details>
+</li>
+<li>
+<p>能否同时开 HiCache 和 <code>--enable-lmcache</code>，让 LMCache 做 L3？</p>
+<details><summary>参考答案</summary><p>不能。两者是两种 radix cache 实现，在参数层面互斥。LMCache 也不在 HiCache 的后端注册表中。</p></details>
+</li>
+<li>
+<p>方案 A 写 L3 失败时不重试，会不会导致热门前缀长期不在 L3？</p>
+<details><summary>参考答案</summary><p>热门前缀会被反复访问。cache 模式下，host 副本被淘汰、节点之后再次命中时，会经新一轮写穿补写，所以热门前缀最终会被补上。</p><p>真正受影响的是只访问一两次的前缀。如果业务依赖“第一次算过，其他实例马上就能复用”，要监控 <code>hicache_storage_backup_failed_tokens_total</code>，并考虑用 <code>write_through</code> 而不是 selective。</p></details>
+</li>
+</ol>
+
+<h2 id="3-源码导航">3. 源码导航：按问题找文件</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>想弄清楚</th><th>文件（相对仓库根）</th></tr></thead>
+<tbody>
+<tr><td>预取的发起、两道闸、超时投票</td><td>SGLang <code>python/sglang/srt/mem_cache/unified_radix_cache.py</code></td></tr>
+<tr><td>一次查询、打包 MIN、sidecar 读写、Hybrid 备份线程</td><td>SGLang <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py</code></td></tr>
+<tr><td>4 个线程、批读写、ack、gloo 组</td><td>SGLang <code>python/sglang/srt/managers/cache_controller.py</code></td></tr>
+<tr><td>后端接口与工厂</td><td>SGLang <code>python/sglang/srt/mem_cache/hicache_storage.py</code>、<code>python/sglang/srt/mem_cache/storage/backend_factory.py</code></td></tr>
+<tr><td>Mooncake 后端：初始化、key、exists 后 put</td><td>SGLang <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py</code></td></tr>
+<tr><td>direct linker 与 MLA dedup</td><td>SGLang <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_direct_linker.py</code></td></tr>
+<tr><td><code>--enable-lmcache</code> 路径</td><td>SGLang <code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py</code>；LMCache <code>lmcache/integration/sglang/unified_lmcache_mp_connector.py</code></td></tr>
+<tr><td>Mooncake 的租约、PutStart、淘汰</td><td>Mooncake <code>mooncake-store/src/master_service.cpp</code>、<code>mooncake-store/src/client_service.cpp</code>、<code>mooncake-store/src/eviction/evictor.cpp</code>（evictor 为整文件导航，本页未逐行核）</td></tr>
+</tbody></table></div>
+
+<h2 id="4-源码证据与验证边界">4. 源码证据与验证边界</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>SD01</td><td>segment 按 <code>tp_size × pp_size</code> 均分</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:554-582</code></td><td>实现事实</td></tr>
+<tr><td>SD02</td><td>Mooncake MHA key 带 <code>tp_rank</code> 不带 tp_size；每页 K、V 两个对象</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:748-778</code>、<code>:1494-1532</code></td><td>实现事实；撞名后果属推导</td></tr>
+<tr><td>SD03</td><td>写路径先 exists，只写缺失对象；预取带宽按页计、备份带宽按对象数计</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1565-1658</code></td><td>实现事实</td></tr>
+<tr><td>SD04</td><td>读租约 10 s、水位 0.90、discard 30 s</td><td>Mooncake 7a34af83 · <code>mooncake-store/include/types.h:94-102</code>、<code>:136-141</code></td><td>实现事实</td></tr>
+<tr><td>SD05</td><td><code>OBJECT_ALREADY_EXISTS</code> 的判定，以及被当作成功</td><td>Mooncake 7a34af83 · <code>mooncake-store/src/master_service.cpp:5381-5464</code>；<code>mooncake-store/src/client_service.cpp:2132-2153</code></td><td>实现事实</td></tr>
+<tr><td>SD06</td><td>lmcache 优先的 radix cache 选择链</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/registry.py:102-128</code></td><td>实现事实</td></tr>
+<tr><td>SD07</td><td><code>LMCacheUnifiedRadixCache</code> 的 lookup；MIN 归约的是本地 device 命中，<code>total_hit</code> 与 key 长度取 min；leader 释放本地已覆盖段的远端锁；加载 <code>total_hit − local_hit_tokens</code>；设备直载、<code>is_backuped</code></td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py:47-90</code>、<code>:175-260</code>、<code>:275-310</code>；LMCache bcafb031 · <code>lmcache/integration/sglang/unified_lmcache_mp_connector.py:65</code>、<code>:220-229</code>、<code>:284</code></td><td>实现事实；<code>poll_lookup</code> 内部是否另做跨 rank 归约未核</td></tr>
+<tr><td>SD08</td><td><code>--enable-lmcache</code> 的互斥与限制（只支持 colocated 等）</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/arg_groups/kv_cache_hook.py:532-573</code></td><td>实现事实</td></tr>
+<tr><td>SD09</td><td>LMCache L1 读锁 300 s、写锁 600 s</td><td>LMCache bcafb031 · <code>lmcache/v1/distributed/config.py:382-386</code>；<code>lmcache/v1/distributed/l1_manager/base.py:88-92</code></td><td>实现事实</td></tr>
+<tr><td>SD10</td><td>生产路径一次查询；读写每批 128 页</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1651-1701</code>；<code>python/sglang/srt/managers/cache_controller.py:1368-1423</code></td><td>实现事实；RPC 计数属推导</td></tr>
+<tr><td>SD11</td><td>timeout 预算公式</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:2820-2832</code>、<code>:2873-2901</code>；<code>python/sglang/srt/mem_cache/unified_cache/storage_attachment.py:303-309</code></td><td>实现事实</td></tr>
+<tr><td>SD12</td><td>decode 侧 offload：统一池含滑动窗口子池时走 <code>build_unified_host_stack</code>；非统一窗口的 MHA/MLA 池才使用基类 <code>HiCacheController</code></td><td>SGLang 8f44124e60 · <code>python/sglang/srt/disaggregation/decode_kvcache_offload_manager.py:96-136</code></td><td>实现事实</td></tr>
+<tr><td>SD13</td><td>多租户隔离开关、RDMA 注册上限的提示</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/storage/mooncake_store/README.md</code></td><td>文档（未定位行号）</td></tr>
+<tr><td>SD14</td><td>LMCache 侧的对象粒度、同节点多引擎能否共享一个服务、服务端预取细节</td><td>—</td><td>未核（服务端预取一行沿用 LMCache 页面的证据）</td></tr>
+<tr><td>SD15</td><td>“B 的 L1 不随引擎重启丢失”</td><td>由独立进程这一部署形态推出</td><td>推导</td></tr>
+<tr><td>SD16</td><td>入队即 <code>commit_backup</code>；只有非 <code>write_back</code> 加设备锁；<code>write_back</code> 在降级前 <code>writing_check</code> 同步等待</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:2203-2237</code>、<code>:1344-1353</code></td><td>实现事实</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../../../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-设计题">1. 设计题：多实例长前缀共享</a><a class="level-3" href="#11-需求与假设">1.1 需求与假设</a><a class="level-3" href="#12-容量预算">1.2 容量预算</a><a class="level-3" href="#13-带宽与控制面预算">1.3 带宽与控制面预算</a><a class="level-3" href="#14-两种方案的请求流程">1.4 两种方案的请求流程</a><a class="level-3" href="#15-按维度对照">1.5 按维度对照</a><a class="level-3" href="#16-降级与一致性">1.6 降级与一致性</a><a class="level-3" href="#17-选型结论">1.7 选型结论与适用条件</a><a class="level-3" href="#18-验收标准">1.8 验收标准</a><a class="level-2" href="#2-面试官可能的追问">2. 面试官可能的追问</a><a class="level-2" href="#3-源码导航">3. 源码导航：按问题找文件</a><a class="level-2" href="#4-源码证据与验证边界">4. 源码证据与验证边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

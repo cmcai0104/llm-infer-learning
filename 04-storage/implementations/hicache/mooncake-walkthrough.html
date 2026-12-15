@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiCache + Mooncake：从一次保存到下一次恢复 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../../../assets/site.css">
+<script defer src="../../../assets/search-index.js"></script>
+<script defer src="../../../assets/site.js"></script></head>
+<body data-root="../../..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../../../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../../../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../../../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../../../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../../../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../../../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../../../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../../../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../../../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../../../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../../../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../../../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../../../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../../../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../../../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../../../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../../../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="../../../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../../../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../../../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../../../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="../../../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../../../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../../../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../../index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../../kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../../tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../../systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="mooncake-walkthrough.html" aria-current="page">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../../../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../../../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../../../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../../../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../../../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../../../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../../../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../../../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../../../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../../../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../../../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../../../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../../../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../../../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../../../08-career/references.html">资料索引与版本基线</a>
+<a href="../../../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../../../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../../../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../../../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../../../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../../../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../../../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../../../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../../../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">04 分布式存储 · 专注 KV Cache 存储</div>
+<article>
+<section id="learner-content">
+<h1 id="hicache--mooncake从一次保存到下一次恢复">HiCache + Mooncake：从一次保存到下一次恢复</h1>
+<p><strong>本页定位</strong>：本页跟踪 HiCache 把 Mooncake Store 用作 L3 后端时的一条具体链路：SGLang 的 <code>MooncakeStore</code> 嵌入式客户端经由 host 内存中转（host-staged）保存和恢复 KV。第 8 节另讲不经过 host 的 direct linker。通用的后端契约，包括三代接口、批语义、key 方案、多池和写者选择，见 <a href="backend-contracts.html">HiCache 后端契约</a>，本页不重复；HiCache 的树、load-back 和淘汰见 <a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache 内部机制</a>；Mooncake Store 内核见 <a href="../mooncake/internals.html">Mooncake 内核与源码</a>。SGLang 的 <code>--enable-lmcache</code> 走的是 LMCache MP 服务，不是 HiCache 的后端；LMCache MP 接 Mooncake 的同类链路见 <a href="../lmcache/mooncake-walkthrough.html">LMCache + Mooncake</a>。</p>
+<p>本页源码证据基于 SGLang <code>8f44124e6010351daffbd5c1d1754b3fa05d2c6c</code>（下文简写 <code>8f44124e60</code>）和 Mooncake <code>7a34af83f88081a7a0a026952121a06a617bedb6</code>（<code>7a34af83</code>）。证据表在 11.3 节，路径均相对仓库根。复核方式是静态阅读源码，没有运行服务或测试。<strong>本页没有 GPU/RDMA 实测数据。</strong>所有数字都是按所列前提算出的结果；带“推导”的结论由多处代码组合得出，没有经过运行验证。</p>
+<p><strong>贯穿本页的请求 R</strong>：以下参数是假设，不是基线事实。模型为 MHA，32 层，8 个 KV 头，<code>head_dim</code> 128，BF16，<code>page_size</code> 64，<code>page_first</code> 布局，TP=1，host 内存为 cache 模式。R 命中一段 4,096 token（64 页）的共享前缀，这段前缀之前已由同一模型的另一个实例写入 Mooncake。第 9 节再讨论 TP=2 和 MLA 两个变体。</p>
+<p>下文用三个符号区分资源：</p>
+<ul>
+<li><strong>G</strong>：SGLang 设备池里的 KV 页，对应 HiCache 的 L1。</li>
+<li><strong>H</strong>：<code>HostPoolGroup</code> 里的 host 页，对应 L2。它是 pinned 内存，整块注册给 Mooncake，Transfer Engine 直接读写它。</li>
+<li><strong>S</strong>：Mooncake Store 里的对象，对应 L3，带有副本状态和读租约。</li>
+</ul>
+<p>数据分两段搬运：<strong>TE 段</strong>（S↔H），由 Transfer Engine 在 H 与远端 segment 之间搬字节；<strong>拷贝段</strong>（H↔G），即 CUDA stream 上的 D2H/H2D。这条路径里网卡不直接读写 G。两段各有自己的完成条件，不能互相替代。</p>
+
+<h2 id="1-两者分别补哪块能力">1. 两者分别补哪块能力</h2>
+<p>HiCache 知道哪段 token 前缀有用、哪些 rank 要一致，但本地没有 L3 目录。Mooncake 知道每个对象在哪、能否读取、何时可以回收，却不知道 token 前缀是什么。两者靠三件事衔接：页哈希链让 key 代表“从开头到这一页的整段前缀”；后端按最长前缀返回命中；各 rank 再对命中长度取 MIN。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>层次</th><th>负责什么</th><th>不能单独保证什么</th></tr></thead>
+<tbody>
+<tr><td>SGLang scheduler + <code>UnifiedRadixCache</code></td><td>前缀匹配、发起预取与准入、插树、所有跨 rank 计数的 MIN</td><td>远端对象此刻还在</td></tr>
+<tr><td><code>HybridCacheController</code> 与 4 个存储线程</td><td>计算页哈希链、查询存在性、按批读写、发送 ack</td><td>对象已经发布、读取期间不被淘汰</td></tr>
+<tr><td><code>MooncakeStore</code>（SGLang 侧客户端）</td><td>拼 key、注册 host 池、先 exists 再 put/get、判定结果</td><td>跨对象事务；不同 TP 规模下同名对象的大小一致</td></tr>
+<tr><td>Mooncake master</td><td>对象元数据、副本状态（processing / completed）、读租约、淘汰、group</td><td>token 前缀语义，以及哪些页能拼成可用前缀</td></tr>
+<tr><td>Transfer Engine</td><td>在已注册的 H 与 segment 之间搬字节并报告完成状态</td><td>对象发布，以及 G 上的数据已可供 attention 使用</td></tr>
+</tbody>
+</table></div>
+<p><strong>例子</strong>：R 的 64 页在 S 上对应 128 个对象，每页一个 <code>_k</code>、一个 <code>_v</code>。恢复时先由 TE 把这 128 个对象读进 64 个 H 页，再由 H2D 拷进 64 个 G 页。HiCache 的树里本来没有这 64 页的 L3 记录，读完插树之后，它们才以 host 节点的身份出现。</p>
+
+<h2 id="2-部署与资源清单">2. 部署与资源清单</h2>
+<p>一套 Mooncake 部署包括：master（管理对象目录、副本状态、租约和淘汰，可选用 etcd 做高可用）、可选的 metadata 服务，以及贡献存储的 store 服务。SGLang 侧的客户端是 <code>MooncakeStore</code>，每个 TP/PP rank 一个实例，有两种模式：</p>
+<ul>
+<li><strong>默认模式</strong>：客户端嵌入推理进程，同时可能贡献一份 segment 内存。</li>
+<li><strong><code>standalone_storage=True</code></strong>：客户端改为 dummy client，经 IPC 连接本机的 real client；host 池必须用 <code>MooncakeHostTensorAllocator</code> 分配。</li>
+</ul>
+<p>每个 rank 贡献的 segment 为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>per_rank_global_segment_size</mtext><mo>=</mo><mrow><mo>⌊</mo><mfrac><mtext>global_segment_size</mtext><mrow><mtext>tp_size</mtext><mo>×</mo><mtext>pp_size</mtext></mrow></mfrac><mo>⌋</mo></mrow></math></div>
+<p>除数里没有 DP 和 attention-CP。开启这两者时每个进程贡献多少、总量是否仍等于配置值，本页没有核实。</p>
+<p>当 <code>SGLANG_HICACHE_MOONCAKE_REUSE_TE</code> 打开、设备名一致、<code>metadata_server=="P2PHANDSHAKE"</code> 且 <code>protocol=="rdma"</code> 时，客户端复用 PD 已经初始化的 Transfer Engine。这个环境变量的默认值本页未核；接入说明写道，把它设为 0 可以与 PD 使用的 NVLink TE 分开。<code>tenant_id</code> 默认是 <code>"default"</code>；接入说明要求，严格隔离需要 master 打开 <code>--enable_multi_tenants=true</code> 并配置配额策略。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>资源</th><th>持有者</th><th>大小或默认值</th><th>何时释放</th></tr></thead>
+<tbody>
+<tr><td>G</td><td>SGLang 设备池；节点 <code>lock_ref</code>；写穿期间另有设备锁和 <code>write_through_pending_id</code></td><td>由 GPU KV 池决定</td><td>写穿 ack 后解锁，之后按设备淘汰规则处理</td></tr>
+<tr><td>H</td><td><code>HostPoolGroup</code>；pinned 内存，整块经 <code>register_buffer</code> 注册；保存期间由 <code>host_lock_ref</code> 固定；预取期间锚点节点被 host lock 固定，暂存页归预取操作所有</td><td>由 host 池配置决定（见概览页）</td><td>备份 ack 后解除固定；预取结果插树后归树所有，撤销时送回释放队列</td></tr>
+<tr><td>segment</td><td>每个 rank 贡献一份，构成 S 的一部分</td><td>见上式</td><td>贡献它的进程退出时，这部分容量随之消失（推导）</td></tr>
+<tr><td>local buffer</td><td>客户端</td><td><code>local_buffer_size</code> 默认 16 MiB</td><td>—</td></tr>
+<tr><td>processing 分配</td><td>master</td><td>丢弃窗口 30 s；被丢弃的 processing 副本延后到 600 s 才释放</td><td>PutEnd / PutRevoke，或超时清理</td></tr>
+<tr><td>读租约</td><td>master 记录在对象上</td><td>10,000 ms</td><td>到期后对象可被淘汰</td></tr>
+</tbody>
+</table></div>
+<p><strong>例子</strong>：设 <code>global_segment_size</code> 为 4 GiB、TP=4、PP=1，每个 rank 贡献 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>4</mn><mtext>&#160;GiB</mtext><mo>÷</mo><mn>4</mn><mo>=</mo><mn>1</mn><mtext>&#160;GiB</mtext></math>，合计 4 GiB。R 这种模型整页 8 MiB，前提是 KV 头能被 TP 整除且没有复制，因此无论 TP 怎样切分，每页的总字节数都一样。4 GiB 能装 512 页，即 32,768 token。dummy 模式下 segment 由哪个进程贡献、推理进程重启后对象是否保留，本页没有核实。</p>
+
+<h2 id="3-初始化时序">3. 初始化时序</h2>
+<p>启动阶段的问题通常表现为服务起不来，或者等了很久才报错。下表第 1 到第 7 步在 <code>MooncakeStore.__init__</code> 里依次执行；第 8 步在挂载链路里，紧接在构造之后；第 9 步更早，在启动参数钩子里完成。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>步</th><th>做什么</th><th>要点</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>加载配置</td><td>优先级：extra_config 中含有 <code>master_server_address</code> 或 <code>client_server_address</code> &gt; <code>SGLANG_HICACHE_MOONCAKE_CONFIG_PATH</code> 指向的 JSON &gt; 环境变量（<code>MOONCAKE_MASTER</code>/<code>MOONCAKE_CLIENT</code> 至少设置一个）。<code>local_hostname</code> 的优先级：进程环境变量 <code>MOONCAKE_LOCAL_HOSTNAME</code> &gt; <code>LOCAL_HOSTNAME</code> &gt; 配置值 &gt; 默认值。这样多节点运行时挂载时，不同节点不会共用同一个主机名</td></tr>
+<tr><td>2</td><td>按 rank 均分 segment</td><td>见第 2 节公式</td></tr>
+<tr><td>3</td><td>拼 key 前缀</td><td><code>config_prefix = [extra_backend_tag]_[模型名，"/" 换成 "-"]</code>；DCP 时再追加 <code>_tp{}_dcp{}_page{}_pp{}_cp{}</code></td></tr>
+<tr><td>4</td><td><code>check_server</code>（可选）</td><td>轮询 master 的 <code>http://{ip}:{metrics_port}/get_all_segments</code>，最长 600 s</td></tr>
+<tr><td>5</td><td>建立客户端连接</td><td>standalone 模式调用 <code>setup_dummy(required_bytes, local_buffer_size, client_server_address)</code>，其中 required_bytes 按 KV 与附属池的总字节计算；默认模式调用 <code>setup(…)</code>，满足条件时复用 TE。<code>setup</code> 抛出 <code>TypeError</code> 时，去掉不支持的 kwargs（例如 SSD offload 相关参数）重试；如果不支持的是 <code>tenant_id</code>，则直接报错。<code>ssd_offload_path</code> 会改写成每个 rank 私有的子目录，源码注释说明共享目录会因 <code>O_TRUNC</code> 截断其他 rank 的 bucket 文件</td></tr>
+<tr><td>6</td><td>warmup</td><td><code>put</code> 一个 4 KB 的随机 key，最多重试 10 次，每次间隔 1 s；然后断言 <code>is_exist==1</code>，且 <code>get</code> 读回的值一致</td></tr>
+<tr><td>7</td><td>计算后缀</td><td>无 PP：<code>mha_suffix="{tp_rank}"</code>，<code>mla_suffix=""</code>；有 PP：分别为 <code>"{tp}_{pp}"</code> 和 <code>"{pp}"</code>；DCP：<code>mla_suffix="dcp{r}_cp{c}[_{pp}]"</code>；<code>tp_lcm_size</code> 加 <code>page_head</code> 时，<code>mha_suffix</code> 是一组目标 rank</td></tr>
+<tr><td>8</td><td>注册 host 池</td><td><code>register_mem_pool_host</code> 对锚点池的每块 buffer 调用 <code>register_buffer</code>，失败即抛错，同时记录 <code>gb_per_page</code>（第 9 节会用到）。锚点池没有物理 KV（混合模型的逻辑锚点）时直接返回，不注册、也不设 <code>gb_per_page</code>。之后 <code>register_mem_host_pool_v2</code> 逐个注册附属池：KV 池跳过，draft 池注册其 <code>kv_buffer</code>，其余池注册各自的 buffer</td></tr>
+<tr><td>9</td><td>布局改写</td><td><code>mooncake</code> 或 <code>npu_memcache</code> 配合 <code>layer_first</code> 时，改写为 <code>page_first</code>（kernel IO）或 <code>page_first_direct</code>（direct IO）；DCP 除外</td></tr>
+</tbody>
+</table></div>
+<p><strong>失败分支</strong>：第 1 到第 6 步中任何一步失败，异常都会向上抛出。启动时，生产路径的 <code>HybridCacheController</code> 自己调用挂载，异常不经包装直接传出，服务无法启动（基类控制器只把 <code>ValueError</code> 改写成另一条消息，同样无法启动）。运行时挂载由 <code>StorageAttachment.attach</code> 捕获异常，返回 <code>(False, msg)</code> 并恢复策略字段。挂载链路的完整顺序和回滚范围见<a href="backend-contracts.html#2-挂载链路">后端契约第 2 节</a>。</p>
+<p><strong>例子</strong>：master 地址配错、又开启了 <code>check_server</code> 时，第 4 步最多等待 600 s；即使 master 可达但写入一直失败，第 6 步也还要再耗 10 × 1 s。所以服务可能在十分钟以后才报错，这只是推导，没有算上 setup 本身的耗时。看到启动长时间没有进展时，应先检查 master 地址与 metrics 端口，不要先怀疑 GPU。</p>
+
+<h2 id="4-对象命名">4. 对象命名</h2>
+<p>Mooncake 的对象 key 由三段组成：配置前缀、页哈希和 rank 后缀。<code>_tag_keys</code> 先把前缀和页哈希拼成 tagged key，再追加后缀和对象种类。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>情形</th><th>对象 key</th><th>每页对象数</th></tr></thead>
+<tbody>
+<tr><td>MHA</td><td><code>{prefix}_{hash}_{tp_rank}_k</code>、<code>{prefix}_{hash}_{tp_rank}_v</code></td><td>每个 rank 2 个</td></tr>
+<tr><td>MLA（无 PP）</td><td><code>{prefix}_{hash}__k</code>（后缀为空，因此是双下划线）</td><td>1，只有写者写</td></tr>
+<tr><td>Mamba</td><td><code>{prefix}_{hash}_{tp}_temporal</code>，再加上每个 conv 状态的 <code>_{tp}_conv_{i}</code></td><td>1 + conv 状态数</td></tr>
+<tr><td>direct linker</td><td><code>{prefix}_{hash}_{tp?_}cp{c}_pp{p}_{k 或池名}</code></td><td>每个池 1 个，一页的所有 buffer 打包在一起</td></tr>
+</tbody>
+</table></div>
+<p>需要特别注意几点：</p>
+<ul>
+<li><strong>MHA key 不含 <code>tp_size</code>。</strong>如果 TP2 和 TP4 两个实例的模型、dtype 和 <code>extra_backend_tag</code> 都相同，又共用一个 store，<code>…_0_k</code> 会对应两个大小不同的对象。写端看到 exists=1 就跳过写入，读端按自己的大小读取，可能失败。Mooncake 是否校验大小未核，所以这只是推导出的风险。缓解办法见<a href="backend-contracts.html#52-rank-suffix">后端契约 5.2 节</a>。<code>describe_l3_object_layout</code> 也承认这一点：MHA 的 key 内含 tp rank，单个 scheduler 无法枚举，所以对 MHA 返回 <code>enabled=False</code>。</li>
+<li><strong>后缀顺序必须与指针顺序一致。</strong><code>get_page_buffer_meta</code> 给出的指针和长度与对象 key 一一对应。</li>
+<li><strong>group_id</strong>：打开 <code>enable_group_semantics</code>，并且安装的 Mooncake 支持 <code>ReplicateConfig.group_ids</code> 时，同一逻辑页的所有物理对象都带 <code>group_id="sglang-hicache:{tagged_key}"</code>，详见第 7 节。</li>
+</ul>
+<p><strong>例子</strong>：R 有 64 页，TP=1，共 128 个对象。查询时只调用一次 <code>batch_is_exist</code>，带 128 个 key。改成 TP=2 后，每个 rank 查询自己的 128 个 key（本 rank 的 <code>_k</code> 和 <code>_v</code>），两个 rank 合计 256 个对象，每个对象的大小减半。</p>
+
+<h2 id="5-一次保存四个完成">5. 一次保存：四个“完成”</h2>
+<p>保存路径上有好几个点都可以被称为“完成”，但它们确认的事情各不相同。按时间顺序：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>步</th><th>发生了什么</th><th>资源持有者</th><th>失败分支</th></tr></thead>
+<tbody>
+<tr><td>S0</td><td>新节点插入时，命中计数达到阈值（<code>write_through</code> 下为 1），产生一次写穿。入队时，<code>commit_backup</code> 就把 <code>host_value</code> 写到节点上，所以<strong>节点在 D2H 入队时就已经是 <code>backuped</code>，早于 ack</strong>。真正的保护来自设备锁 <code>inc_lock_ref</code>（写穿路径，即 <code>write_back=False</code> 时才加）加 <code>write_through_pending_id</code>：它们阻止回收这份 host 副本，而且 L3 写入要等 ack 后才开始</td><td>G 页由节点锁固定</td><td>host 空间不足时先执行 <code>evict_host</code>，仍然不够就放弃这次备份</td></tr>
+<tr><td>S1</td><td>D2H 完成，各 rank 对就绪 ack 取 MIN。scheduler 在 <code>_finish_write_through_ack</code> 中清除 pending 标记、解除设备锁，并对每个已发布的节点片段（包括分裂出的前缀片段）调用 <code>write_backup_storage</code></td><td>G 页在 ack 后解锁</td><td>—</td></tr>
+<tr><td>S2</td><td><code>build_storage_backup_spec</code> 生成哈希和 host 索引，<code>write_storage</code> 把它们放入 <code>backup_queue</code>；<code>inc_host_lock_ref(node)</code> 固定 H 页，直到备份 ack</td><td>H 页：节点的 host lock</td><td>spec 为 None 时直接返回</td></tr>
+<tr><td>S3</td><td>备份线程取出操作。Hybrid 先用 <code>batch_set_v2</code> 写本 rank 需要备份的附属池；如果本 rank 是写者，再按每批 128 页写 KV（<code>_page_set_zero_copy → batch_set_v1</code>）。一批失败就 break</td><td>H 页仍被固定</td><td>异常由 <code>_page_backup_or_log</code> 捕获，只记录日志；非写者的附属池写失败只打 warning</td></tr>
+<tr><td>S4</td><td><code>batch_set_v1</code>：给 key 加标签、拼后缀，<code>get_page_buffer_meta</code> 取得指针和长度，然后对<strong>全部对象 key</strong>调用 <code>batch_is_exist</code>，只对 <code>exist != 1</code> 的对象调用 <code>batch_put_from(keys, ptrs, sizes[, ReplicateConfig])</code>；layer-first 的多 buffer 情形改用 <code>batch_put_from_multi_buffers</code></td><td>TE 传输期间，Mooncake 客户端读取 H 页</td><td>exists 返回负数时按“缺失”处理，尝试写入</td></tr>
+<tr><td>S5</td><td>Mooncake <code>BatchPut</code>：<code>BatchPutStart</code>（master 分配副本，元数据处于 processing 状态）→ TE 把 H 页写到目标 segment → <code>BatchPutEnd</code>（失败时为 <code>BatchPutRevoke</code>）→ 收集结果</td><td>master 持有 processing 状态的分配，最多保留 30 s（<code>put_start_discard_timeout</code>）</td><td><code>NO_AVAILABLE_HANDLE</code>（空间不足，会触发淘汰），或传输失败，都会得到负数返回码</td></tr>
+<tr><td>S6</td><td>如果 master 发现对象已有 completed 副本，或者另一个写者的 PutStart 仍在 30 s 窗口内，就返回 <code>OBJECT_ALREADY_EXISTS</code>；对象可读时，还会顺带授予读租约。客户端把这个返回码当作成功</td><td>—</td><td>另一个写者最终失败时，本端已经报告“成功”</td></tr>
+<tr><td>S7</td><td>一页的所有对象都返回 0，这一页才算 True；整批 <code>all(...)</code> 为真，这一批才算成功</td><td>—</td><td>—</td></tr>
+<tr><td>S8</td><td>ack 进入 <code>ack_backup_queue</code>。scheduler 处理时，各 rank 对“已写 token 数”取 MIN。非写者 rank 在 scheduler 一侧固定以整段申请长度投票，与它自己附属池写得是否成功无关；然后 <code>dec_host_lock_ref</code> 解除固定。写入不足时打 warning，并计入 <code>storage_backup_failed_tokens</code>（申请长度减去 MIN 结果）</td><td>H 页解除固定，之后可以被 host 淘汰</td><td>不重试；源码注释说明，节点再次命中时会经新一轮写穿补写</td></tr>
+</tbody>
+</table></div>
+<p>所以，至少有四个“完成”需要分开理解：</p>
+<ol>
+<li><strong>D2H 写穿 ack</strong>：H 上的数据已经写完。注意，节点在入队时就已标记为 <code>backuped</code>，这个标记本身不能证明数据已经写完。</li>
+<li><strong><code>batch_set_v1</code> 返回 True</strong>：本次调用没有失败。</li>
+<li><strong>Mooncake <code>PutEnd</code></strong>：对象变为 completed，从此可以读取。</li>
+<li><strong>scheduler 对已写 token 数取 MIN</strong>：各 rank 对已写前缀达成一致，H 页解除固定。</li>
+</ol>
+<p>一般情况下，第 2 个完成发生在第 3 个之后，因为 <code>BatchPut</code> 返回前已经执行了 <code>PutEnd</code>。例外是 <code>OBJECT_ALREADY_EXISTS</code>：<code>ExistKey</code> 只认 completed 副本，另一个写者还在 processing 时，exists 返回 0，于是本端尝试 put，PutStart 撞上那个尚在窗口内的写者，返回“已存在”，客户端又把它记为成功。这时第 2 个完成在对象<strong>尚未</strong> completed 时就成立了。</p>
+<p><strong>例子：两个实例同时写同一页</strong>（由源码推出，未运行验证）。</p>
+<ul>
+<li>t = 0 s：实例 A 的 exists 返回 0，<code>BatchPutStart</code> 成功，对象进入 processing。</li>
+<li>t = 0.01 s：实例 B 的 exists 也返回 0，因为对象还不是 completed。B 的 PutStart 返回 <code>OBJECT_ALREADY_EXISTS</code>，B 的客户端报告成功；B 的 scheduler 认为已经写入，并解除 H 的固定。</li>
+<li>t = 0.05 s：A 的 TE 传输失败。这条 processing 记录被撤销，或者在 30 s 丢弃窗口后被清除。</li>
+</ul>
+<p>结果是 B 认为数据已经写入，store 里却没有可读对象。之后查询这一页的实例会得到未命中，只能重算；B 也不会重试，要等这个节点的 host 副本被淘汰、再次命中、再次写穿时，才会补写。如果 A 是直接崩溃、没有撤销，那么在 30 s 窗口内，其他写者对这个 key 的 put 都会得到“已存在”。</p>
+
+<h2 id="6-一次恢复租约与截断">6. 一次恢复：租约与截断</h2>
+<p>现在 R 到达，前缀的 GPU 和 host 副本都已不在。按时间顺序：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>步</th><th>发生了什么</th><th>资源持有者</th><th>失败分支</th></tr></thead>
+<tbody>
+<tr><td>R1</td><td>入队时 scheduler 调用 <code>prefetch_from_storage</code>：查询区间是 L1、L2 命中之后到前缀末尾的部分，按页对齐；cache 模式下只有锚点节点已 <code>backuped</code> 或是根节点时才查询。闸门有两道：待查区间（扣除 L1/L2 命中、按页对齐后）≥ <code>max(prefetch_threshold, page_size)</code>；cache 模式下未被限流（<code>prefetch_tokens_occupied</code> &lt; 0.5 × host logical size）。通过后固定锚点节点（<code>inc_host_lock_ref</code>），提交 <code>PrefetchOperation</code>，并按<strong>申请</strong>长度累加 <code>prefetch_tokens_occupied</code></td><td>锚点节点的 host lock；限流配额</td><td>待查区间太短：不查询、不重试；被限流：挂一次 <code>poll_miss</code> 重试。这两种情况只计入内部统计 <code>declined_too_short</code>/<code>declined_rate_limited</code>，<strong>没有导出到 Prometheus，也不打日志</strong></td></tr>
+<tr><td>R2</td><td>预取线程从锚点的 <code>last_hash</code> 续算哈希链，然后控制器对整条链<strong>只调用一次</strong>后端查询：有附属池时调用 <code>batch_exists_v2</code>，否则调用 <code>batch_exists</code>。Mooncake 端的 <code>batch_is_exist</code> 对每个可读对象<strong>授予 10 s 读租约</strong>。带附属池且锚点有物理 KV 时，<code>batch_exists_v2</code> 内部先查 KV、再合并查全部附属池，共两次 <code>batch_is_exist</code></td><td>远端对象受读租约保护</td><td>异常按 0 处理，但仍参加 MIN；带 <code>assume_stored</code> 的重试直接把整段视为命中，跳过这次查询</td></tr>
+<tr><td>R3</td><td>在 gloo 上做一次 MIN all-reduce，覆盖所有 TP/CP/PP 组，得到 <code>storage_hit_count</code>，放入 <code>prefetch_hit_queue</code></td><td>—</td><td>某个 rank 的对象被淘汰时，所有 rank 的命中一起变短</td></tr>
+<tr><td>R4</td><td>scheduler 处理命中：命中长度低于阈值则撤销；否则按命中长度分配 H 页。非共享布局下，分配不足时先 <code>evict_host</code> 再试一次；仍然不足时，只有纯全注意力模型允许截短，而且不能低于阈值。附属池的暂存页全有或全无。分配成功后操作进入 IO 队列</td><td>暂存 H 页归预取操作所有</td><td>见表后的“R4 的失败分支”</td></tr>
+<tr><td>R5</td><td>IO 线程（每个 rank 一个，逐个处理预取操作）按每批 128 页调用 <code>batch_get_v1 → batch_get_into(keys, host_ptrs, sizes)</code>。Mooncake <code>BatchGet</code> 先查询副本（<code>GetReplicaList</code> 时再授予租约），再由 TE 读入 H，读完后检查 <code>IsLeaseExpired</code>，过期的条目改为 -707（<code>LEASE_EXPIRED</code>）。每批结束后发一个进度 ack</td><td>远端：读租约；本地：H 页</td><td>某批失败时 <code>all_success=False</code>，后续批次不再读取，ack 照发</td></tr>
+<tr><td>R6</td><td>sync 线程对 <code>completed_tokens</code> 取 MIN，结果进入 <code>ack_prefetch_queue</code>。scheduler 消费后，<code>_handle_prefetch_result</code> 先把 <code>completed_tokens</code> 计入 <code>prefetched_tokens_total</code>，再把 <code>host_indices[:completed]</code> 插入树，与已缓存部分重叠的 H 页立即释放，未读满的尾部经释放队列归还。最后 <code>dec_host_lock_ref</code> 解除 R1 固定的锚点，并按 R1 记下的申请长度扣减 <code>prefetch_tokens_occupied</code></td><td>H 页转为树节点所有</td><td>混合模型全有或全无；整段插入被丢弃时，读回的页全部送回释放队列</td></tr>
+<tr><td>R7</td><td><code>timeout</code> 策略：计时从这个请求第一次在准入轮询中被挡住时开始（不是从 R1 开始），预算为 <code>base + 申请页数 × page_size/1024 × per_ki</code>，默认 <code>base = 1 s</code>、<code>per_ki = 0.25 s</code>；同一请求重发沿用同一份预算。每个 tick 由 PP0 判定是否到期，经 MAX 投票后调用 <code>terminate_prefetch</code>。尚未进入 IO 的操作在 R4 按 <code>deadline</code> 撤销；已在 IO 的操作跳过后续批次</td><td>—</td><td>已完成的前缀照常使用（纯全注意力模型）</td></tr>
+<tr><td>R8</td><td>准入时做 load-back（H2D），前向计算在每一层等待对应层的 event，见 <a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache 内部机制</a></td><td>—</td><td>load-back 放弃时，按设备命中长度重算</td></tr>
+</tbody>
+</table></div>
+<p><strong>R4 的失败分支</strong>：</p>
+<ul>
+<li><strong>操作已被 <code>timeout</code> 判定到期</strong>：记 <code>unfulfilled{deadline}</code>，撤销，不再重试。</li>
+<li><strong>命中低于阈值</strong>：记 <code>unfulfilled{below_threshold}</code>，撤销，并挂一次 <code>poll_miss</code> 重试。</li>
+<li><strong>KV 的 H 页分配失败</strong>：记 <code>unfulfilled{host_capacity}</code> 和 <code>deferred{host_capacity}</code>，撤销，并以已知命中的右端点（<code>storage_start + storage_hit_count</code>）挂 <code>poll_miss</code>，下次重试可以凭 <code>assume_stored</code> 跳过查询。</li>
+<li><strong>附属池暂存页分配失败</strong>：先把已拿到的附属池暂存页和 KV 的 H 页送回释放队列，另经 <code>log_prefetch_aux_alloc_failed_tokens</code> 计数，其余与上一条相同。</li>
+</ul>
+<p>撤销统一走 <code>revoke_pending_prefetch → _retire_ongoing_prefetch</code>：解除 R1 固定的锚点 host lock，把未用的暂存页送回释放队列，并从 <code>prefetch_tokens_occupied</code> 扣回 R1 记下的申请长度。所以 R1 借出的两样资源，无论走完成路径（R6）还是撤销路径，都会归还。</p>
+<p><strong>读租约在哪几段生效。</strong>HiCache 自己没有远端租约，读者保护完全来自 Mooncake。这条路径上有三个时间段要分开看：</p>
+<ol>
+<li><strong>exists 授予的租约</strong>：从 R2 起算，10 s 后到期。它保护的是 exists 与 get 之间的空档。</li>
+<li><strong>get 内部重新授予的租约</strong>：<code>batch_get_into</code> 查询副本时再授予一次，从这次查询起算。</li>
+<li><strong>读完后的检查</strong>：如果 TE 读完时第 2 段租约已经过期，这一项按 -707 处理，结果不能当作成功。</li>
+</ol>
+<p>因此，真正危险的是“exists 之后超过 10 s 才开始 get”的情形：在第 1 段租约过期之后、第 2 段租约授予之前，对象没有任何保护。如果此时 store 恰好超过水位，对象可能被淘汰。带 <code>assume_stored</code> 的重试跳过了 exists，第 1 段租约根本不存在，保护只来自 get 内部那一次（推导）。</p>
+<p><strong>例子：一次租约竞态</strong>（推导，可证伪）。前提：停止策略为 <code>wait_complete</code>。如果用默认的 <code>timeout</code>，R 的预算只有 2.0 s（第 9 节），请求被准入挡住约 2 s 后就会被撤销或截断，走不到下面这一步。t = 0 时 R2 授予租约；R3、R4 很快完成，但本 rank 的 IO 线程前面积压着其他请求的读取，R5 在 t = 12 s 才开始 get。在 10 s 到 12 s 之间，store 超过 0.90 水位，淘汰轮选中了 R 第 40 页的 <code>_k</code> 对象（下标 39）。get 返回的前 39 页为 True，第 40 页为 False，于是本 rank 完成 39 页，即 2,496 token。各 rank 再取 MIN，结果只会更短。R 表现为部分命中，其余 25 页重算。在 R 这种单批的情形下，这一批的后续页不会再计入；R 有多批时，后续批次也不会再读取。</p>
+
+<h2 id="7-淘汰租约soft-pin与group">7. 淘汰、租约、soft pin 与 group</h2>
+<p>Mooncake 里有几种看起来都像“保护”的机制，它们分别保护不同的东西：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>机制</th><th>默认值</th><th>保护什么</th><th>不保护什么</th><th>SGLang 是否使用</th></tr></thead>
+<tbody>
+<tr><td>读租约（<code>default_kv_lease_ttl</code>）</td><td>10,000 ms</td><td>租约期内对象不被淘汰；读完时发现已过期，返回 -707</td><td>任意长度的排队；进程崩溃后数据仍在</td><td>使用：<code>ExistKey/BatchExistKey</code>（grant_lease=true）、<code>GetReplicaList</code>，以及 PutStart 撞上可读对象时，都会授予租约。不授予租约的 <code>BatchProbeKey</code>，SGLang 没有使用</td></tr>
+<tr><td>水位淘汰</td><td><code>eviction_high_watermark_ratio = 0.90</code>，每轮目标 <code>eviction_ratio = 0.05</code></td><td>维持空间；跳过 hard pin 和租约未过期的对象</td><td>按前缀价值挑选对象</td><td>由 master 执行</td></tr>
+<tr><td>丢弃与延迟释放</td><td>processing 写入 30 s 后丢弃；deferred 副本 600 s 后释放</td><td>清理卡住的写入；给可能仍在写入的副本留出时间余量</td><td>物理传输已经结束的证明</td><td>淘汰轮开始前先 discard，再 release</td></tr>
+<tr><td>soft pin</td><td>TTL 30 min</td><td>影响淘汰优先级</td><td>永不丢失</td><td>没有找到 SGLang 传入 soft pin 配置的地方（未核）</td></tr>
+<tr><td>group semantics</td><td><code>enable_group_semantics=False</code></td><td>同一逻辑页的对象按组路由、续租、淘汰；evictor 注释写明，组共享的租约可以让所有成员一起存活</td><td>任意多对象的事务</td><td>需要显式打开，并且 Mooncake 支持 <code>group_ids</code>；master 读路径的注释写明只刷新对象自己的租约，组租约在 master 内部怎样关联没有逐行核实</td></tr>
+<tr><td>请求上下文</td><td>—</td><td><code>request_id/trace_id/span_id/caller_id/caller_role</code> 作为带外附件随 RPC 发送，由 master 记入日志</td><td>—</td><td>已安装的 Mooncake 支持 <code>set_request_context</code> 时使用；查询、读、写各接口都包在 <code>request_context</code> 里</td></tr>
+</tbody>
+</table></div>
+<p><code>clear()</code> 调用 <code>store.remove_all()</code>。它的作用范围是否只限于本租户或本实例的对象，本页没有核实；在共享 store 上调用之前，应先确认这一点。</p>
+<p><strong>例子</strong>：沿用第 2 节的 4 GiB、512 页容量。水位 0.90 对应约 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>512</mn><mo>×</mo><mn>0.90</mn><mo>≈</mo><mn>461</mn></math> 页，超过后开始淘汰。如果 5% 按总容量计算，每轮目标约 25.6 页；淘汰比例的分母本页未核。只要还有对象的租约没有过期，它们就不能被淘汰，实际腾出的空间可能更少。</p>
+
+<h2 id="8-direct-linker-与-mla-dedup">8. direct linker 与 MLA dedup</h2>
+<p><code>--enable-unified-cache-external-linker</code> 打开后，链路变成另一种形态：<strong>没有 H 这一层</strong>，Mooncake 直接对 GPU 显存读写。</p>
+<ul>
+<li><strong>注册</strong>：<code>MooncakeDirectLinker</code> 以 <code>MooncakeStore(storage_config, mem_pool=None)</code> 构造客户端，把 host 池替换为设备池组；<code>register_buffers</code> 按 untyped storage 去重后，把 <strong>GPU KV buffer</strong>注册给 Mooncake。</li>
+<li><strong>命名与写者</strong>：每页每个池打包成一个对象，后缀是 <code>_tp{r}_cp{c}_pp{p}</code>；rank-replicated 时不带 tp，TP 复制的池使用 <code>tpshared_v1</code>。非 replicated 时每个 rank 都写，replicated 时只有 TP rank 0 写。</li>
+<li><strong>查询</strong>：调用 <code>batch_exists_v2</code>，返回 <code>restorable_prefix_pages</code>。</li>
+<li><strong>加载</strong>有两种模式，默认是 <code>layer_wise</code>。
+<ol>
+<li><code>batch_get_session_start(keys)</code>：执行一次 <code>BatchQuery</code>，把副本描述和租约缓存在客户端会话里；</li>
+<li>按 <code>linker_load_layer_group</code>（默认 8）层分组，用 <code>linker_load_threads</code>（默认 4）个线程并发调用 <code>batch_get_into_multi_buffer_ranges</code>；</li>
+<li>每组完成后更新 <code>layer_done_counter</code>；</li>
+<li>某次读取有未读满的条目，而且这些条目的返回码全部是 -707（<code>LEASE_EXPIRED</code>）或 -600（<code>INVALID_PARAMS</code>）时，对这些 key 重新 <code>session_start</code> 续租并重读，最多 4 轮，每轮之前分别等待 0、50、100、200 ms；只要有一个条目是别的错误码，就直接返回结果。源码注释说明，租约失效后第一次读报 -707，之后再读报 -600；</li>
+<li>最后调用 <code>session_end</code>。</li>
+</ol>
+<code>prefetch</code> 模式则在入队时一次性调用 <code>load_all_layers</code>，要求每一层的字节全部到齐；它的停止策略与预算写在 linker 自己的 JSON 里，计时同样从首次被准入挡住时开始。</li>
+<li><strong>失败处理</strong>：layer-wise 失败时，先取消并等待所有已提交的读取，再调用 <code>layer_done_counter.fail</code>，最后在 finally 中执行 <code>session_end</code>。</li>
+</ul>
+<p><strong>MLA dedup</strong> 解决第 9 节和<a href="backend-contracts.html#7-写者选择">后端契约第 7 节</a>提到的“8 个 rank 读同一个对象”问题。它只在 direct linker 上存在，在此之上有四个条件必须同时满足：<code>--enable-linker-mla-dedup</code>、<code>layer_wise</code> 模式、池为 rank-replicated、TP&gt;1。每一批先在 TP 组内 all_gather 加载计划的 sha256 摘要；摘要不一致时，退回为各 rank 各自读取。摘要一致时，只有源 rank（rank 0）真正读取，其他 rank 的层计数立即标记为完成，数据由 <code>broadcast_loaded_layer</code> 在 forward stream 上逐层广播。</p>
+<p><strong>例子</strong>：61 层的 MLA 模型按每组 8 层分，共 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mn>61</mn><mo>÷</mo><mn>8</mn><mo>⌉</mo><mo>=</mo><mn>8</mn></math> 组，最后一组只有 5 层。按第 9 节的 MLA 口径，4,096 token 前缀的对象共 287,834,112 B。TP=8 时，普通 HiCache 路径的读流量是 8 份，约 2.14 GiB；开启 dedup 后只读 1 份，约 274.5 MiB，另加 NCCL 在 GPU 之间的逐层广播。如果某个 rank 因为排队状态不同导致加载计划摘要不一致，这一批就退回 8 份读取。</p>
+
+<h2 id="9-资源预算与加载成本">9. 资源预算与加载成本</h2>
+<p>先算 R 的字节数。每个 token 的 K 为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>128</mn><mo>×</mo><mn>8</mn><mo>×</mo><mn>32</mn><mo>×</mo><mn>2</mn><mtext>&#160;B</mtext><mo>=</mo><mn>65,536</mn><mtext>&#160;B</mtext></math></div>
+<p>每页的 K 对象和 V 对象各为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>65,536</mn><mtext>&#160;B</mtext><mo>×</mo><mn>64</mn><mo>=</mo><mn>4,194,304</mn><mtext>&#160;B</mtext><mo>=</mo><mn>4</mn><mtext>&#160;MiB</mtext></math></div>
+<p>一页是 2 个对象，共 8 MiB。R 的 64 页合计：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>64</mn><mo>×</mo><mn>8</mn><mtext>&#160;MiB</mtext><mo>=</mo><mn>512</mn><mtext>&#160;MiB</mtext><mo>=</mo><mn>536,870,912</mn><mtext>&#160;B</mtext></math></div>
+<p>查询：1 次 <code>batch_is_exist</code>，128 个 key。读取：64 页不超过每批 128 页，因此只有 1 批，即 1 次 <code>batch_get_into</code>，读 128 个对象。按 100 Gbit/s（12.5 GB/s）线速计算的下界为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>536,870,912</mn><mtext>&#160;B</mtext></mrow><mrow><mn>12.5</mn><mo>×</mo><msup><mn>10</mn><mn>9</mn></msup><mtext>&#160;B/s</mtext></mrow></mfrac><mo>≈</mo><mn>42.9</mn><mtext>&#160;ms</mtext></math></div>
+<p>这个下界不含协议开销、排队和 H2D。<code>timeout</code> 策略的等待预算是：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>budget</mtext></msub><mo>=</mo><mn>1.0</mn><mtext>&#160;s</mtext><mo>+</mo><mn>64</mn><mo>×</mo><mfrac><mn>64</mn><mn>1024</mn></mfrac><mo>×</mo><mn>0.25</mn><mtext>&#160;s</mtext><mo>=</mo><mn>2.0</mn><mtext>&#160;s</mtext></math></div>
+<p>预取期间，H 上要为 R 留出 512 MiB 的 pinned、已注册页面。在 cache 模式下，同时在途的预取总量还受 0.5 × host logical size 的限流约束。</p>
+<p><strong>TP=2</strong>：每个 rank 的 K 对象为 2 MiB。rank 0 写 <code>{prefix}_{hash}_0_k/_v</code>，rank 1 写 <code>_1_k/_v</code>，一页共 4 个对象，总字节数不变。恢复时两个 rank 各自查询自己的对象，再取 MIN。</p>
+<p><strong>MLA 对照</strong>：假设 61 层，每 token 每层有 576 个 BF16 元素，每 token 为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>61</mn><mo>×</mo><mn>1,152</mn><mtext>&#160;B</mtext><mo>=</mo><mn>70,272</mn><mtext>&#160;B</mtext></math>，每页 4,497,408 B（约 4.29 MiB），对应一个 <code>__k</code> 对象。TP=8 时只有 rank 0 写，但普通路径下 8 个 rank 都会读取同一个对象。</p>
+<p><strong>上报的预取带宽约为真实值的一半</strong>（推导，需要实验确认）。锚点池有物理 KV 时，<code>MooncakeStore</code> 在注册阶段计算 <code>gb_per_page = get_ksize_per_token() × page_size / 2^30</code>；MHA host 池的 <code>get_ksize_per_token()</code> 等于 <code>size_per_token // 2</code>，只算了 K。预取（<code>batch_get_v1</code>）用<strong>逻辑页数</strong> <code>len(keys)</code> 乘 <code>gb_per_page</code>，所以只算到一半字节。对 R 来说，<code>gb_per_page</code> = 4 MiB / 2<sup>30</sup> B = 0.00390625。假设 64 页在 0.05 s 内读完：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>上报值</mtext><mo>=</mo><mfrac><mrow><mn>64</mn><mo>×</mo><mn>0.00390625</mn></mrow><mrow><mn>0.05</mn><mtext>&#160;s</mtext></mrow></mfrac><mo>=</mo><mn>5.0</mn><mo>,</mo><mspace width="1em"/><mtext>真实载荷</mtext><mo>=</mo><mfrac><mrow><mn>512</mn><mtext>&#160;MiB</mtext></mrow><mrow><mn>0.05</mn><mtext>&#160;s</mtext></mrow></mfrac><mo>=</mo><mn>10.0</mn><mtext>&#160;GiB/s</mtext></math></div>
+<p>上报值的除数是 2<sup>30</sup>，所以单位是 GiB/s，尽管变量名写的是 gb。两者正好相差一倍。</p>
+<p>备份带宽的口径不同：<code>batch_set_v1</code> 乘的是实际写入的<strong>对象 key 数</strong> <code>len(set_keys)</code>。MHA 不切 head 时每页有 <code>_k</code>、<code>_v</code> 两个对象，每个正好 <code>gb_per_page</code> 大，所以整页新写入时乘积等于真实写入字节，<strong>备份带宽不偏</strong>；部分对象已存在而被跳过时，分子也只算实际写入的对象。偏的是 <code>backup_pgs</code>：它记的是对象数，MHA 下是页数的 2 倍。开启 <code>tp_lcm_size</code> 切 head 时，每页有 2 × split_factor 个对象，备份的对象数和带宽都会再放大 split_factor 倍（推导）。MLA 每页只有一个对象，预期两种上报值都约等于真实值。混合模型的逻辑锚点没有物理 KV，不设 <code>gb_per_page</code>，上述推导不适用。</p>
+
+<h2 id="10-从现象定位">10. 从现象定位</h2>
+<p>先按现象分清问题出在哪一段，再去看对应的指标和日志。指标名和日志文本取自 SGLang 基线，完整清单见 <a href="../../../06-serving/implementations/hicache/observability.html">HiCache 可观测性</a>。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>现象</th><th>优先区分</th><th>看什么</th></tr></thead>
+<tbody>
+<tr><td>store 里明明有数据，命中率却为 0</td><td>key 命名空间不一致（服务模型名、<code>storage_format_tag</code>、dtype、<code>extra_backend_tag</code>）；TP/PP 拓扑不同；待查区间（扣除 L1/L2 命中、按页对齐后）短于阈值；被限流；锚点节点未 <code>backuped</code></td><td><code>sglang:storage_prefetch_hit_tokens_total</code> 没有增长时，问题在查询之前或 key 上。拿两端的对象 key 字符串直接对比。注意，查询前因待查区间过短或被限流而没有发起查询的情况<strong>没有指标</strong>，只能从“待查区间与阈值的关系”和“host 池大小与在途预取量的关系”推断；查询后命中低于阈值则有 <code>unfulfilled{below_threshold}</code></td></tr>
+<tr><td>部分命中</td><td>跨 rank MIN（某个 rank 的对象被淘汰）；租约竞态；超时；host 容量不足</td><td><code>storage_prefetch_hit_tokens_total</code> 减去 <code>prefetched_tokens_total</code> 的差值；<code>sglang:storage_prefetch_unfulfilled_tokens_total{reason}</code>（deadline、host_capacity、storage_transfer 等）；日志 <code>HiCache prefetch success|dropped … completed= matched=</code>、<code>HiCache prefetch transfer failed</code></td></tr>
+<tr><td>写入不足</td><td>segment 已满（<code>NO_AVAILABLE_HANDLE</code>）；传输失败；被并发写者的“已存在”掩盖</td><td><code>sglang:hicache_storage_backup_failed_tokens_total</code>；日志 <code>HiCache storage backup operation %d wrote %d of %d tokens</code>、<code>Write page to storage: N pages failed</code>。并发写者的情形在 SGLang 侧看起来是成功，只能到 Mooncake master 侧看 <code>OBJECT_ALREADY_EXISTS</code> 的计数（指标名没有逐项核实）</td></tr>
+<tr><td>上报的预取带宽约为网卡计数的一半</td><td>第 9 节的统计口径</td><td>对照预取带宽上报值与 TE 或网卡的字节计数：MHA 下比值约为 0.5，MLA 下约为 1。备份带宽在 MHA 下不偏，但备份页数记成了对象数</td></tr>
+<tr><td>启动卡住或很晚才报错</td><td><code>check_server</code> 最长等 600 s；warmup 断言失败；<code>register_buffer</code> 失败；Mooncake 不支持 <code>tenant_id</code></td><td>启动日志与 master 的 metrics 端口；第 3 节的步骤表</td></tr>
+<tr><td>请求结果出错</td><td>key 不能区分的差异（同一服务名下权重版本不同）；异构 TP 撞名</td><td>对比 <code>extra_backend_tag</code> 的设置和对象大小；关闭 L3 后复现</td></tr>
+</tbody>
+</table></div>
+<p><strong>例子</strong>：某个时间窗内，<code>storage_prefetch_hit_tokens_total</code> 增加 1,000,000，<code>prefetched_tokens_total</code> 增加 700,000，<code>unfulfilled{deadline}</code> 增加 250,000，<code>unfulfilled{host_capacity}</code> 增加 50,000，其余 reason 没有增长。查询得到的命中只有 70% 读进了 H，25% 因超时被截掉，5% 因 host 容量不足被截掉。下一步应先检查超时预算、后端时延和 exists 到 get 之间的排队，而不是怀疑 key（推导）。</p>
+<p>这个例子里差值正好等于两项 <code>unfulfilled</code> 之和，是因为只出现了读回 H 之前的折损。<code>prefetched_tokens_total</code> 统计的是从 L3 读入 host 的 token，记在准入复用或丢弃之前，所以“命中 − 读回”只覆盖读回 H 之前的折损（例如 <code>deadline</code>、<code>host_capacity</code>、<code>storage_transfer</code>、<code>below_threshold</code>）。<code>already_cached</code>、<code>dropped</code>、<code>cache_admission_shortfall</code>、<code>device_overlap</code>、<code>aux_window_trim</code> 发生在读回之后，这部分 token 同时计入 <code>prefetched_tokens_total</code> 和对应的 <code>unfulfilled{reason}</code>。出现这几类 reason 时，<code>unfulfilled</code> 的总和会大于差值，不能拿它们去对账。</p>
+
+<h2 id="11-自检练习与证据">11. 自检、练习与证据</h2>
+<h3 id="self-check">11.1 学完自检</h3>
+<ol>
+<li>能对 R 的任一时刻说出 G、H、S 分别由谁持有，以及“现在能不能用”的判据。</li>
+<li>能说出保存路径上的四个“完成”分别确认了什么，并解释为什么节点被标为 <code>backuped</code> 不代表 H 上的数据已经写完。</li>
+<li>能画出三个租约时间段，并指出 exists 和 get 之间的哪一段没有保护。</li>
+<li>能说出 R1 借出的锚点锁和限流配额在完成路径和撤销路径上分别在哪里归还。</li>
+<li>能用 R 的参数算出对象数、字节数、线速下界、超时预算和预取带宽上报值的偏差。</li>
+<li>能说出 direct linker 与 host-staged 路径的三个区别，以及 MLA dedup 在 direct linker 之上的四个启用条件。</li>
+</ol>
+
+<h3 id="exercises">11.2 练习</h3>
+<p><strong>题 1（代入计算）</strong><br>
+MHA 模型：28 层，4 个 KV 头，<code>head_dim</code> 128，BF16，<code>page_size</code> 64，TP=2，后端为 Mooncake，超时参数取默认值。前缀有 8,192 token。<br>
+(a) 每个 rank 一个 K 对象有多少字节？一页共有几个对象？整段前缀共有几个对象、多少字节？<br>
+(b) 整段前缀走一条共享的 200 Gbit/s 链路，线速下界是多少？如果每个 rank 各有一条独立的 200 Gbit/s 链路呢？<br>
+(c) <code>timeout</code> 预算是多少？每个 rank 的 IO 分几批？<br>
+(d) 假设每个 rank 用 40 ms 读完，算出预取带宽的上报值和真实载荷带宽。</p>
+<details><summary>参考答案</summary>
+<p>(a) 每个 rank 有 4 ÷ 2 = 2 个 KV 头。K 每个 token 为 128 × 2 × 28 × 2 B = 14,336 B，一页的 K 对象为 14,336 × 64 = 917,504 B（896 KiB），V 对象相同。一页有 2 个 rank × 2 = 4 个对象，整页为 4 × 917,504 = 3,670,016 B（3.5 MiB）。8,192 token 共 128 页，所以有 128 × 4 = 512 个对象，总字节数为 128 × 3,670,016 = 469,762,048 B（448 MiB）。</p>
+<p>(b) 200 Gbit/s = 25 × 10<sup>9</sup> B/s。共享链路下，469,762,048 ÷ 25 × 10<sup>9</sup> ≈ 18.8 ms。每个 rank 有独立链路时，每个 rank 要传 234,881,024 B，约 9.4 ms。这两个数字对应两种互斥的拓扑假设，不能放在同一张预算表里，而且都只是理论下界。</p>
+<p>(c) 1 s + 128 × 64/1024 × 0.25 s = 1 s + 2 s = 3.0 s。每批 128 页，128 页正好是 1 批。</p>
+<p>(d) 每个 rank 的 <code>gb_per_page</code> = 917,504 ÷ 2<sup>30</sup> = 0.0008544921875。上报值 = 128 × 0.0008544921875 ÷ 0.04 s = 2.734375（GiB/s 口径）。真实载荷为 128 × 1,835,008 B = 224 MiB，224 MiB ÷ 0.04 s = 5,600 MiB/s ≈ 5.47 GiB/s。比值为 0.5。</p>
+</details>
+
+<p><strong>题 2（租约时间线）</strong><br>
+前提：停止策略为 <code>wait_complete</code>（默认 <code>timeout</code> 下，这么长的等待会先被撤销或截断）。t = 0 时 exists 授予租约。本 rank 的 IO 线程前面积压着其他预取操作，get 在 t = 7 s 开始，TE 读取用了 0.2 s。另一种情形是：get 在 t = 13 s 才开始。<br>
+(a) 两种情形下，exists 和 get 之间的空档是否都有保护？<br>
+(b) 第二种情形下，对象在什么条件下会丢失？丢失后 R 会怎样？<br>
+(c) 如果 TE 读取本身用了 11 s，即使对象没有被淘汰，结果又会怎样？</p>
+<details><summary>参考答案</summary>
+<p>(a) 第一种情形下，exists 授予的租约到 t = 10 s 才过期，空档完全受保护；get 内部查询副本时又授予一次租约，覆盖这 0.2 s 的读取。第二种情形下，10 s 到 13 s 之间没有任何租约。</p>
+<p>(b) 只有在这 3 s 内 store 超过水位、淘汰轮又选中了这个对象时，才会丢失。get 会对这一页返回失败，完成量截断在该页之前，各 rank 取 MIN，剩余部分重算。请求本身不会失败。</p>
+<p>(c) get 内部授予的租约在读取中途就过期了，读完检查时这一项被改为 -707，不能当作成功使用。所以，即使字节已经读到 H，这一页也会按失败截断。</p>
+</details>
+
+<p><strong>题 3（并发写者）</strong><br>
+实例 A 和 B 几乎同时备份同一页。A 先 PutStart，B 的 PutStart 晚到 10 ms，A 的传输随后失败。<br>
+(a) B 的 scheduler 会认为这一页写成功了吗？为什么 B 的 exists 没有拦住它？<br>
+(b) 这时实例 C 查询这一页，会得到什么？<br>
+(c) 这一页之后还会被写进 L3 吗？在什么条件下？</p>
+<details><summary>参考答案</summary>
+<p>(a) 会。B 的 exists 返回 0，因为 <code>ExistKey</code> 只认 completed 副本，而 A 的对象还在 processing。B 于是尝试 put，PutStart 发现 A 的写入还在 30 s 窗口内，返回 <code>OBJECT_ALREADY_EXISTS</code>，客户端把它当作成功，B 随后解除了 H 的固定。</p>
+<p>(b) 未命中。A 失败后，那条 processing 记录被撤销，或在丢弃窗口后被清除，始终没有 completed 副本。C 只能重算。</p>
+<p>(c) 写入失败不会重试。只有某个实例在这个节点上重新发生写穿时才会补写：可能是 B 的 host 副本被淘汰后，节点再次命中；也可能是 A 或 C 自己算出这段前缀后写穿。在这之前，L3 对这一页的覆盖是缺失的。</p>
+</details>
+
+<p><strong>题 4（MLA 读流量与 dedup）</strong><br>
+MLA 模型（假设 61 层、每 token 每层 576 个 BF16），TP=8，前缀 4,096 token。<br>
+(a) 普通 HiCache 路径下，写和读各是多少字节？<br>
+(b) 列出 MLA dedup 的启用条件。把 <code>load_mode</code> 改成 <code>prefetch</code> 后还会生效吗？<br>
+(c) dedup 开启后，什么情况会让一批退回成各 rank 各自读取？</p>
+<details><summary>参考答案</summary>
+<p>(a) 每页 4,497,408 B，共 64 页。写入只有 rank 0 一份，为 287,834,112 B（约 274.5 MiB）；读取由 8 个 rank 各读一份，为 2,302,672,896 B（约 2.14 GiB）。</p>
+<p>(b) 前提是使用 direct linker，在此之上四个条件：打开 <code>--enable-linker-mla-dedup</code>、<code>layer_wise</code> 模式、池为 rank-replicated、TP&gt;1。改成 <code>prefetch</code> 模式后不再满足条件，dedup 不会生效。</p>
+<p>(c) TP 组内 all_gather 得到的加载计划 sha256 摘要不一致时。</p>
+</details>
+
+<p><strong>题 5（诊断）</strong><br>
+某集群接入 Mooncake 后，<code>cached_tokens_details.storage</code> 始终为 0，<code>storage_prefetch_hit_tokens_total</code> 也不增长，但 Mooncake master 上能看到大量对象。新旧两批实例的服务模型名相同，旧实例是 TP4，新实例是 TP8，都没有设置 <code>extra_backend_tag</code>。请给出两个可能原因，以及验证方法。</p>
+<details><summary>参考答案</summary>
+<p>原因一：拓扑不同，导致 key 不匹配。新实例 rank 4–7 的对象名旧实例从未写过；rank 0–3 的名字虽然相同，但对象大小不同，属于撞名风险。各 rank 取 MIN 后，整体命中被拉到 0，至少 rank 4–7 必然未命中。原因二：<code>storage_model_name</code> 不同，例如新实例的 KV dtype 或 host 池格式标签变了。另外，也可能是待查区间短于阈值，或者被限流，这两种情况没有指标。验证方法：直接对比两批实例对同一页生成的对象 key 字符串和对象大小；先用相同的 TP 规模和 dtype 复现命中；需要不同拓扑共存时，用 <code>extra_backend_tag</code> 隔离，或改用 <code>tp_lcm_size</code> 加 <code>page_head</code>。</p>
+</details>
+
+<h3 id="source-evidence">11.3 源码证据与验证边界</h3>
+<p>定位格式为“仓库 短 SHA · 相对仓库根的路径:起-止”。性质分为实现事实、文档、推导（由多处代码或算术组合得出，未运行验证）和未核四类。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>E01</td><td>配置的三个来源及其优先级；<code>local_hostname</code> 的解析顺序；<code>local_buffer_size</code> 默认 16 MiB</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:106-295, 340-360</code></td><td>实现事实</td></tr>
+<tr><td>E02</td><td>按 tp×pp 均分 segment；<code>config_prefix</code> 的构造方式</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:554-582</code></td><td>实现事实；DP/attention-CP 下的总量未核</td></tr>
+<tr><td>E03</td><td>check_server（600 s）、standalone/dummy、TE 复用条件、SSD 路径按 rank 分目录、setup 重试与 tenant_id 报错、warmup、锚点池 <code>register_buffer</code>（逻辑锚点提前返回）与 <code>gb_per_page</code>、附属池注册、请求上下文的设置与上下文管理器</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:362-467</code>（请求上下文在 387-467）<code>, 584-730, 806-898, 1160-1186</code></td><td>实现事实</td></tr>
+<tr><td>E04</td><td>MHA/MLA 后缀、head 切分、<code>_tag_keys</code>、MLA 无 PP 时的双下划线、各池对象 key</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:748-778, 900-903, 1048-1157, 1494-1532, 1783-1811</code></td><td>实现事实</td></tr>
+<tr><td>E05</td><td><code>batch_exists_v2</code> 对 restorable 集合求交，锚点有物理 KV 时内部两次 <code>batch_is_exist</code>；<code>describe_l3_object_layout</code> 对 MHA 返回 disabled</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1188-1280, 926-1046</code>（MHA 在 963-970）</td><td>实现事实；撞名后读取失败属于推导，大小校验未核</td></tr>
+<tr><td>E06</td><td>写路径：先 exists、只写缺失对象、group/session、多 buffer；结果判定为写返回 0、读返回字节数 &gt; 0；<code>clear()</code> 调用 <code>remove_all()</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1282-1382, 1384-1433, 1534-1563, 1565-1658, 1818-1864</code></td><td>实现事实；<code>clear()</code> 的作用范围未核</td></tr>
+<tr><td>E07</td><td>group semantics 开关与降级 warning</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:538-553, 905-924</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/README.md:365-369</code></td><td>实现事实 + 文档；master 侧组租约的内部关联未核</td></tr>
+<tr><td>E08</td><td><code>ExistKey</code> 只认可读（completed）副本并授予读租约；读路径只刷新对象自己的租约；<code>BatchProbeKey</code> 不授予</td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/src/master_service.cpp:2963-3081, 4664-4677</code></td><td>实现事实</td></tr>
+<tr><td>E09</td><td>默认值：租约 10,000 ms、soft pin 30 min、淘汰比例 0.05、水位 0.90、discard 30 s、release 600 s；<code>GetReplicaList</code> 授予租约</td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/include/types.h:94-102, 136-141</code>；<code>mooncake-store/src/master_service.cpp:4723-4787</code></td><td>实现事实</td></tr>
+<tr><td>E10</td><td><code>PutStart</code>：对象已 completed，或另一写者处于 30 s 内的 processing 时，返回 <code>OBJECT_ALREADY_EXISTS</code>（并授予租约）；过期的 processing 先清除再重新分配</td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/src/master_service.cpp:5381-5464</code></td><td>实现事实</td></tr>
+<tr><td>E11</td><td>客户端把 <code>OBJECT_ALREADY_EXISTS</code> 当作成功；<code>BatchPut</code> 流程为 Start → Transfer → Finalize（End/Revoke）→ Collect</td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/src/client_service.cpp:2132-2153, 2728-2836, 3401, 3428, 3627-3666, 3698-3737</code>；<code>mooncake-store/src/real_client.cpp:5822-5931</code></td><td>实现事实；“SGLang 侧写成功不等于对象可读”属于推导</td></tr>
+<tr><td>E12</td><td>evictor 跳过租约未过期的对象（包括组租约）；<code>BatchEvict</code> 先 discard 再 release；<code>CheckRemovable</code> 在租约期内返回 <code>OBJECT_HAS_LEASE</code></td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/src/eviction/evictor.cpp:259-283</code>；<code>mooncake-store/src/master_service.cpp:9977-10016, 7414-7419</code></td><td>实现事实</td></tr>
+<tr><td>E13</td><td>读完发现租约过期时返回 <code>LEASE_EXPIRED</code>(-707)；<code>INVALID_PARAMS</code> 为 -600；<code>batchIsExist</code> 出错时返回负码</td><td>Mooncake <code>7a34af83</code> · <code>mooncake-store/src/client_service.cpp:2049-2059</code>；<code>mooncake-store/include/types.h:355, 368</code>；<code>mooncake-store/src/real_client.cpp:3120-3145</code></td><td>实现事实</td></tr>
+<tr><td>E14</td><td>Mooncake/npu_memcache 下 <code>layer_first</code> 被改写，DCP 除外</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/hicache_hook.py:290-318</code></td><td>实现事实</td></tr>
+<tr><td>E15</td><td>direct linker 的构造、GPU buffer 注册、写者选择和 key 后缀</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_direct_linker.py:45-117, 120-280</code></td><td>实现事实</td></tr>
+<tr><td>E16</td><td>layer-wise 加载：session start/end、分组、失败处理；prefetch 模式的停止策略与计时起点</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_direct_linker.py:41-42, 456-529</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/README.md:34-60</code></td><td>实现事实 + 文档</td></tr>
+<tr><td>E17</td><td>续租重试：未读满条目全为 -707/-600 时才重试，最多 4 轮，每轮前等待 0/50/100/200 ms（<code>0.05 × 2^(attempt−1)</code> s）；<code>session_start</code> 的语义（<code>BatchQuery</code> + 租约检查 + 缓存）</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_direct_linker.py:55, 564-608</code>；Mooncake <code>7a34af83</code> · <code>mooncake-store/src/real_client.cpp:7369-7420</code>；<code>mooncake-store/include/types.h:355, 368</code></td><td>实现事实</td></tr>
+<tr><td>E18</td><td>MLA dedup 的启用条件、摘要比对、只有源 rank 读取、非源 rank 立即完成层计数</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_direct_linker.py:222-237, 365-426</code></td><td>实现事实</td></tr>
+<tr><td>E19</td><td>写穿入队时 <code>commit_backup</code> 就写入 <code>host_value</code>（节点在 ack 前已经 <code>backuped</code>），写穿路径（<code>write_back=False</code>）由设备锁加 pending id 保护；ack 后才对每个发布片段调用 <code>write_backup_storage</code> 并固定 host lock</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:2203-2237, 2259-2284, 2325-2340, 2548-2581</code>；<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:3027-3045</code>；<code>python/sglang/srt/managers/cache_controller.py:1092-1127</code></td><td>实现事实</td></tr>
+<tr><td>E20</td><td>预取入口：锚点条件、待查区间阈值、限流、固定锚点、占用计数；timeout 预算公式、计时起点与重发沿用；PP0 判定加 MAX 投票</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/scheduler.py:3716-3769</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2642-2832, 2855-2901, 3040-3061</code>；<code>python/sglang/srt/mem_cache/unified_cache/storage_attachment.py:303-309</code>；<code>python/sglang/srt/managers/cache_controller.py:756-768, 1512-1530</code></td><td>实现事实</td></tr>
+<tr><td>E21</td><td>生产路径对整条哈希链只调用一次 <code>batch_exists</code>/<code>batch_exists_v2</code>，<code>assume_stored</code> 跳过查询</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1651-1701</code>；对照基类 <code>python/sglang/srt/managers/cache_controller.py:1557-1580</code></td><td>实现事实；“assume_stored 重试没有 exists 租约”是推导</td></tr>
+<tr><td>E22</td><td>IO 按 128 页一批读取、逐批发 ack、失败后不再读取；附属池在 KV 之后读取，并发送 <code>pool_hits</code> ack</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/hicache_storage.py:23-24</code>；<code>python/sglang/srt/managers/cache_controller.py:1368-1423, 1477-1510</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1876-1944</code></td><td>实现事实</td></tr>
+<tr><td>E23</td><td>命中后才分配 H；先 evict_host 再截短（仅限纯全注意力模型）；附属池暂存全有或全无；R4 各失败分支的计数、撤销与 <code>poll_miss</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:3568-3602, 3700-3873</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:995-1037</code></td><td>实现事实</td></tr>
+<tr><td>E24</td><td>插树、释放与已缓存部分重叠的页、尾部经 ack 处理释放；完成路径解除锚点锁并扣减 <code>prefetch_tokens_occupied</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:3063-3179, 3875-3903</code></td><td>实现事实</td></tr>
+<tr><td>E25</td><td>撤销路径：<code>revoke_pending_prefetch → _retire_ongoing_prefetch</code> 解除锚点锁、送回暂存页、扣减占用</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:3463-3484, 3651-3665</code></td><td>实现事实</td></tr>
+<tr><td>E26</td><td>备份逐批进行、失败即 break；ack 后取 MIN，非写者按整段申请长度投票；不重试，只记日志和计数（失败量为申请减 MIN 结果）</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/cache_controller.py:1674-1722</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:3905-3949, 4008-4061</code></td><td>实现事实</td></tr>
+<tr><td>E27</td><td>Hybrid 下非写者 rank 仍备份 Mamba，以及 Mooncake 下 host 池为 MHA 结构的 draft/draft-SWA 池；附属池先于 KV 写入；附属池失败只打 warning</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1993-2110</code></td><td>实现事实</td></tr>
+<tr><td>E28</td><td>L3 指标清单（hit、prefetched、unfulfilled 的 12 个 reason 及含义、deferred 的两个 reason、backuped、backup_failed、四个直方图）；<code>prefetched_tokens_total</code> 记在准入复用或丢弃之前；<code>declined_*</code> 只存在于内部统计</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/observability/metrics_collector.py:2276-2495</code>（prefetched 与 unfulfilled 定义在 2291-2355）；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2707-2722, 3092-3157</code></td><td>指标为实现事实；“过短与限流没有导出点”来自全文检索，属于推导</td></tr>
+<tr><td>E29</td><td>MHA 的 <code>get_ksize_per_token = size_per_token // 2</code>；锚点有物理 KV 时设 <code>gb_per_page</code>；预取带宽乘逻辑页数 <code>len(keys)</code>，备份带宽与 <code>backup_pgs</code> 乘实际写入的对象数 <code>len(set_keys)</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/pool_host/mha.py:299-314</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:865-879, 1587-1591, 1649-1653</code></td><td>代码为实现事实；“预取上报值约为真实值一半、备份不偏”是推导，需要实验确认</td></tr>
+<tr><td>E30</td><td>关键日志文本：prefetch success/dropped、backup wrote N of M、<code>HiCache prefetch transfer failed</code>、<code>Write page to storage: N pages failed</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:3170-3178, 4041-4047</code>；<code>python/sglang/srt/managers/cache_controller.py:1405-1409, 1689-1692</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1984-1987</code></td><td>实现事实</td></tr>
+<tr><td>E31</td><td>部署组件、多租户需要 master 开关、TE 复用开关的说明、RDMA 注册上限的规划提示</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/README.md:88-89, 131-242, 318-324, 399-420, 536-546</code></td><td>文档描述</td></tr>
+<tr><td>M01</td><td>R 的字节：65,536 B/token（K）、每对象 4 MiB、整段 512 MiB；100 Gbit/s 下界约 42.9 ms；预算 2.0 s</td><td>由第 9 节算式和假设的模型参数推出</td><td>推导；理论下界，不是实测</td></tr>
+<tr><td>M02</td><td>4 GiB segment 可容纳 512 页；水位约 461 页；每轮约 25.6 页（假设分母为总容量）</td><td>由第 2、7 节算式推出，默认值见 E09</td><td>推导；淘汰比例的分母未核</td></tr>
+<tr><td>M03</td><td>预取带宽上报 5.0 对真实 10.0 GiB/s；题 1 中 2.734375 对 5.47 GiB/s</td><td>由第 9 节和题 1 的算式推出，口径见 E29</td><td>推导</td></tr>
+<tr><td>M04</td><td>MLA 写 287,834,112 B，普通路径读 2,302,672,896 B</td><td>由第 9 节算式推出</td><td>推导</td></tr>
+</tbody>
+</table></div>
+<p><strong>验证边界</strong>：</p>
+<ul>
+<li><strong>没有 GPU/RDMA 实测，也没有读者试读数据。</strong>本页的数字都是按所列前提做的算术，行为结论都来自固定提交的静态源码阅读。</li>
+<li>适用范围是 HiCache 使用 <code>MooncakeStore</code> 的 host-staged 路径（cache 模式），以及第 8 节的 direct linker。<code>--enable-lmcache</code> 那条路径不在本页范围内。</li>
+<li>未核项包括：Mooncake 读到大小不符的对象时的行为；master 侧组租约的内部关联；<code>SGLANG_HICACHE_MOONCAKE_REUSE_TE</code> 的默认值；dummy 模式下 segment 的归属；DP 与 attention-CP 下 segment 的总量；淘汰比例的分母；<code>clear()</code> 的作用范围；master 侧指标的确切名称。</li>
+<li>可证伪的实验，包括双写幂等、租约竞态、带宽比值和异构 TP 撞名，见 <a href="../../../07-practice/implementations/hicache/labs.html">HiCache 实验</a>。其中异构 TP 实验至少需要 2 张卡。</li>
+</ul>
+</section>
+</article>
+<footer><a href="../../../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-两者分别补哪块能力">1. 两者分别补哪块能力</a><a class="level-2" href="#2-部署与资源清单">2. 部署与资源清单</a><a class="level-2" href="#3-初始化时序">3. 初始化时序</a><a class="level-2" href="#4-对象命名">4. 对象命名</a><a class="level-2" href="#5-一次保存四个完成">5. 一次保存：四个“完成”</a><a class="level-2" href="#6-一次恢复租约与截断">6. 一次恢复：租约与截断</a><a class="level-2" href="#7-淘汰租约soft-pin与group">7. 淘汰、租约、soft pin 与 group</a><a class="level-2" href="#8-direct-linker-与-mla-dedup">8. direct linker 与 MLA dedup</a><a class="level-2" href="#9-资源预算与加载成本">9. 资源预算与加载成本</a><a class="level-2" href="#10-从现象定位">10. 从现象定位</a><a class="level-2" href="#11-自检练习与证据">11. 自检、练习与证据</a><a class="level-3" href="#self-check">11.1 学完自检</a><a class="level-3" href="#exercises">11.2 练习</a><a class="level-3" href="#source-evidence">11.3 源码证据与验证边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

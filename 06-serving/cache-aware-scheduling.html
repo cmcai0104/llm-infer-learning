@@ -38,13 +38,16 @@
 <a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -165,7 +177,7 @@
 
 <h3 id="eviction-vs-queue">2.3 淘汰顺序只看过去，队列里写着未来</h3>
 
-<p>vLLM 的自动前缀缓存（Automatic Prefix Caching，APC）把"空闲"和"缓存失效"分成两件事：请求结束时，它的块按<strong>逆序</strong>（从最后一个块到第一个块）挂到空闲队列尾部，仍然留在哈希表里可以被命中；逆序的理由是最后一个块哈希了更多 token、更不容易被别人复用，所以应该先被淘汰（<a href="https://docs.vllm.ai/en/stable/design/prefix_caching/">vLLM APC 设计文档</a>）。真正的淘汰发生在这个块被重新分配出去的那一刻。细节见<a href="../03-kv-cache/block-manager.html#3-分配释放与命中">块管理器</a>。</p>
+<p>vLLM 的自动前缀缓存（Automatic Prefix Caching，APC）把"空闲"和"缓存失效"分成两件事：请求结束时，它的块按<strong>逆序</strong>（从最后一个块到第一个块）挂到空闲队列尾部，仍然留在哈希表里可以被命中；逆序的理由是最后一个块哈希了更多 token、更不容易被别人复用，所以应该先被淘汰（<a href="https://docs.vllm.ai/en/stable/design/prefix_caching/">vLLM APC 设计文档</a>）。真正的淘汰发生在这个块被重新分配出去的那一刻。细节见<a href="../03-kv-cache/block-manager.html#62-为什么这样排顺序">块管理器</a>。</p>
 
 <p>问题在于：这个顺序完全由"过去的访问时间"决定，而<strong>等待队列里恰好写着最近的未来</strong>。排在队首的请求马上要被调度，它命中的那些块此时引用计数为 0、躺在空闲队列里，一个正在运行的请求分配新块时就会从队头把它们取走并注销哈希；几十毫秒后队首请求被准入，前缀已经没了，只能重算。社区 RFC #48485（<a href="https://github.com/vllm-project/vllm/issues/48485">vLLM issue 48485</a>）就是针对这件事的提案，叫"队列感知 LRU"：</p>
 
@@ -445,7 +457,7 @@
 <ol>
 <li><p><strong>排队</strong>。48 条请求并发进入一个单卡引擎，每条都要等调度器把它放进批次。命中率再高也不会缩短排队，命中只缩短执行。<em>判别实验</em>：把 TTFT 拆成两段分别打点——"到达→第一次被调度"的排队时间，和"第一次被调度→产出首 token"的执行时间；同时把并发从 48 降到 1、4、8、16 重测。如果单请求的 TTFT 只有几十到几百毫秒、而 TTFT 随并发近似单调放大，那么排队是主要项。</p></li>
 <li><p><strong>未命中尾部被分块跨步执行</strong>。约 169 个未命中 token 本身很小，但每步的 token 预算先被在途解码占满，剩给 prefill chunk 的额度可能很小，于是这一小段 prefill 被拆到多个迭代里完成，首 token 被一步步往后推。<em>判别实验</em>：固定负载与命中率，分别用 512 / 1024 / 2048 的 token 预算，以及关闭分块预填充各测一次；同时记录每条请求的 prefill 实际跨了几个迭代（分块步数直方图）。如果加大预算或关闭分块使 TTFT 明显下降，而命中率不变，这一项成立。</p></li>
-<li><p><strong>完全命中时最后一个 token 仍要做一次前向</strong>（<strong>推导</strong>）。即使前缀 100% 命中，引擎也要对最后一个位置做一次前向才能得到 logits 产出首个输出 token，因此 TTFT 存在一个不为零的下界；vLLM 侧的"最多复用到长度减一"见<a href="../03-kv-cache/block-manager.html#2-前缀-hash-怎么算">块管理器</a>。<em>判别实验</em>：单并发、重复发同一条请求测这个下界。如果下界只有几十毫秒量级，那么它不足以解释秒级的 TTFT，只能作为"全命中也不会是 0"的解释，不能作为本案的主因。</p></li>
+<li><p><strong>完全命中时最后一个 token 仍要做一次前向</strong>（<strong>推导</strong>）。即使前缀 100% 命中，引擎也要对最后一个位置做一次前向才能得到 logits 产出首个输出 token，因此 TTFT 存在一个不为零的下界；vLLM 侧的"最多复用到长度减一"见<a href="../03-kv-cache/block-manager.html#53-命中上界最多复用到长度减-1">块管理器</a>。<em>判别实验</em>：单并发、重复发同一条请求测这个下界。如果下界只有几十毫秒量级，那么它不足以解释秒级的 TTFT，只能作为"全命中也不会是 0"的解释，不能作为本案的主因。</p></li>
 <li><p><strong>热点节点排队</strong>。在多实例部署里，缓存感知路由可能把大量请求压给同一台"持有热前缀"的实例，而它的本地队列已经很长；排在热节点上等几秒，可能不如在冷节点上重算几百毫秒。<em>判别实验</em>：按实例分别记录命中长度分布与等待队列长度，比较"命中最长实例"与"队列最短实例"两种选择下的实际 TTFT。需要特别说明的是：<strong>这一条在本案的复现环境里不适用</strong>——该测试是单卡、<code>--tensor-parallel-size 1</code>，不存在跨实例路由。它只适用于多实例场景。</p></li>
 </ol>
 
@@ -626,7 +638,7 @@
 </tr>
 </tbody></table></div>
 
-<p>此外，本页涉及"完全命中时最后一个 token 仍需一次前向"的那条解释属于<strong>机制推导</strong>：它由"产出首个输出 token 需要最后一个位置的 logits"推出，站内对应说明见<a href="../03-kv-cache/block-manager.html#2-前缀-hash-怎么算">块管理器</a>，不以任何外部来源作为该结论的出处。本页没有做源码核验，也没有 GPU 或网络上的实测；所有带倍数与绝对时间的数字都附着在上述来源各自的测试条件上。</p>
+<p>此外，本页涉及"完全命中时最后一个 token 仍需一次前向"的那条解释属于<strong>机制推导</strong>：它由"产出首个输出 token 需要最后一个位置的 logits"推出，站内对应说明见<a href="../03-kv-cache/block-manager.html#53-命中上界最多复用到长度减-1">块管理器</a>，不以任何外部来源作为该结论的出处。本页没有做源码核验，也没有 GPU 或网络上的实测；所有带倍数与绝对时间的数字都附着在上述来源各自的测试条件上。</p>
 </section>
 </article>
 <footer><a href="../index.html">返回总目录</a>

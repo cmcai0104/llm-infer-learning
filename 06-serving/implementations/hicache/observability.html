@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HiCache：可观测与诊断——指标、请求字段、trace 与日志 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../../../assets/site.css">
+<script defer src="../../../assets/search-index.js"></script>
+<script defer src="../../../assets/site.js"></script></head>
+<body data-root="../../..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../../../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../../../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../../../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../../../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../../../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../../../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../../../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../../../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../../../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../../../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../../../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../../../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../../../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../../../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../../../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../../../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../../../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../../../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="../../../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../../../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../../../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../../../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="../../../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../../../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../../../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../../../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../../../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../../index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../../component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../../framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../../optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../../cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../../large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../../gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="observability.html" aria-current="page">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../../../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../../../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../../../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../../../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../../../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../../../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../../../08-career/references.html">资料索引与版本基线</a>
+<a href="../../../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../../../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../../../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../../../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../../../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../../../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../../../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../../../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../../../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">06 Serving 与性能 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">HiCache：可观测与诊断——指标、请求字段、trace 与日志</h1>
+<div class="note"><p><strong>本页定位</strong>：预取、load-back、写回和淘汰的机制在 <a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache 内部机制</a> 中讲解；存储后端契约和 Mooncake 联合链路分别见 <a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache 存储后端契约</a> 和 <a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake</a>。本页回答：服务运行以后，怎样从外部观察这些机制，出了问题按什么顺序排查。对应的动手实验见 <a href="../../../07-practice/implementations/hicache/labs.html">HiCache 实验</a>。LMCache MP 的同类内容见 <a href="../lmcache/observability.html">LMCache：优化、可观测与生产设计</a>。</p></div>
+<p>开启 HiCache 并挂上 L3 后端以后，TTFT 可能没有降低，也可能时好时坏。要定位原因，通常要回答四个问题：</p>
+<ol>
+<li>这次命中分别落在哪一层：GPU（L1）、host 内存（L2），还是外部存储（L3）？</li>
+<li>预取等了多久？查到了但最终没用上的部分，原因是什么？</li>
+<li>写回能否跟上新 KV 的产生速度？</li>
+<li>有没有 KV 在没有备份的情况下被丢弃？</li>
+</ol>
+<p>HiCache 提供四类信号来回答这些问题：Prometheus 指标、请求级字段 <code>cached_tokens_details</code>、名为 <code>hicache</code> 的 trace 模块，以及一些可以直接 grep 的日志。本页先讲每类信号的口径，再给出四个问题的诊断路径。</p>
+<p>如无特别说明，本页的源码位置相对 SGLang 仓库根目录，基线为 <code>8f44124e60</code>；涉及 Mooncake 的位置相对 Mooncake 仓库根目录，基线为 <code>7a34af83</code>。L3 相关指标需要启动参数 <code>--enable-metrics</code> 才会注册：源码中 <code>enable_storage_metrics = _enable_metrics_flag</code>（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:668</code>）。</p>
+
+<h2 id="1-指标总表">1. 指标总表：每个指标统计的是什么</h2>
+<p>指标分为四组：L1/L2 之间的搬运与淘汰、L3 的预取与备份、host 池容量，以及 tokenizer 侧的分层命中。多卡部署中最容易读错的地方是：同一个指标在每个 rank 上都有一份，要先弄清它应该只看一份，还是应该各 rank 相加。</p>
+
+<h3 id="11-l1-l2-之间的指标">1.1 L1 与 L2 之间的指标</h3>
+<p>这组指标由 <code>RadixCacheMetricsCollector</code> 注册（<code>python/sglang/srt/observability/metrics_collector.py:2532-2741</code>）。多 rank 读法如下：</p>
+<ul>
+<li><strong>token 计数器：</strong>每个 rank 报告相同的逻辑数量，看任意一个 rank 即可。</li>
+<li><strong>字节计数器：</strong>每个 rank 只报告自己那份 KV 分片，按 rank 求和才是物理总量。</li>
+</ul>
+<p><code>hicache_backup_tokens_total</code>、<code>hicache_backup_bytes_total</code>、<code>load_back_bytes_total</code> 的文档字符串直接写明了这两条读法（<code>python/sglang/srt/observability/metrics_collector.py:2668-2701</code>）。其余 token 计数器同样“各 rank 相同”，这一点是由源码推出的（未运行验证）：树的插入、淘汰和 load-back 在各 rank 之间保持一致，所以各 rank 处理的 token 数相同。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>统计什么</th><th>多 rank 读法</th><th>容易读错的地方</th></tr></thead>
+<tbody>
+<tr><td><code>sglang:evicted_tokens_total</code></td><td>从设备淘汰的 token</td><td>看一个 rank</td><td>淘汰有三种落点：降级为 host 墓碑、删除节点、写回后再降级。这个指标不区分落点</td></tr>
+<tr><td><code>sglang:eviction_duration_seconds</code></td><td>一次设备淘汰的耗时</td><td>看一个 rank</td><td><code>write_back</code> 策略下包含同步等待 D2H 的时间，所以会明显高于另外两种策略</td></tr>
+<tr><td><code>sglang:load_back_tokens_total{pool}</code></td><td>L2→L1 load-back 的 token</td><td>看一个 rank</td><td>从 L3 读回的部分先进入 L2，再经 load-back 进入 L1，所以也计入本指标</td></tr>
+<tr><td><code>sglang:load_back_bytes_total</code></td><td>load-back 的字节</td><td>按 rank 求和</td><td><strong>包含 draft/sidecar 池</strong>，而 <code>load_back_tokens_total</code> 不含（<code>python/sglang/srt/observability/metrics_collector.py:2680-2690</code>）</td></tr>
+<tr><td><code>sglang:load_back_duration_seconds</code></td><td>一批 load-back 的耗时</td><td>看一个 rank</td><td>与 Nsight 时间线对照的方法见 <a href="../../../07-practice/implementations/hicache/labs.html">实验 L8</a></td></tr>
+<tr><td><code>sglang:hicache_backup_tokens_total{pool}</code></td><td>L1→L2 备份的 token</td><td>看一个 rank</td><td><strong>不计 sidecar 池</strong>（<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1166-1176</code>）</td></tr>
+<tr><td><code>sglang:hicache_backup_bytes_total</code></td><td>L1→L2 备份的字节</td><td>按 rank 求和</td><td><strong>包含 sidecar 池</strong>。因此在混合模型上，字节数 ÷ token 数会大于纯 KV 的每 token 字节数</td></tr>
+<tr><td><code>sglang:hicache_backup_duration_seconds</code></td><td>一次 L1→L2 备份的耗时</td><td>看一个 rank</td><td>尾部变长说明 D2H 有积压，见 6.3 节</td></tr>
+<tr><td><code>sglang:hicache_dropped_tokens_total{reason, pool}</code></td><td>没有 host 备份就被销毁的 token</td><td>看一个 rank</td><td><code>reason</code> 只有两种：<code>host_pressure</code>（<code>write_back</code> 淘汰时在 host 上分不到备份空间，回收后仍不够，于是丢弃整棵子树）和 <code>write_through_unbacked_eviction</code>（cache 模式、策略恰为 <code>write_through</code> 时，节点没有备份就被设备淘汰）；<code>pool</code> 恒为 <code>kv</code>（<code>python/sglang/srt/observability/metrics_collector.py:2703-2711</code>；条件见 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:1172-1183</code>、<code>:1425-1430</code>）</td></tr>
+</tbody></table></div>
+<p><strong>算一遍。</strong>假设 TP=2，每个 rank 每 token 的 KV 为 28,672 B（28 层、本 rank 2 个 KV head、head_dim 128、bf16）。一次 load-back 提交了 6,912 token：</p>
+<ul>
+<li><code>load_back_tokens_total</code> 在两个 rank 上都增加 6,912，看任意一个即可。如果把两个 rank 相加得到 13,824，就重复计数了。</li>
+<li><code>load_back_bytes_total</code> 在每个 rank 上增加 6,912 × 28,672 = 198,180,864 B，整机相加为 396,361,728 B = 378 MiB。</li>
+</ul>
+<p>这里假设模型只有 KV 主池。混合模型有 sidecar 池，字节数会大于“token 数 × 每 token KV 字节数”。</p>
+
+<h3 id="12-l3-预取与备份的指标">1.2 L3 预取与备份的指标</h3>
+<p>这组指标由 <code>StorageMetricsCollector</code> 注册（<code>python/sglang/srt/observability/metrics_collector.py:2276-2495</code>），标签里带 <code>storage_backend</code> 和各 rank 的编号。哪些 L3 计数器在各 rank 上相同、哪些需要求和，本轮未核。做看板时先把各 rank 分开画，确认数值是否一致，再决定聚合方式。</p>
+<p>读这组指标先要分清一个请求的 L3 命中会经过哪几个阶段：查询返回命中 → 分配 host 空间 → 从 L3 读进 host → 拼接、插树、准入。<code>storage_prefetch_hit_tokens_total</code> 在查询返回正数命中时计入；<code>prefetched_tokens_total</code> 在读进 host 以后、准入复用或丢弃之前计入；任何一个阶段没走完，差额都按原因计入 <code>unfulfilled</code>。这三个计数都按“尝试”计，同一请求重试时会再计一次（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:3291-3358</code>、<code>:3092-3104</code>）。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>指标</th><th>统计什么</th><th>备注</th></tr></thead>
+<tbody>
+<tr><td><code>sglang:storage_prefetch_hit_tokens_total</code></td><td>rank 间取 MIN 后的查询命中，统计时间在分配 host、传输和插树之前</td><td>“查到了”，不等于“读回来了”</td></tr>
+<tr><td><code>sglang:prefetched_tokens_total</code></td><td>从 L3 成功读进 host 的 token，统计时间在准入复用或丢弃之前</td><td>它与上一项的差值只覆盖<strong>读回 host 之前</strong>的折损，见 6.2 节</td></tr>
+<tr><td><code>sglang:storage_prefetch_unfulfilled_tokens_total{reason}</code></td><td>查到了却没有成为可用预取结果的 token，按原因拆分</td><td><code>reason</code> 有 12 种。读回 host 之前就折损的：<code>below_threshold</code>、<code>host_capacity</code>、<code>device_capacity</code>、<code>device_covered</code>、<code>storage_transfer</code>、<code>deadline</code>、<code>anchor_lost</code>；读回 host 以后在拼接、插树或准入阶段作废的：<code>aux_window_trim</code>、<code>device_overlap</code>、<code>cache_admission_shortfall</code>、<code>dropped</code>、<code>already_cached</code>（后五种同时计入 <code>prefetched_tokens_total</code>）</td></tr>
+<tr><td><code>sglang:storage_prefetch_deferred_tokens_total{reason}</code></td><td>因暂时容量不足而推迟、留待以后再用的 token</td><td><code>reason</code> 预注册两种：<code>host_capacity</code>、<code>device_capacity</code>（<code>python/sglang/srt/observability/metrics_collector.py:2346-2355</code>）</td></tr>
+<tr><td><code>sglang:backuped_tokens_total</code></td><td>host→L3 写入的 token</td><td>各 rank 对已写长度取 MIN 后计入；后端返回“成功”就算，不保证对象已经可读，见 6.4 节</td></tr>
+<tr><td><code>sglang:hicache_storage_backup_failed_tokens_total</code></td><td>写 L3 时没写成的 token，等于申请长度减去 rank 间一致的已写长度</td><td>写失败不重试，只记这一项和一条日志（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4055-4061</code>）</td></tr>
+<tr><td><code>sglang:hicache_prefetch_aux_alloc_failed_tokens_total</code></td><td>辅助池（例如 SWA 末尾窗口）分不到 host staging 而放弃的预取 token</td><td>整次 L3 读取都作废，不只是辅助池那部分（<code>python/sglang/srt/observability/metrics_collector.py:2367-2373</code>）</td></tr>
+<tr><td><code>sglang:hicache_backup_dropped_tokens_total</code></td><td>备份被丢弃的 token</td><td>只在 <code>buffer_only</code> 模式下出现</td></tr>
+<tr><td><code>sglang:prefetch_pgs</code>、<code>sglang:backup_pgs</code>、<code>sglang:prefetch_bandwidth</code>、<code>sglang:backup_bandwidth</code></td><td>每次预取或备份的页数与带宽（直方图）</td><td>数据来自后端的 <code>get_stats()</code>。各后端是否都实现了它，本轮未核；Mooncake 后端实现了，但 MHA 下<strong>预取</strong>带宽读数偏低、<code>backup_pgs</code> 记的是对象数，见 1.4 节</td></tr>
+</tbody></table></div>
+<p>注意 <code>below_threshold</code> 的含义：它指查询完成后命中长度不足阈值。查询之前那道闸看的是“扣除 L1/L2 命中、按页对齐后的待查区间”是否短于阈值，被它拦下的请求不计入这个 reason，而且根本没有导出为指标，见第 2 节。</p>
+
+<h3 id="13-容量与分层命中">1.3 容量与分层命中</h3>
+<ul>
+<li><strong>host 池容量：</strong><code>sglang:hicache_host_used_tokens</code> 和 <code>sglang:hicache_host_total_tokens</code>。Mamba 池另有按 state 计数的对应 gauge（<code>python/sglang/srt/observability/metrics_collector.py:817-841</code>）。这两个 gauge 在哪里被更新，本轮未核，使用前先确认它们会随负载变化。</li>
+<li><strong>分层命中：</strong>tokenizer 侧的 <code>sglang:cached_tokens_total{cache_source=device|host|storage}</code>（<code>python/sglang/srt/observability/metrics_collector.py:2013-2017</code>、<code>:2193-2213</code>）是判断“全局命中落在哪一层”的入口。它的拆分方法与请求级字段 <code>cached_tokens_details</code> 相同，见 3.1 节。</li>
+</ul>
+<p><strong>算一遍。</strong>设备 KV 池为 32,768 token，<code>--hicache-ratio 2</code>。host 池按 32,768 × 2 = 65,536 token 计算，再按页取整并多留一页：65,536 ÷ 64 + 1 = 1,025 页，即 65,600 token（<code>python/sglang/srt/mem_cache/pool_host/base.py:464-472</code>）。如果 <code>hicache_host_used_tokens</code> 长期停在 65,600 附近，说明 host 池已满，此时还要看 <code>unfulfilled{reason="host_capacity"}</code> 是否上升，判断预取有没有因此被挡住。</p>
+
+<h3 id="14-mooncake-带宽读数偏低">1.4 Mooncake 后端在 MHA 下的预取带宽读数约为真实值的一半</h3>
+<p>先看计算过程。<code>MooncakeStore</code> 在注册 host 池时记录了每页字节数：</p>
+<pre><code>gb_per_page = get_ksize_per_token() × page_size / 2^30</code></pre>
+<p>MHA host 池的 <code>get_ksize_per_token()</code> 返回 <code>size_per_token // 2</code>，也就是只算了 K，没有算 V（<code>python/sglang/srt/mem_cache/pool_host/mha.py:299-314</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:878-879</code>）。读和写使用这个系数的方式不同（<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1565-1658</code>）：</p>
+<ul>
+<li><strong>预取（读）</strong><code>batch_get_v1</code>：<code>prefetch_bandwidth</code> = 页数 ÷ 耗时 × <code>gb_per_page</code>。分子按页计，每页只算了 K，所以读数约为真实值的一半。</li>
+<li><strong>备份（写）</strong><code>batch_set_v1</code>：先 exists，只写不存在的对象；<code>backup_bandwidth</code> = 实际写入的对象数 ÷ 耗时 × <code>gb_per_page</code>。MHA 未拆 head 时，每页展开为 <code>_k</code>、<code>_v</code> 两个对象，全新写入 P 页时对象数为 2P，正好抵消了只算 K 的折半，所以写带宽读数不偏。代价是 <code>backup_pgs</code> 记成了对象数 2P，而不是页数。</li>
+</ul>
+<p>由此推出（未运行验证），预取带宽的偏差为：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><msub><mi>B</mi><mtext>上报</mtext></msub><msub><mi>B</mi><mtext>真实</mtext></msub></mfrac><mo>=</mo><mfrac><msub><mi>s</mi><mtext>K</mtext></msub><mrow><msub><mi>s</mi><mtext>K</mtext></msub><mo>+</mo><msub><mi>s</mi><mtext>V</mtext></msub></mrow></mfrac><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mspace width="1em"/><mtext>（MHA 预取，K 与 V 等宽）</mtext></math>
+</div>
+<p>公式里除以的是 2<sup>30</sup>，所以这两个直方图的数值单位实际是 GiB/s，而指标文档字符串写的是 GB/s（<code>python/sglang/srt/observability/metrics_collector.py:2416-2433</code>）。</p>
+<p><strong>算一遍。</strong>假设 32 层、8 个 KV head、head_dim 128、bf16、<code>page_size=64</code>、TP=1：</p>
+<ul>
+<li>每页的 K 对象为 4 MiB，V 对象也是 4 MiB，<code>gb_per_page = 4 MiB / 1 GiB = 0.00390625</code>。</li>
+<li>读完 64 页用时 0.05 s，<code>prefetch_bandwidth</code> 上报 64 / 0.05 × 0.00390625 = 5.0。</li>
+<li>真实载荷是 64 × 8 MiB = 512 MiB，即 0.5 GiB / 0.05 s = 10.0 GiB/s，正好是上报值的两倍。</li>
+<li>同样 64 页全新写入用时 0.05 s：写入 128 个对象，<code>backup_bandwidth</code> 上报 128 / 0.05 × 0.00390625 = 10.0，与真实值一致；<code>backup_pgs</code> 记 128。</li>
+</ul>
+<p>这个推导只适用于走 <code>register_mem_pool_host</code> 并给 <code>gb_per_page</code> 赋值的路径：如果 host 池的 <code>kv_buffer</code> 为 None（混合模型的逻辑锚池），注册会提前返回，不执行赋值（<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:865-879</code>）。MLA 模型每页只有一个对象，按同一套代码推断，两种读数都应接近真实值，这同样是推导。验证方法见 <a href="../../../07-practice/implementations/hicache/labs.html">实验 X3</a>。在验证之前，拿 <code>prefetch_bandwidth</code> 和 Mooncake 端或网卡侧的计数对照时，先按模型类型修正系数；<code>backup_bandwidth</code> 不需要修正，但读 <code>backup_pgs</code> 时要按对象数理解。</p>
+
+<h2 id="2-未导出的计数器与观测缺口">2. 没有导出的计数器与观测缺口</h2>
+<p>预取在查询 L3 之前要过两道闸。判定对象是待查区间：从请求中扣除 L1/L2 已命中的前缀，取剩余部分并按页对齐，得到 <code>prefetch_key</code>。</p>
+<ul>
+<li><code>0 &lt; len(prefetch_key) &lt; prefetch_threshold</code>：不查询、不重试，计入 <code>declined_too_short</code>（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2711-2717</code>）。即使 prompt 很长，只要 L1/L2 已经覆盖了大部分，剩下的待查区间不足阈值，也会被这道闸拦下。</li>
+<li>cache 模式下在途预取占用已达上限：计入 <code>declined_rate_limited</code>，并挂一次 <code>poll_miss</code>，留待以后重试（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2718-2722</code>）。</li>
+</ul>
+<p>此外，查询后确认未命中会计入 <code>l3_miss</code>。</p>
+<p>这三个计数都只存在于 <code>_prefetch_outcome_stats</code> 中。快照虽然挂在 <code>storage_metrics.prefetch_stats</code> 上（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4544-4550</code>），但 <code>log_storage_metrics</code> 只处理四个直方图（<code>python/sglang/srt/observability/metrics_collector.py:2482-2495</code>），全仓库也没有别的代码读取这些计数。所以<strong>在 Prometheus 中找不到这三个名字</strong>，被限流的预取既没有指标，也没有日志。真正导出的 reason 标签是 <code>below_threshold</code>、<code>deadline</code>、<code>host_capacity</code> 等，见 1.2 节。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>发生了什么</th><th>能看到的信号</th><th>看不到的信号</th><th>间接判断办法</th></tr></thead>
+<tbody>
+<tr><td>待查区间（扣除 L1/L2 命中、页对齐后）短于阈值，没有发起查询</td><td>无</td><td><code>declined_too_short</code></td><td>用请求长度减去 <code>cached_tokens_details</code> 中的 device 与 host，再按页向下取整，与阈值比较；<code>storage_prefetch_hit_tokens_total</code> 不变</td></tr>
+<tr><td>在途预取占满，被限流</td><td>无</td><td><code>declined_rate_limited</code></td><td>按下面的公式估算上限；已知前缀在 L3 中，但请求的 <code>cached_tokens_details.storage</code> 为 0</td></tr>
+<tr><td>查询后确认未命中</td><td>无</td><td><code>l3_miss</code></td><td>请求的 <code>storage</code> 字段为 0，且没有任何 <code>unfulfilled</code> reason 上升</td></tr>
+<tr><td>backup 队列积压</td><td>只有耗时直方图</td><td>队列深度</td><td>看 <code>hicache_backup_duration_seconds</code> 尾部和 <code>dropped</code> 计数，见 6.3 节。“没有队列深度指标”是对全文检索结果的推导</td></tr>
+</tbody></table></div>
+<p>限流的判据是“已占用量 ≥ 上限就拒绝”，检查的是当前已累计的占用，不含本次申请。已占用量按每个在途预取的<strong>申请长度</strong>累加，不是按命中长度（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2815-2818</code>；<code>python/sglang/srt/managers/cache_controller.py:1526-1528</code>）。cache 模式下，上限是 host 池逻辑容量的一半：<code>prefetch_capacity_limit = int(0.5 × logical_size)</code>（<code>python/sglang/srt/managers/cache_controller.py:763-768</code>）。<code>logical_size</code> 等于 host 池 token 数乘以 DCP 规模，不开 DCP 时就是 host 池的 token 数（<code>python/sglang/srt/mem_cache/pool_host/base.py:827-829</code>）。</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtext>放行</mtext><mspace width="0.5em"/><mo>⇔</mo><mspace width="0.5em"/><munder><mo>∑</mo><mtext>在途</mtext></munder><msub><mi>n</mi><mtext>申请</mtext></msub><mo>&lt;</mo><mn>0.5</mn><mo>×</mo><msub><mi>N</mi><mtext>host</mtext></msub></math>
+</div>
+<p><strong>算一遍。</strong>不开 DCP，host 池为 299,648 token：</p>
+<ul>
+<li>上限为 149,824 token。</li>
+<li>每个预取申请 4,864 token（76 页）。</li>
+<li>前 30 个放行后，占用 30 × 4,864 = 145,920，仍小于上限，所以第 31 个也会放行。放行后占用 150,784，已超过上限，第 32 个就会被限流。149,824 ÷ 4,864 ≈ 30.8，向上取整为 31，原因就是检查不含本次申请。</li>
+</ul>
+<p>所以最多同时有 31 个预取在途。并发超过这个数时，多出来的请求会退化为“不查 L3、稍后重试”，指标上看不出任何变化。</p>
+
+<h2 id="3-请求级字段">3. 请求级字段：一次请求的命中怎样拆分</h2>
+<h3 id="31-cached-tokens-details">3.1 <code>cached_tokens_details</code></h3>
+<p>先说字段从哪里来、怎样拿到：</p>
+<ul>
+<li><strong>生成：</strong>每个请求的命中拆分为 <code>{device, host[, storage, storage_backend]}</code>，由 <code>python/sglang/srt/managers/scheduler_components/output_streamer.py:126-173</code> 生成，经 <code>python/sglang/srt/managers/tokenizer_manager.py:2844</code> 写入。</li>
+<li><strong>OpenAI 接口：</strong>需要在请求里设置 <code>return_cached_tokens_details</code>（<code>python/sglang/srt/entrypoints/openai/utils.py:304-307</code>）。</li>
+<li><strong>PD 分离：</strong>由 prefill 实例通过元数据槽 0–3 传给 decode（<code>python/sglang/srt/disaggregation/utils.py:913-918</code>）。</li>
+</ul>
+<p>拆分由 <code>split_cached_prefix_by_tier</code> 完成（<code>python/sglang/srt/managers/schedule_batch.py:192-226</code>），输入有四个量：</p>
+<ul>
+<li><code>prefix_len</code>：最终可复用的前缀长度；</li>
+<li><code>host_hit_len</code>：插树后的 host 命中长度，先被截到不超过 <code>prefix_len</code>；</li>
+<li><code>storage_hit_len</code>：L3 读回的长度；</li>
+<li><code>storage_hit_start</code>：L3 段的起点，即发起预取时的 <code>matched_len</code>。</li>
+</ul>
+<p>有 L3 起点时，计算步骤如下：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>步骤</th><th>计算</th><th>算例（page_size 64，prompt 10,000 token）</th></tr></thead>
+<tbody>
+<tr><td>0. 输入</td><td>L1 命中 2,048，L2 命中 3,072，于是 <code>matched_len</code> = 5,120 = <code>storage_hit_start</code>；L3 读回 3,840</td><td><code>host_hit_len</code> = 3,072 + 3,840 = 6,912；<code>prefix_len</code> = 2,048 + 6,912 = 8,960</td></tr>
+<tr><td>1. host 段起点</td><td><code>host_start = prefix_len − host_hit_len</code></td><td>8,960 − 6,912 = 2,048</td></tr>
+<tr><td>2. storage 段</td><td><code>max(0, min(prefix_len, start + storage_hit_len) − max(0, start))</code></td><td>min(8,960, 8,960) − 5,120 = 3,840</td></tr>
+<tr><td>3. storage 段中落在 host 段内的部分</td><td><code>max(0, min(prefix_len, start + storage_hit_len) − max(host_start, start))</code></td><td>8,960 − max(2,048, 5,120) = 3,840</td></tr>
+<tr><td>4. 纯 host 段</td><td><code>host_hit_len − 第 3 步</code></td><td>6,912 − 3,840 = 3,072</td></tr>
+<tr><td>5. device 段</td><td><code>prefix_len − host − storage</code></td><td>8,960 − 3,072 − 3,840 = 2,048</td></tr>
+</tbody></table></div>
+<p>结果是 <code>{device: 2048, host: 3072, storage: 3840}</code>，实际需要计算 10,000 − 8,960 = 1,040 token。</p>
+<p>拆分里要注意一点：L3 读回的 3,840 token 先进入 host、再 load-back 到 GPU，但在拆分结果中只算一次，记在 <code>storage</code> 名下，不会同时记进 <code>host</code>。因此，这次 <code>load_back_tokens_total</code> 的增量 6,912 正好等于 <code>host + storage</code>，可以用作一致性检查，见 6.1 节。</p>
+<p>函数还有一个参数 <code>host_hit_is_storage</code>：<code>buffer_only</code> 模式下 host 只是 L3 的中转区，这时 <code>host</code> 恒为 0，全部计入 <code>storage</code>。所以在 <code>buffer_only</code> 部署上看到 <code>cached_tokens_details.host</code> 一直为 0，是正常现象。</p>
+
+<h3 id="32-ttft-分解">3.2 TTFT 分解</h3>
+<p>开启 metrics 后，TTFT 被拆成 <code>storage_prefetch_wait</code>、<code>other_queue</code>、<code>prefill_latency</code>、<code>before_queue</code>、<code>after_prefill</code> 等段（<code>python/sglang/srt/observability/req_time_stats.py:87-134</code>），作为键写进请求输出的 <code>meta_info</code>（<code>:536-590</code>）。其中 <code>before_queue</code> 和 <code>after_prefill</code> 只在请求没有被 retract 过时给出。OpenAI 兼容接口是否透出这些键，本轮未核。</p>
+<p>其中与 HiCache 直接相关的是：</p>
+<ul>
+<li><strong><code>storage_prefetch_wait</code>：</strong>内部累积在 <code>storage_prefetch_wait_s</code> 上，从第一次被阻塞的准入 poll 开始，到它就绪的那次 poll 结束。一个请求可能多次被阻塞，每一段称为一个 episode，各段时间累加（<code>python/sglang/srt/observability/req_time_stats.py:823-843</code>）。PD 分离的 decode 实例不统计这一项。</li>
+<li><strong><code>storage_staging_wait_s</code>：</strong>只在 <code>buffer_only</code> 模式下使用。</li>
+</ul>
+<p><code>timeout</code> 停止策略的预算是：</p>
+<div>
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>timeout</mtext></msub><mo>=</mo><msub><mi>b</mi><mtext>base</mtext></msub><mo>+</mo><mrow><mo>⌊</mo><mfrac><msub><mi>n</mi><mtext>申请</mtext></msub><mi>P</mi></mfrac><mo>⌋</mo></mrow><mo>×</mo><mfrac><mi>P</mi><mn>1024</mn></mfrac><mo>×</mo><msub><mi>c</mi><mtext>per-ki</mtext></msub></math>
+</div>
+<p>其中默认 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>b</mi><mtext>base</mtext></msub><mo>=</mo><mn>1</mn></math> s（<code>prefetch_timeout_base</code>），<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>c</mi><mtext>per-ki</mtext></msub><mo>=</mo><mn>0.25</mn></math> s（<code>prefetch_timeout_per_ki_token</code>），<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>P</mi></math> 为 <code>page_size</code>，n 是申请长度（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2820-2832</code>；<code>python/sglang/srt/mem_cache/unified_cache/storage_attachment.py:303-309</code>）。这份预算在第一次被阻塞的准入 poll 时建立；同一请求之后重发查询，沿用同一份预算，所以预算约束的是跨 episode 的总等待窗口。</p>
+<p>到期判定每个 tick 做一次：PP0 上各 TP rank 各自判定，按 MAX 归约（任一 rank 判定到期就算到期），再沿 PP 链中继给其他 stage，所有 rank 一起终止（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2873-2901</code>）。由此推出（未运行验证）：<code>timeout</code> 策略下 <code>storage_prefetch_wait</code> 大致以预算为上限，再加上一个 tick 的粒度误差；<code>wait_complete</code> 策略没有这个上限。</p>
+<p><strong>算一遍。</strong>沿用 3.1 节的请求。待查区间的上限是 prompt 长度减 1：最后一个 token 要留给 prefill 前向计算 logits，所以最长可匹配前缀为 <code>input_len − 1</code>（<code>python/sglang/srt/managers/schedule_batch.py:1214-1216</code>；<code>python/sglang/srt/managers/scheduler.py:3748-3753</code>）。待查区间是 <code>[5,120, 9,999)</code>，共 4,879 token，页对齐后为 76 页，即 4,864 token。预算为 1 + 76 × 0.015625 = 2.1875 s。</p>
+<ul>
+<li>如果这个请求的 <code>storage_prefetch_wait</code> 接近 2.19 s，同时 <code>unfulfilled{reason="deadline"}</code> 上升，说明止损线生效了。</li>
+<li>如果等待只有几十毫秒，说明后端很快，或者使用的是 <code>best_effort</code> 策略。</li>
+</ul>
+
+<h2 id="4-trace">4. Trace：开启方式与 span 结构</h2>
+<p><strong>开启方式：</strong>用 <code>--enable-trace --trace-modules request,hicache</code>。<code>--trace-modules</code> 默认只有 <code>request</code>，不加 <code>hicache</code> 就看不到下面这些 span。OTLP endpoint 默认为 <code>localhost:4317</code>（<code>python/sglang/srt/arg_groups/fields/observability.py:170-178</code>；模块过滤见 <code>python/sglang/srt/observability/trace.py:368-375</code>）。</p>
+<p><strong>开启 trace 时的 span 结构</strong>（<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:261-285</code>）：</p>
+<ul>
+<li>每个预取操作在查询线程取出它时，创建一个 role=<code>Prefetch</code> 的独立 OpenTelemetry root span，rid 为请求号（<code>:326-328</code>；调用点 <code>python/sglang/srt/managers/cache_controller.py:1601</code>）。</li>
+<li>每次写 L3 创建一个 role=<code>Backup</code> 的独立 root span，rid 是备份操作号 <code>operation.id</code>，不是请求号。trace_id 和 span_id 都由 OpenTelemetry 生成。</li>
+<li>线程标签为 <code>Prefetch</code> 或 <code>Backup</code>，附带 tp/dp/pp rank（<code>:316-324</code>）。</li>
+</ul>
+<p>Backup span 以备份操作号单独起一个 root span，因为写 L3 由节点的写回 ack 触发，不属于某一个请求。所以 Backup span 不会挂在请求的 trace 下面；要分析“某个请求的 KV 什么时候进入 L3”，只能靠时间和节点信息去关联。</p>
+<p><strong>没有开启 trace 时</strong>，不产生 span。这时 Backup 仍会用 <code>operation.id</code> 合成一对 trace_id/span_id（<code>_synth_backup_trace_id</code>、<code>_synth_backup_span_id</code>，<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:84-103</code>），只用于传给 Mooncake，作用是让每个备份操作有不同的 ID，避免 Mooncake 为同一个 backup 线程派生出一个固定不变的 ID。Prefetch 在这种情况下不合成 ID。</p>
+<p><strong>传到 Mooncake：</strong>控制器把 <code>caller_id/caller_role</code>、请求号（Backup 不带）以及上面的 trace_id/span_id 组装进 <code>extra_info</code>（<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:294-310</code>）。Mooncake 后端从中取出这些字段（<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1159-1186</code>），在每次 RPC 前调用 <code>set_request_context</code>；如果所装的 Mooncake 支持这个接口，字段会作为带外附件随 RPC 发出，由 Mooncake master 记入日志（<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:375-467</code>）。这样可以从 SGLang 的一个 Prefetch span，追到 master 日志中对应的存在性查询和读取。</p>
+<p><strong>用计数来核对。</strong>TP=1 时，发送 100 条都能通过两道闸、发起预取的请求，期间发生 60 次 L3 备份操作，预期在 <code>hicache</code> 模块中看到 100 个 Prefetch span 和 60 个 Backup span。多 rank 时：</p>
+<ul>
+<li>Backup：只有确实要写的 rank 才创建 span，条件是本 rank 有要备份的 sidecar，或者本 rank 是主 KV 的写者（<code>needs_backup = bool(backup_transfers) or not self.backup_skip</code>，<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:2006-2015</code>）。例如没有 sidecar 的 MLA 模型，非 tp0 的 rank 不产生 Backup span。</li>
+<li>Prefetch：每个 rank 的查询线程都会为同一个预取创建一个 span，由此推出 TP=2 时应看到 200 个。导出端是否还有按 rank 过滤的逻辑，本轮未核，可以用 <a href="../../../07-practice/implementations/hicache/labs.html">实验 L9</a> 实际数一数。</li>
+</ul>
+
+<h2 id="5-日志">5. 可以直接 grep 的日志</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>日志文本</th><th>位置</th><th>说明什么</th><th>配合看</th></tr></thead>
+<tbody>
+<tr><td><code>HiCache prefetch success|dropped req=… completed= matched= loaded= occupied=</code>（INFO）</td><td><code>python/sglang/srt/mem_cache/unified_radix_cache.py:3170-3178</code></td><td>一次预取的结算结果：兑现还是丢弃、读完多少</td><td><code>prefetched_tokens_total</code>、<code>unfulfilled</code></td></tr>
+<tr><td><code>HiCache storage prefetch reissue cap reached</code></td><td><code>python/sglang/srt/managers/scheduler.py:3788-3795</code></td><td>重发次数达到上限，此后不再查 L3，请求带着已有部分准入</td><td><code>--hicache-storage-prefetch-retry-max-attempts</code>，默认 8（<code>python/sglang/srt/arg_groups/fields/memory.py:209-218</code>）</td></tr>
+<tr><td><code>HiCache device prefix shrank before admission</code></td><td><code>python/sglang/srt/managers/scheduler.py:3804-3830</code></td><td>排队期间 L1+L2 的匹配长度（<code>prefix_len + host_hit_length</code>）比上次查询时短，于是重新发起一次 L3 查询</td><td><code>evicted_tokens_total</code></td></tr>
+<tr><td><code>HiCache storage query failed</code></td><td>查询线程，<code>python/sglang/srt/managers/cache_controller.py:1612-1617</code></td><td>存在性查询抛出异常，按 0 命中处理，仍参加 rank 间 MIN（<code>:1602-1606</code>、<code>:1619</code>）</td><td>后端错误日志</td></tr>
+<tr><td><code>HiCache prefetch transfer failed</code></td><td>IO 线程，<code>python/sglang/srt/managers/cache_controller.py:1405-1410</code>（另一条读路径在 <code>:1497-1500</code>）</td><td>读某一批时抛出异常，这一批按 0 页处理，之后的批不再读，进度 ack 照发</td><td><code>unfulfilled{storage_transfer}</code></td></tr>
+<tr><td><code>Write page to storage: N pages failed.</code></td><td>backup 线程，生产路径 <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1984-1988</code>（基类 <code>python/sglang/srt/managers/cache_controller.py:1689-1692</code>）</td><td>写 L3 的某一批返回失败，之后的批不再写</td><td><code>hicache_storage_backup_failed_tokens_total</code></td></tr>
+<tr><td><code>HiCache storage backup operation %d wrote %d of %d tokens</code></td><td><code>python/sglang/srt/mem_cache/unified_radix_cache.py:4041-4047</code></td><td>rank 间取 MIN 之后的一致已写长度，小于申请长度</td><td>同上</td></tr>
+<tr><td><code>write_back: KV subtree dropped without backup due to host memory pressure</code></td><td><code>python/sglang/srt/mem_cache/unified_radix_cache.py:1320-1325</code>、<code>:1411-1416</code></td><td><code>write_back</code> 淘汰时，备份没能在 host 上分到空间（回收后仍不够，<code>written == 0</code>），于是丢弃整棵子树</td><td><code>dropped{host_pressure}</code></td></tr>
+<tr><td><code>write_back: backup failed under host memory pressure but subtree drop declined (node locked)</code></td><td><code>python/sglang/srt/mem_cache/unified_radix_cache.py:1326-1333</code>、<code>:1417-1423</code></td><td>同样分不到 host 空间，但子树被锁，拒绝丢弃，节点继续留在设备上，直到 host 有空间</td><td><code>hicache_host_used_tokens</code></td></tr>
+<tr><td><code>HiCache storage worker %s exited on an exception</code></td><td>存储线程，<code>python/sglang/srt/managers/cache_controller.py:572</code>；dead-worker 检查在 <code>python/sglang/srt/mem_cache/unified_radix_cache.py:4475-4487</code></td><td>存储线程因异常退出，该 rank 会显式失败</td><td>进程退出码</td></tr>
+<tr><td><code>HiCache auto-sizing: ratio …</code>（启动时）</td><td><code>python/sglang/srt/mem_cache/hicache_auto_size.py:146-155</code></td><td>自动容量计算给出的 ratio</td><td><code>hicache_host_total_tokens</code></td></tr>
+</tbody></table></div>
+<p><strong>算一遍：从部分写入的日志反推失败位置。</strong>设定：<code>page_size=64</code>，写 L3 每批 128 页，即每批 8,192 token。</p>
+<ul>
+<li>每批的成败是整体的：一页的所有对象都写成功，这一页才算成功；一批中所有页都成功，这一批才算成功（Mooncake 后端的判定见 <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:1821-1864</code>）。某一批失败后，后续批不再写。</li>
+<li>因此，每个 rank 写成的长度只能是 8,192 token 的整数倍，或者等于全长；rank 间取 MIN 之后仍满足这一点（推导）。</li>
+<li>如果看到 <code>wrote 8192 of 16384 tokens</code>，说明第 2 批在至少一个 rank 上失败了。开启 metrics 时，<code>hicache_storage_backup_failed_tokens_total</code> 按“申请长度 − 一致已写长度”增加 8,192（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4055-4061</code>）。</li>
+<li>如果看到 <code>wrote 5000 of 16384</code> 这类不是整批倍数的值，说明上面的理解或所用版本有出入，需要回到源码核对。</li>
+</ul>
+
+<h2 id="6-四类问题的诊断路径">6. 四类问题的诊断路径</h2>
+<h3 id="61-命中落在哪一层">6.1 命中落在哪一层</h3>
+<ol>
+<li><strong>单个请求：</strong>看 <code>cached_tokens_details</code>；<strong>全局：</strong>看 <code>cached_tokens_total</code> 按 <code>cache_source</code> 拆分的比例。</li>
+<li><strong>一致性检查：</strong>同一段时间内，<code>load_back_tokens_total</code> 的增量应接近各请求 <code>host + storage</code> 之和，误差在页对齐和放弃的 load-back 范围内（推导，见 3.1 节）。如果 <code>host</code> 字段大于 0，但 load-back 计数几乎不动，说明拆分口径或计数位置与上面的理解不同，要回到源码核对。</li>
+<li><strong>只有 L1 命中、host 一直为 0：</strong>可能是工作集整体装在 GPU 里，也可能是 host 池太小、备份被跳过，还可能是 <code>buffer_only</code> 模式（host 恒为 0，见 3.1 节）。看 <code>hicache_backup_tokens_total</code> 是否增长。</li>
+</ol>
+<h3 id="62-预取等了多久为什么没用上">6.2 预取等了多久，查到的为什么没用上</h3>
+<ol>
+<li>先看 <code>storage_prefetch_wait</code> 的分布，按 3.2 节算出预算，对比两者是否接近。</li>
+<li>再分两段看折损：
+<ul>
+<li><code>storage_prefetch_hit_tokens_total − prefetched_tokens_total</code>：查到了但没读进 host 的量，对应 <code>below_threshold</code>、<code>host_capacity</code>、<code>device_capacity</code>、<code>device_covered</code>、<code>storage_transfer</code>、<code>deadline</code>、<code>anchor_lost</code>；</li>
+<li>读进了 host、却在拼接、插树或准入阶段作废的量：<code>already_cached</code>、<code>dropped</code>、<code>cache_admission_shortfall</code>、<code>device_overlap</code>、<code>aux_window_trim</code>。这部分已经计入 <code>prefetched_tokens_total</code>，同时也计入 <code>unfulfilled</code>，不在上面的差值里。</li>
+</ul>
+所以 <code>unfulfilled</code> 各 reason 之和可以大于 <code>hit − prefetched</code>；即使差值很小，也要检查后五种 reason 有没有上升。</li>
+<li>
+<p>算例：某个时间窗内，<code>storage_prefetch_hit_tokens_total</code> 增加 1,000,000，<code>prefetched_tokens_total</code> 增加 700,000，<code>unfulfilled{deadline}</code> 增加 250,000，<code>unfulfilled{host_capacity}</code> 增加 50,000，后五种 reason 都没有变化。</p>
+<p>于是：查到的命中有 70% 读进了 L2；25% 被止损线截掉；5% 因为 host 池不够被截掉；读进 host 之后没有再作废。</p>
+<p>下一步应该先查后端时延和超时预算，而不是怀疑 key 算错了。如果 key 有问题，表现应该是根本查不到，<code>hit</code> 本身就很低。</p>
+</li>
+<li>如果 <code>hit</code> 很低，而请求前缀确实在 L3 中，回到第 2 节，排查请求是否因待查区间太短或被限流而根本没有发起查询；再看是否出现了 <code>reissue cap reached</code> 日志。</li>
+</ol>
+<h3 id="63-写回是否积压">6.3 写回是否积压</h3>
+<ol>
+<li><strong>L1→L2：</strong>看 <code>hicache_backup_duration_seconds</code> 的尾部。<code>write_back</code> 策略下还要看 <code>eviction_duration_seconds</code>，因为淘汰时要同步等待 D2H。</li>
+<li><strong>host 不够导致写穿放弃：</strong><code>write_through</code> 策略下，备份要先在 host 上分到空间；分不到时先尝试回收 H-leaf，仍不够就放弃这次备份。这样的节点之后被设备淘汰，就只能删除，表现为 <code>dropped_tokens{reason="write_through_unbacked_eviction"}</code> 上升。
+<ul>
+<li>算例：host 池只剩 1,000 token，某节点需要备份 4,096 token。按 H-leaf 规则只能再回收 2,000 token，空间仍然不够，于是本次备份被放弃（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2259-2271</code>）。</li>
+<li>如果该节点之后被设备淘汰，<code>dropped{reason="write_through_unbacked_eviction", pool="kv"}</code> 会增加 4,096。这个数值是推导。<code>write_through_selective</code> 下未备份节点被淘汰不计入这个指标。</li>
+</ul></li>
+<li><strong>L2→L3：</strong>看 <code>backuped_tokens_total</code> 的增长速度，以及 <code>hicache_storage_backup_failed_tokens_total</code>。没有导出 backup 队列深度，所以“排队很久但最终写成功”的情况，只能从 Backup span 的时长看出来。</li>
+</ol>
+<h3 id="64-数据有没有丢">6.4 数据有没有丢，降级是否安全</h3>
+<p>HiCache 对 L3 失败的处理原则是：按“少命中”降级为重算，不让请求失败。例外有两种：存储线程因异常退出时，整个 rank 失败；启动时 attach 失败，启动失败。排查时按丢失的位置分开看：</p>
+<ul>
+<li><strong>本地 L2 丢失：</strong><code>dropped_tokens_total</code> 的两个 reason。这部分 KV 以后只能重算或从 L3 读回。</li>
+<li><strong>写 L3 不完整：</strong><code>hicache_storage_backup_failed_tokens_total</code>。写失败不重试。cache 模式下，未写的尾部要等到该节点的 host 副本被淘汰、之后再次命中并重新写穿时才会补写（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4016-4024</code>）。所以 L3 的覆盖率取决于访问模式。</li>
+<li><strong>“写成功”不等于“可读”：</strong>Mooncake 后端遇到 <code>OBJECT_ALREADY_EXISTS</code> 时按成功返回，包括另一个写者正在写、还处于 30 s 窗口内的情况（Mooncake <code>mooncake-store/src/master_service.cpp:5381-5464</code>、<code>mooncake-store/src/client_service.cpp:2132-2153</code>）。由此推出：<code>backuped_tokens_total</code> 可能计入了另一个写者最终没有写完的对象。这种情况在 SGLang 侧没有信号，要看 Mooncake master 的计数。</li>
+<li><strong>rank 失败：</strong>出现 <code>storage worker … exited on an exception</code> 日志，进程会退出，不会悄悄变慢。</li>
+</ul>
+
+<h2 id="7-练习">7. 练习</h2>
+<ol>
+<li>
+<p>TP=1 的 MHA 模型，每页 K、V 对象各 4 MiB。Mooncake 后端的 <code>prefetch_bandwidth</code> 记录到一个样本：128 页用时 0.08 s。请算出上报值和真实载荷带宽。如果同样 128 页是全新写入、用时 0.08 s，<code>backup_bandwidth</code> 和 <code>backup_pgs</code> 各记多少？</p>
+<details><summary>参考答案</summary><p><code>gb_per_page</code> = 4 MiB / 1 GiB = 0.00390625，预取上报值 = 128 / 0.08 × 0.00390625 = 6.25（单位实际为 GiB/s）。</p><p>真实载荷为 128 × 8 MiB = 1 GiB，1 GiB / 0.08 s = 12.5 GiB/s，比值为 0.5。这是由源码推出的结论（未运行验证）。</p><p>写入时展开为 256 个对象：<code>backup_bandwidth</code> = 256 / 0.08 × 0.00390625 = 12.5，与真实值一致；<code>backup_pgs</code> 记 256（对象数，是页数的 2 倍）。</p><p>如果换成 MLA 模型（每页一个对象），按同一推导，预取比值应接近 1。</p></details>
+</li>
+<li>
+<p>设定：page_size 64，prompt 12,000 token，L1 命中 1,024，L2 命中 4,096，L3 读回 2,560。请算出：</p>
+<ul>
+<li>预取的 timeout 预算；</li>
+<li><code>cached_tokens_details</code> 的三段；</li>
+<li>实际需要计算的 token 数。</li>
+</ul>
+<details><summary>参考答案</summary><p><strong>预算：</strong><code>matched_len</code> = 5,120；最长可匹配前缀为 12,000 − 1 = 11,999，待查 6,879 token，页对齐为 107 页（6,848 token）。预算 = 1 + 107 × 0.015625 = 2.671875 s。</p><p><strong>拆分：</strong><code>host_hit_len</code> = 4,096 + 2,560 = 6,656，<code>prefix_len</code> = 1,024 + 6,656 = 7,680。</p><ul><li><code>host_start</code> = 7,680 − 6,656 = 1,024；</li><li>storage = min(7,680, 5,120 + 2,560) − 5,120 = 2,560；</li><li>storage 中落在 host 段内的部分 = 7,680 − max(1,024, 5,120) = 2,560；</li><li>host = 6,656 − 2,560 = 4,096；</li><li>device = 7,680 − 4,096 − 2,560 = 1,024。</li></ul><p>结果为 <code>{device: 1024, host: 4096, storage: 2560}</code>，需要计算 12,000 − 7,680 = 4,320 token。</p><p>这次 <code>load_back_tokens_total</code> 应增加 6,656，等于 host + storage。</p></details>
+</li>
+<li>
+<p>某个时间窗内，<code>storage_prefetch_hit_tokens_total</code> 增加 400,000，<code>prefetched_tokens_total</code> 增加 380,000，<code>unfulfilled{storage_transfer}</code> 增加 20,000，其他 reason 都没有变化，请求也没有报错。请回答：</p>
+<ul>
+<li>问题出在哪一段？</li>
+<li>如果同时还有一批请求因在途预取已满而被限流，你能从哪个指标看到？</li>
+</ul>
+<details><summary>参考答案</summary><p>查询正常，读字节阶段约有 5% 失败。HiCache 把结果截断到失败批之前，然后降级为重算，所以请求不报错。后五种“读回后作废”的 reason 没有变化，说明读进 host 的部分都用上了。下一步看 <code>HiCache prefetch transfer failed</code> 日志和后端自身的读错误（如果后端是返回失败而不是抛异常，就不会有这条日志）。</p><p>被限流的预取在任何指标和日志中都看不到。<code>declined_rate_limited</code> 没有导出，只能按第 2 节的公式估算上限，或者从这些请求的 <code>cached_tokens_details.storage</code> 为 0 间接判断。</p></details>
+</li>
+<li>
+<p>某个部署的 <code>eviction_duration_seconds</code> P99 很高，<code>dropped_tokens_total{reason="host_pressure"}</code> 在缓慢上升，TTFT 尾部随之变差。请回答：</p>
+<ul>
+<li>最可能用的是哪种写策略？</li>
+<li>根因是什么？</li>
+<li>有哪两类处理方向，各自的代价是什么？</li>
+</ul>
+<details><summary>参考答案</summary><p><code>host_pressure</code> 只在 <code>write_back</code> 淘汰路径上产生，所以最可能是 <code>write_back</code>。</p><p>根因：这种策略在设备淘汰时才备份，把淘汰节点的 D2H 按批入队，再调用 <code>writing_check(write_back=True)</code> 同步等待整批完成后才降级，所以淘汰耗时包含拷贝时间。host 上分不到备份空间（回收后仍不够）时，整棵子树被丢弃；子树被锁时保留在设备上，并打一条 warning。</p><p>处理方向：</p><ul><li>扩大 host 池。代价是占用更多 pinned 内存。</li><li>改用 <code>write_through</code>，把写入提前到插入时、移出淘汰路径。代价是写流量增加；而且 host 不够时，会改为出现 <code>write_through_unbacked_eviction</code> 丢弃。</li></ul><p>两种做法都要先用 <code>hicache_host_used_tokens</code> 确认 host 池确实已满。</p></details>
+</li>
+</ol>
+
+<h2 id="8-源码证据与验证边界">8. 源码证据与验证边界</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>OB01</td><td>L1/L2 指标清单；token 计数器每 rank 相同，字节计数器按 rank 求和</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:2532-2741</code>、<code>:2668-2701</code></td><td>实现事实（文档字符串明写；其余 token 计数器“各 rank 相同”的原因属推导）</td></tr>
+<tr><td>OB02</td><td>备份与 load-back 的 token 计数不含 sidecar，字节计数含 sidecar</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1166-1176</code>；<code>python/sglang/srt/observability/metrics_collector.py:2668-2701</code></td><td>实现事实</td></tr>
+<tr><td>OB03</td><td>dropped 指标的两种 reason 及计入条件</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:2703-2711</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1143-1183</code>、<code>:1425-1430</code></td><td>实现事实</td></tr>
+<tr><td>OB04</td><td><code>write_back</code> 淘汰按批入队 D2H 后同步等待；分不到 host 空间时丢弃子树，子树被锁时保留</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:1255-1353</code>、<code>:1401-1423</code></td><td>实现事实</td></tr>
+<tr><td>OB05</td><td>L3 指标清单、12 种 unfulfilled reason 与 2 种 deferred reason；由 <code>--enable-metrics</code> 开启</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:2276-2495</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:668</code></td><td>实现事实</td></tr>
+<tr><td>OB06</td><td>L3 计数器的多 rank 聚合口径</td><td>—</td><td>未核</td></tr>
+<tr><td>OB07</td><td>四个直方图来自后端 <code>get_stats()</code>；各后端是否实现</td><td>同 OB05</td><td>实现事实 / 各后端实现情况未核</td></tr>
+<tr><td>OB08</td><td>容量 gauge 的定义；更新点</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:817-841</code></td><td>定义为实现事实；更新点未核</td></tr>
+<tr><td>OB09</td><td>tokenizer 侧分层命中计数</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:2013-2017</code>、<code>:2193-2213</code></td><td>实现事实</td></tr>
+<tr><td>OB10</td><td>Mooncake MHA 预取带宽只按 K 计，约为真实值一半；备份带宽按对象数计，全新写入时不偏，<code>backup_pgs</code> 记对象数；只适用于给 <code>gb_per_page</code> 赋值的注册路径</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/pool_host/mha.py:299-314</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:865-879</code>、<code>:1565-1658</code></td><td>计算公式为实现事实；偏差比值属推导（待实验 X3 确认）</td></tr>
+<tr><td>OB11</td><td>查询前两道闸以页对齐后的待查区间判短；占用按申请长度累加</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:2711-2722</code>、<code>:2815-2818</code></td><td>实现事实</td></tr>
+<tr><td>OB12</td><td><code>declined_*</code>、<code>l3_miss</code> 只存在于 <code>_prefetch_outcome_stats</code>，没有导出</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:4544-4550</code>；<code>python/sglang/srt/observability/metrics_collector.py:2482-2495</code>；“无其他读取者”为全仓库检索结论</td><td>实现事实（检索结论）</td></tr>
+<tr><td>OB13</td><td>cache 模式限流上限 <code>int(0.5 × logical_size)</code>；不开 DCP 时 <code>logical_size</code> 等于 host token 数；检查不含本次申请</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/managers/cache_controller.py:756-768</code>、<code>:1526-1528</code>；<code>python/sglang/srt/mem_cache/pool_host/base.py:827-829</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:943-949</code></td><td>实现事实</td></tr>
+<tr><td>OB14</td><td><code>cached_tokens_details</code> 的生成、传递与 OpenAI 开关</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/managers/scheduler_components/output_streamer.py:126-173</code>；<code>python/sglang/srt/managers/tokenizer_manager.py:2844</code>；<code>python/sglang/srt/entrypoints/openai/utils.py:304-307</code>；<code>python/sglang/srt/disaggregation/utils.py:913-918</code></td><td>实现事实</td></tr>
+<tr><td>OB15</td><td>三段拆分函数，含 <code>host_hit_is_storage</code> 分支</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/managers/schedule_batch.py:192-226</code></td><td>实现事实</td></tr>
+<tr><td>OB16</td><td>TTFT 分解字段写入 <code>meta_info</code>；<code>storage_prefetch_wait_s</code> 按 episode 累加，PD decode 不计</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/req_time_stats.py:87-134</code>、<code>:536-590</code>、<code>:823-843</code></td><td>实现事实；OpenAI 接口是否透出未核</td></tr>
+<tr><td>OB17</td><td>timeout 预算公式、首次阻塞时建立并跨重发沿用；PP0 判定、TP MAX、沿 PP 中继</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:2820-2832</code>、<code>:2873-2901</code>；<code>python/sglang/srt/mem_cache/unified_cache/storage_attachment.py:303-309</code></td><td>实现事实；“wait 以预算为上限”属推导</td></tr>
+<tr><td>OB18</td><td>trace 开关；开 trace 时 Prefetch/Backup 均为独立 root span（Backup 以 <code>operation.id</code> 为 rid）；未开 trace 时只为 Backup 合成 ID；Backup span 只在有写任务的 rank 上创建</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/arg_groups/fields/observability.py:170-178</code>；<code>python/sglang/srt/observability/trace.py:368-375</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:84-103</code>、<code>:261-285</code>、<code>:326-328</code>、<code>:2006-2015</code>；<code>python/sglang/srt/managers/cache_controller.py:1601</code></td><td>实现事实；多 rank 下 Prefetch span 数属推导</td></tr>
+<tr><td>OB19</td><td>request context 经 <code>extra_info</code> 交给 Mooncake 后端，再由 <code>set_request_context</code> 随 RPC 发给 master</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:294-310</code>；<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:375-467</code>、<code>:1159-1186</code></td><td>实现事实</td></tr>
+<tr><td>OB20</td><td>日志文本、位置与触发条件</td><td>见第 5 节表内各行</td><td>实现事实</td></tr>
+<tr><td>OB21</td><td>写 L3 每批 128 页、失败即 break，ack 后各 rank 取 MIN；失败 token 按“申请 − 一致已写”计入；未写尾部的补写条件</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/managers/cache_controller.py:1674-1722</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:1967-1991</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:3905-3949</code>、<code>:4008-4061</code></td><td>实现事实；“已写长度为整批倍数”属推导</td></tr>
+<tr><td>OB22</td><td>Mooncake 把 <code>OBJECT_ALREADY_EXISTS</code> 当作成功</td><td>Mooncake 7a34af83 · <code>mooncake-store/src/master_service.cpp:5381-5464</code>；<code>mooncake-store/src/client_service.cpp:2132-2153</code></td><td>实现事实；对 <code>backuped_tokens_total</code> 的影响属推导</td></tr>
+<tr><td>OB23</td><td>dead-worker 检查导致 rank 失败</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:4475-4487</code>；<code>python/sglang/srt/managers/cache_controller.py:564-603</code></td><td>实现事实</td></tr>
+<tr><td>OB24</td><td><code>prefetched_tokens_total</code> 在读入 host 后、准入前计入；hit/unfulfilled 按尝试记账</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/observability/metrics_collector.py:2291-2344</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:3063-3104</code>、<code>:3291-3358</code></td><td>实现事实</td></tr>
+<tr><td>OB25</td><td>最长可匹配前缀为 <code>input_len − 1</code></td><td>SGLang 8f44124e60 · <code>python/sglang/srt/managers/schedule_batch.py:1214-1216</code>；<code>python/sglang/srt/managers/scheduler.py:3748-3753</code></td><td>实现事实</td></tr>
+<tr><td>OB26</td><td>host 池按页取整并多留一页</td><td>SGLang 8f44124e60 · <code>python/sglang/srt/mem_cache/pool_host/base.py:464-472</code></td><td>实现事实</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../../../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-指标总表">1. 指标总表：每个指标统计的是什么</a><a class="level-3" href="#11-l1-l2-之间的指标">1.1 L1 与 L2 之间的指标</a><a class="level-3" href="#12-l3-预取与备份的指标">1.2 L3 预取与备份的指标</a><a class="level-3" href="#13-容量与分层命中">1.3 容量与分层命中</a><a class="level-3" href="#14-mooncake-带宽读数偏低">1.4 Mooncake 后端在 MHA 下的预取带宽读数约为真实值的一半</a><a class="level-2" href="#2-未导出的计数器与观测缺口">2. 没有导出的计数器与观测缺口</a><a class="level-2" href="#3-请求级字段">3. 请求级字段：一次请求的命中怎样拆分</a><a class="level-3" href="#31-cached-tokens-details">3.1 cached_tokens_details</a><a class="level-3" href="#32-ttft-分解">3.2 TTFT 分解</a><a class="level-2" href="#4-trace">4. Trace：开启方式与 span 结构</a><a class="level-2" href="#5-日志">5. 可以直接 grep 的日志</a><a class="level-2" href="#6-四类问题的诊断路径">6. 四类问题的诊断路径</a><a class="level-3" href="#61-命中落在哪一层">6.1 命中落在哪一层</a><a class="level-3" href="#62-预取等了多久为什么没用上">6.2 预取等了多久，查到的为什么没用上</a><a class="level-3" href="#63-写回是否积压">6.3 写回是否积压</a><a class="level-3" href="#64-数据有没有丢">6.4 数据有没有丢，降级是否安全</a><a class="level-2" href="#7-练习">7. 练习</a><a class="level-2" href="#8-源码证据与验证边界">8. 源码证据与验证边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

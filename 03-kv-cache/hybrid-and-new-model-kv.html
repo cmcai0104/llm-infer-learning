@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>混合模型与新模型的 KV：多池、状态与前缀树 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="hybrid-and-new-model-kv.html" aria-current="page">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">混合模型与新模型的 KV：多池、状态与前缀树</h1>
+
+<p><strong>本页定位</strong>：<a href="model-variants.html">复杂模型与 KV 存储</a>讲 MLA、滑窗、状态层“各自存什么、怎样才算命中”的原理。本页把这些原理落到固定版本的实现上：SGLang <code>8f44124e60</code> 怎样把一个 token 的状态拆进多个池，每个池怎样计费，哪些部分进前缀树；最后对照 vLLM <code>dadf740edf</code> 怎样声明同一个 DeepSeek V4。前缀树怎样把多个组件折叠成一个命中长度、分叉点和窗口锁怎样工作，见 <a href="implementations/sglang/prefix-cache.html#8-混合模型的前缀树选哪棵树命中怎样折叠">SGLang 前缀复用 §8–§9</a>；多池怎样备份到 host 和 L3，见 <a href="implementations/hicache/internals.html#74-多池怎样进-hicache锚点sidecar-与写者">HiCache 内部机制 §3.6</a>；vLLM 的混合 KV 管理见 <a href="block-manager.html">块管理器</a>。多池下的准入预算与 retract 属于调度问题，本页不展开。</p>
+
+<p>本页把三类说法分开写：能从固定基线源码直接读出的是实现事实，页末表格给出覆盖它的行号（括号里的 H 编号对应表中一行）；由几段源码加算术组合出来的结论，写明“由源码可以推出（未运行验证）”；所有数字例子都是在注明的假设参数下推算的，不是实测。SGLang 前缀树的核心默认运行 Rust 实现，本页按 Python 参考实现讲机制，两者是否逐行等价未核。</p>
+
+<h2 id="1-一个-token-不再只有一行-kv四种生命周期">1. 一个 token 不再只有一行 K/V：四种生命周期</h2>
+
+<p>普通 GQA 模型里，一个 token 在每层留下一行 K/V，从写入起一直保留到请求结束，容量就是一个乘法。混合模型打破了这个前提。同一个 token，在全局注意力层要一直留着；在滑窗层只在最近一个窗口内有用；在线性注意力层根本没有逐 token 的数据，只有一个随请求推进、不断被覆盖的定长状态；DeepSeek V4 还有一些只属于某个请求、从不共享的压缩器状态。保留时间不同，分配、释放和复用的规则也就不同，没法放进同一个池、用同一套规则来管。</p>
+
+<p>SGLang 的做法是让每一层声明自己存哪些部件。每个部件带一个<em>生命周期</em>（lifetime：谁拥有这些槽、什么时候释放）。生命周期和分配单位都相同的部件共用一个子池（H01）。生命周期有四种：</p>
+<ul>
+<li><code>FullLifetime</code>：整个请求期间都保留，并且拥有 token id 空间。</li>
+<li><code>WindowLifetime</code>：只为请求最近 <code>window</code> 个 token 保留。</li>
+<li><code>StateLifetime</code>：每个请求一个定长槽，随请求推进被覆盖；它的拷贝只在 <code>checkpoint_interval</code> 的整数倍位置有效。</li>
+<li><code>RequestLifetime</code>：每个请求行一个单位，请求行绑定期间持有，从不被前缀树缓存。</li>
+</ul>
+
+<p>前缀树不直接看生命周期，而是看由它映射出的<em>槽位家族</em>（<code>TreeSlot.family</code>）：Full 对应 <code>token</code>，Window 对应 <code>window</code>，State 对应 <code>state</code>；Request 没有家族，所以不会出现在树里（H02）。另有一个 <code>block</code> 家族，目前只在一种情况下出现：请求表带有 C128 sidecar 时（NPU 上的 DeepSeek V4），树会额外挂一个 block 槽，由 NPU 后端的 <code>C128SidecarComponent</code> 管理（H03）。<code>TreeSlot</code> 还带着家族需要的参数：窗口家族带 <code>window</code>，状态家族带 <code>checkpoint_interval</code>。窗口家族的 <code>window</code> 指前缀要保留的历史长度，可能比模型自己的注意力窗口长，比如融合的草稿模型要往回读得更远时会把它加宽（H02）。</p>
+
+<div class="table-scroll"><table>
+<thead><tr><th>生命周期（代码符号）</th><th>树家族 → 组件</th><th>占用怎样随序列增长</th><th>前缀命中时的要求</th><th>例子</th></tr></thead>
+<tbody>
+<tr><td>Full（<code>FullLifetime</code>）</td><td><code>token</code> → <code>FullComponent</code></td><td>线性增长</td><td>路径上的节点都有值；开 HiCache 时 host 备份也算</td><td>GQA/MLA 全局层；DeepSeek V4 的 Full 锚点</td></tr>
+<tr><td>Window（<code>WindowLifetime</code>）</td><td><code>window</code> → <code>SWAComponent</code></td><td>封顶在约一个窗口（按页取整）</td><td>从命中点往根方向累计满一个窗口的有效窗口值</td><td>滑窗层；DeepSeek V4 的 SWA 主 KV</td></tr>
+<tr><td>State（<code>StateLifetime</code>）</td><td><code>state</code> → <code>MambaComponent</code></td><td>与长度无关，按请求数和检查点数计</td><td>命中节点本身必须有状态</td><td>Mamba、GDN、KDA 层</td></tr>
+<tr><td>Request（<code>RequestLifetime</code>）</td><td>无家族，不进树</td><td>每请求一份</td><td>不参与命中</td><td>行为上属于这一类：DeepSeek V4 按请求分配的 C128 压缩器状态环（它在代码里是否经 <code>RequestLifetime</code> 声明，未核）</td></tr>
+</tbody></table></div>
+
+<p>静态池生成树槽的规则很直接：总有 <code>FULL</code>；模型有滑窗时加 <code>SWA</code>；有循环状态时加 <code>MAMBA</code>（H03）。开 <code>--enable-unified-memory</code> 时，槽由存储计划按“保留时间从长到短”的顺序生成：先是 owner，然后按窗口从大到小，最后是状态；这时可以有多个窗口槽（H03）。</p>
+
+<h3 id="11-算一笔账四类部件各占多少">1.1 算一笔账：四类部件各占多少</h3>
+<p>假设一个 48 层的混合模型：8 层全局 GQA，32 层滑窗（窗口 4,096），8 层线性注意力状态层。注意力层都是 8 个 KV head、<code>head_dim</code> 128、BF16；页大小 64；单个请求长 32,768 token。</p>
+<ul>
+<li>注意力层每层每 token：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mn>8</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>2</mn><mo>=</mo><mn>4096</mn></math> B。</li>
+<li>Full 部分：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>4096</mn><mtext> B</mtext><mo>×</mo><mn>32768</mn><mo>=</mo><mn>1</mn><mtext> GiB</mtext></math>，随长度线性增长。</li>
+<li>Window 部分：开启前缀共享时，请求身后保留 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌈</mo><mo>max</mo><mo>(</mo><mn>4096</mn><mo>,</mo><mn>64</mn><mo>)</mo><mo>/</mo><mn>64</mn><mo>⌉</mo><mo>×</mo><mn>64</mn><mo>=</mo><mn>4096</mn></math> 个 token（H04），占 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>32</mn><mo>×</mo><mn>4096</mn><mtext> B</mtext><mo>×</mo><mn>4096</mn><mo>=</mo><mn>512</mn><mtext> MiB</mtext></math>。窗口外的行按 <code>SGLANG_SWA_EVICTION_INTERVAL</code>（默认 128）分批释放：解码期一般等窗口外累计到这么多行才释放一次，ROCm 上的某些配置改为按 forward 次数计（H04）。所以实际占用会比一个窗口略多。如果把这 32 层也当全局层算，就是 4 GiB。</li>
+<li>State 部分：假设每层每个状态的 temporal 部分为 2 MiB（取代码注释中 Qwen3-Next 的形状 (32, 128, 128)、fp32，忽略 conv 部分，见 §2.1），8 层合计 16 MiB。不论请求长 1 千还是 3 万 token，都是这个数，只与请求数和检查点数有关。</li>
+</ul>
+<p>合计约 1 GiB + 512 MiB + 16 MiB ≈ 1.52 GiB；如果把 40 层都当全局注意力，是 5 GiB 加 16 MiB，高估约 3.3 倍（H05）。更要紧的是这三部分的命中条件不同：前缀长度为 <var>p</var> 时，Full 要求 [0, <var>p</var>) 全部在，Window 只要求 <var>p</var> 之前的一个窗口在，State 要求恰好在 <var>p</var> 处有快照（原理见 <a href="model-variants.html#33-复用规则不同">复杂模型 §3.3</a>、<a href="model-variants.html#42-为什么不能分块拼接">§4.2</a>）。所以容量要按生命周期分开记账：Full 随长度涨，Window 封顶，State 按请求和检查点计，Request 按并发计。</p>
+
+<h2 id="2-线性注意力的状态先卡住并发的往往是它">2. 线性注意力的状态：先卡住并发的往往是它</h2>
+<p>部署 Full + 线性注意力的混合模型时，常见的现象是：KV 池还有大量空闲，<code>max_running_requests</code> 却被压得很低，启动日志直接给出三条建议——调大 <code>--mamba-full-memory-ratio</code>、调大 <code>--max-mamba-cache-size</code>，或用 <code>--mamba-ssm-dtype bfloat16</code> 把状态减半（H08）。原因是状态不随 token 增长，却按“个”计数：每个运行中的请求要占好几个状态槽，树里缓存的每个前缀检查点也要占一个槽。状态池满了，KV 空间再多也收不进新请求。</p>
+
+<h3 id="21-一个状态多大">2.1 一个状态多大</h3>
+<p>每个状态的字节数是各层 conv 状态与 temporal（SSM）状态之和（H06）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>B</mi><mtext>state</mtext></msub><mo>=</mo>
+  <mrow><mo>(</mo>
+    <munder><mo movablelimits="false">∑</mo><mtext>conv</mtext></munder>
+    <mo>∏</mo><msub><mi>s</mi><mtext>conv</mtext></msub><mo>·</mo><msub><mi>b</mi><mtext>conv</mtext></msub>
+    <mo>+</mo>
+    <mo>∏</mo><msub><mi>s</mi><mtext>temporal</mtext></msub><mo>·</mo><msub><mi>b</mi><mtext>ssm</mtext></msub>
+  <mo>)</mo></mrow>
+  <mo>×</mo><msub><mi>L</mi><mtext>state</mtext></msub>
+</math>
+</div>
+<p>以 Mamba2 为例：conv 形状是 <code>(conv_dim/TP, conv_kernel − 1)</code>，其中 <code>conv_dim = intermediate_size + 2·n_groups·state_size</code>；temporal 形状是 <code>(num_heads/TP, head_dim, state_size)</code>。conv 的 dtype 由 <code>SGLANG_MAMBA_CONV_DTYPE</code> 决定，默认 bf16；SSM 的 dtype 默认 fp32，模型配置里的 <code>mamba_ssm_dtype</code> 可以改它，环境变量 <code>SGLANG_MAMBA_SSM_DTYPE</code> 优先级最高（H06）。代入代码注释里 Qwen3-Next 的 temporal 形状 (32, 128, 128)、fp32：<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>32</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>2097152</mn></math> B = 2 MiB/层/状态；换成 bf16 是 1 MiB。</p>
+
+<h3 id="22-状态池从剩余显存里切多少">2.2 状态池从剩余显存里切多少</h3>
+<p>状态池的槽数 <var>K</var>（即 <code>max_mamba_cache_size</code>）有三条来源，按顺序判断（H07）：</p>
+<ol>
+<li>显式给了 <code>--max-mamba-cache-size</code>：直接用它（按注意力 DP 规模均分）。</li>
+<li>关闭了基数树、同时显式给了 <code>--max-running-requests</code>：<var>K</var> 取运行请求上限。</li>
+<li>其余情况：按比例 <var>r</var>（<code>--mamba-full-memory-ratio</code>）从可分给缓存池的剩余显存 <var>R</var> 中切出状态池预算，再折算成槽数。</li>
+</ol>
+<p>第 3 条是默认路径。不预留投机解码中间状态时（见下），公式是：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>B</mi><mtext>mamba</mtext></msub><mo>=</mo><mi>R</mi><mo>×</mo><mfrac><mi>r</mi><mrow><mn>1</mn><mo>+</mo><mi>r</mi></mrow></mfrac>
+  <mo>,</mo><mspace width="1em"/>
+  <mi>K</mi><mo>=</mo><mrow><mo>⌊</mo><mfrac><mrow><msub><mi>B</mi><mtext>mamba</mtext></msub><mo>−</mo><msub><mi>B</mi><mtext>fixed</mtext></msub><mo>−</mo><msub><mi>B</mi><mtext>slot</mtext></msub></mrow><msub><mi>B</mi><mtext>slot</mtext></msub></mfrac><mo>⌋</mo></mrow>
+</math>
+</div>
+<p>多减掉的那一个 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>B</mi><mtext>slot</mtext></msub></math> 是池的 padding 槽；<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>B</mi><mtext>fixed</mtext></msub></math> 是 ReplaySSM 一类按请求计的固定开销，不开这些功能时为 0。开投机解码且需要预留中间状态时（条件是有投机解码、不是 ReplaySSM、不是跳过该状态的 PD prefill 节点，并且分配了 intermediate SSM），预算 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>B</mi><mtext>mamba</mtext></msub></math> 的切法不变，但要和 <var>D</var> 个草稿 token 的中间状态联合求解：<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>K</mi><mo>=</mo><mo>⌊</mo><mo>(</mo><msub><mi>B</mi><mtext>mamba</mtext></msub><mo>−</mo><msub><mi>b</mi><mtext>req</mtext></msub><mo>(</mo><mn>1</mn><mo>+</mo><mi>D</mi><mo>)</mo><mo>−</mo><msub><mi>b</mi><mtext>extra</mtext></msub><mo>)</mo><mo>/</mo><mo>(</mo><msub><mi>b</mi><mtext>req</mtext></msub><mo>(</mo><mn>1</mn><mo>+</mo><mi>D</mi><mo>/</mo><mtext>ratio</mtext><mo>)</mo><mo>+</mo><msub><mi>b</mi><mtext>extra</mtext></msub><mo>)</mo><mo>⌋</mo></math>（H07）。</p>
+<p><var>r</var> 默认 None，未设置时回落为 0.9，即 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>0.9</mn><mo>/</mo><mn>1.9</mn><mo>≈</mo><mn>47.4</mn><mtext>%</mtext></math> 的剩余显存给状态池。部分模型带有自己的覆盖值，基线里能看到 0.1 和 0.25（H07）。参数的帮助文本把 <var>r</var> 定义为“状态内存与 full KV 内存之比”。由此可以推出（未运行验证），剩下的 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1</mn><mo>/</mo><mo>(</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo>)</mo></math> 归其余池，<var>r</var> 本质上是在状态槽数和 KV 容量之间取舍。另外，日志里标着“GB”的数，代码是除以 <code>1 &lt;&lt; 30</code> 得到的，实际单位是 GiB（H07）。</p>
+
+<h3 id="23-一个请求占几个槽">2.3 一个请求占几个槽</h3>
+<p>并发上限取 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>min</mo><mo>(</mo><mo>…</mo><mo>,</mo><mo>⌊</mo><mi>K</mi><mo>/</mo><mtext>ratio</mtext><mo>⌋</mo><mo>)</mo></math>，其中 <code>ratio</code> 是每个运行中请求平均要占的 GPU 状态槽数。它按下面的顺序确定（H08）：</p>
+<ul>
+<li>关闭基数树：<code>ratio = 1</code>。</li>
+<li>开了 <code>SGLANG_OPT_MAMBA_HOST_ONLY_CHECKPOINT</code>（默认 False，且要求开 HiCache）：检查点只放 host，不再给树保留 GPU 上的 donate 槽。无 extra buffer 时 <code>ratio = 1</code>，有 extra buffer 时为 1 加上追踪槽数。</li>
+<li>其余情况：基数 3，再加追踪槽。extra buffer 下有 overlap 调度时 +2，无 overlap 或 lazy 模式时 +1。源码注释给出的说法是，no_buffer 模式下从 prefill 到 decode 的峰值每个请求约需 3 个槽。</li>
+<li><code>SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK</code>（默认 False）让基数减 1（overlap 时 5 变 4、lazy 时 4 变 3），但 no_buffer 模式会把这 1 加回来，仍为 3。</li>
+</ul>
+<p>代一组假设值：<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>R</mi><mo>=</mo><mn>40</mn><mtext> GiB</mtext></math>，每槽 72 MiB（假设 36 个状态层 × 2 MiB，忽略 conv 与 extra 开销），默认非 host-only，不预留投机状态。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>情形</th><th>算式</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>状态池</td><td>40 × 0.9 / 1.9 = 18.947 GiB = 19,402 MiB</td><td>—</td></tr>
+<tr><td>槽数 <var>K</var>（fp32）</td><td>⌊19,402 / 72⌋ − 1 = 269 − 1</td><td>268</td></tr>
+<tr><td>extra buffer + overlap（ratio = 5）</td><td>⌊268 / 5⌋</td><td>≤ 53 个运行请求</td></tr>
+<tr><td>no_buffer（ratio = 3）</td><td>⌊268 / 3⌋</td><td>≤ 89</td></tr>
+<tr><td>SSM 改 bf16（每槽 36 MiB）</td><td>⌊19,402 / 36⌋ − 1 = 537；⌊537/5⌋、⌊537/3⌋</td><td>≤ 107 / ≤ 179</td></tr>
+</tbody></table></div>
+<p>这些只是状态池给出的上限，实际并发还要和 KV 容量等其他上限取最小值（H08）。<code>--mamba-radix-cache-strategy</code> 默认 <code>auto</code>，最终解析成 no_buffer、extra_buffer 还是 extra_buffer_lazy，本页没有核对，所以上表的 ratio 要按实际生效的策略代入（H09）。</p>
+
+<h3 id="24-检查点只能落在网格上">2.4 检查点只能落在网格上</h3>
+<p>状态的拷贝只在状态 kernel 的分块边界上有效。SGLang 先取 <code>mamba_cache_chunk_size = max(chunk_size, page_size)</code>。<code>chunk_size</code> 取模型配置的 <code>mamba_chunk_size</code>，没有就用 FLA 的 <code>CHUNK_SIZE</code>（基线值 64，导入失败时也回落到 64），并断言它与页大小能互相整除。组件内部再取网格 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>G</mi><mo>=</mo><mo>lcm</mo><mo>(</mo><mtext>checkpoint_interval</mtext><mo>,</mo><mtext>page_size</mtext><mo>)</mo></math>。没有 extra buffer 时只有序列末尾的状态，所以必须 <code>page_size = 1</code>（H10）。例：页大小 64、分块 64，网格 64；Full 命中 1,000 个 token 时，状态最多只能从 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mn>1000</mn><mo>/</mo><mn>64</mn><mo>⌋</mo><mo>×</mo><mn>64</mn><mo>=</mo><mn>960</mn></math> 处续上。页大小改成 256，网格变成 256，同一个命中只能用到 768。</p>
+<p>什么时候把状态发布到树里，由 <code>--hybrid-cache-checkpoints-level</code> 决定，取 2 或 3，默认 2（H11）：</p>
+<ul>
+<li>级别 2：未结束的请求只在分叉点发布（分叉点见 <a href="implementations/sglang/prefix-cache.html#93-有状态层时检查点分叉点">前缀复用 §9.3</a>）；PD 的 prefill 节点在 prompt 完整后发布；其余推迟到请求结束。模型里还有滑窗层时例外，每个 chunk 都发布，因为 prefill 只能释放树已取走的检查点之前的窗口行。</li>
+<li>级别 3：每个 prefill chunk 和每个 decode 追踪边界都发布。</li>
+<li>每条路径保留几个状态：显式设置了 <code>mamba_max_states_per_path</code> 就用它；否则级别小于 3 时为 1，级别 3 时不限。</li>
+</ul>
+<p>级别越高，命中越细，占的状态槽也越多。结合 §2.3 可以看出，这些槽和运行中的请求抢的是同一个池。</p>
+
+<h3 id="25-可选的-int8-检查点池">2.5 可选的 int8 检查点池</h3>
+<p><code>mamba_checkpoint_pool.py</code> 提供一个专门存放树缓存状态的池，开关 <code>--enable-int8-mamba-checkpoint</code> 默认关闭，容量 <code>--int8-mamba-ckpt-size</code> 默认是活跃池的 2 倍（H12）。量化的只是 SSM temporal 状态：形状 <code>[L, num_slots, H, d_v, d_k]</code> 的 int8 数据，加形状 <code>[L, num_slots, H, 1, d_k]</code> 的尺度，即沿 <code>d_v</code> 每 <var>d</var><sub>v</sub> 个元素一个尺度。conv1d 窗口状态保持原生 dtype，不量化。docstring 建议尺度 dtype 与源状态一致（H12）。按这个口径推算 temporal 部分的体积比（推导）：源为 bf16、<var>d</var><sub>v</sub> = 128 时约 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mn>1</mn><mo>+</mo><mn>2</mn><mo>/</mo><mn>128</mn><mo>)</mo><mo>/</mo><mn>2</mn><mo>≈</mo><mn>50.8</mn><mtext>%</mtext></math>，与 docstring 说的“约 2 倍容量”一致；源为 fp32 时约 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mn>1</mn><mo>+</mo><mn>4</mn><mo>/</mo><mn>128</mn><mo>)</mo><mo>/</mo><mn>4</mn><mo>≈</mo><mn>25.8</mn><mtext>%</mtext></math>。整个检查点的体积比还要把未量化的 conv 部分算进去。另一个开关 <code>SGLANG_OPT_MAMBA_HOST_ONLY_CHECKPOINT</code> 让检查点只放 host，并把 §2.3 的 ratio 基数降到 1；两者都不开时，请求的活跃槽直接交给树（H08、H12）。</p>
+
+<h3 id="26-与-hicache-和-pd-的交互">2.6 与 HiCache 和 PD 的交互</h3>
+<ul>
+<li>级别 2 的帮助文本写明，host 层和存储层接收的是已发布的状态（H11）。</li>
+<li>Mamba 的匹配也接受 host 上的状态；命中只落在 host 时，会把 <code>mamba_host_hit_length</code> 设为至少 1，触发回载（H13）。</li>
+<li>源码注释写明：新分叉状态的增量持久化目前只走 write-through，write-back 下这份只在 device 上的状态可能被淘汰（H13）。</li>
+<li>PD decode 端的 <code>host_pool</code> retraction 不支持 Mamba 模型，构造统一树时直接报错（H13）。</li>
+</ul>
+
+<h2 id="3-deepseek-v4一个-token-分散在多个池里">3. DeepSeek V4：一个 token 分散在多个池里</h2>
+<p>常听到“DeepSeek V4 的 KV 是 584 B/token”。这个数只描述了一行的格式，没说明一个 token 实际占多少显存。V4 把一个 token 的状态拆进了好几个池，各池的寻址单位也不同。先区分两个概念：<em>全 token</em> 指 Full 层的逻辑 token；<em>槽</em> 指各池自己的存储单位。压缩池的槽号是 <code>full_loc // ratio</code>，页是 <code>page_size // ratio</code>，所以压缩比为 4 的池一个槽代表 4 个全 token（H16）。本节按 CUDA、非 unified、V4 布局（<code>SGLANG_DSV4_KV_LAYOUT</code> 默认 <code>"v4"</code>）、<code>page_size = 256</code> 讲（H15、H21）。unified KV 是另一条路径，HiSparse 的报错信息把它描述为 ROCm 上经 <code>SGLANG_HACK_FLASHMLA_BACKEND=unified_kv_triton</code> 打开（H27）。</p>
+
+<h3 id="31-池清单">3.1 池清单</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>池（HiCache 名）</th><th>寻址</th><th>每单位字节（默认 V4 布局）</th><th>进前缀树 / HiCache 的方式</th></tr></thead>
+<tbody>
+<tr><td>SWA 主 KV（<code>swa</code>）</td><td>每层、每 SWA 槽</td><td>584 B；页按 576 对齐后 585.0 B/槽</td><td>树组件 SWA；HiCache 有独立的 SWA host 池</td></tr>
+<tr><td>C4 压缩 KV（<code>deepseek_v4_c4</code>）</td><td>槽 = <code>loc // 4</code>，一页 64 槽</td><td>585.0 B/槽</td><td>跟随 KV 的 sidecar</td></tr>
+<tr><td>C4 indexer K（<code>deepseek_v4_c4_indexer</code>）</td><td>同 C4</td><td>FP8：<code>d + d/128·4</code>，<var>d</var> = 128 时 132 B，页内不做 576 对齐</td><td>跟随 KV 的 sidecar</td></tr>
+<tr><td>C128 压缩 KV（<code>deepseek_v4_c128</code>）</td><td>槽 = <code>loc // 128</code>，一页 2 槽</td><td>864 B/槽</td><td>跟随 KV 的 sidecar（GPU）</td></tr>
+<tr><td>C4 压缩器状态（<code>deepseek_v4_c4_state</code>）</td><td>按 SWA 页寻址，非投机时每页一个 8 行的环</td><td>每行 <code>2·2·512·4 = 8,192 B</code>（fp32）</td><td>跟随 SWA；仅非 unified 时存在</td></tr>
+<tr><td>C4 indexer 状态（<code>deepseek_v4_c4_indexer_state</code>）</td><td>同上</td><td>每行 <code>2·2·128·4 = 2,048 B</code></td><td>跟随 SWA；仅非 unified 时存在</td></tr>
+<tr><td>C128 压缩器状态</td><td>按请求，非投机时每请求一个 128 行的环</td><td>每行 <code>2·512·4 = 4,096 B</code>，每请求每层 512 KiB</td><td>不进 HiCache（代码注明有意不注册），也不出现在 device pool 描述中</td></tr>
+<tr><td>Full 锚点（<code>kv</code>）</td><td>Full 逻辑槽</td><td>host 侧 <code>LogicalHostPool</code> 只管理页对齐的槽，不存数据</td><td>树组件 FULL，提供槽位和“是否已备份”的记账</td></tr>
+</tbody></table></div>
+<p>表中的状态行宽和环长出自 H16，池名常量与锚点类出自 H18。所以 V4 在默认 CUDA 路径上只有 <code>FULL</code> 和 <code>SWA</code> 两个树槽：压缩 KV 和 indexer 是 Full 的附属数据（sidecar），C4 状态跟随 SWA，C128 状态按请求分配、不缓存。C128 状态可以不缓存的理由，源码给了两处说明：device pool 描述的 docstring 写明“请求私有的压缩器状态在前缀恢复后重建”；HiCache 装配处的注释写明“页大小 256 是 128 的整数倍，回载时用不到这份状态”（H17）。由此可以推出（未运行验证）：页对齐的前缀边界总落在 C128 的压缩边界上，不存在“压了一半”需要恢复的残余。</p>
+<p>按上表，默认配置在 HiCache 里注册 7 个池：kv、swa、c4、c4_indexer、c4_state、c4_indexer_state、c128。条件一变，池的个数就变：HIP 上 FP4 indexer 会把数据和尺度拆成两个池；unified KV 下两种 C4 状态池不再出现，开 fp8 时又多出 c4_rope 和 c128_rope 两个池；V4.1 的低压缩比层带来 c1、c2 及其 indexer。逐条条件与地址对应关系见 <a href="implementations/hicache/internals.html#74-多池怎样进-hicache锚点sidecar-与写者">HiCache 内部机制 §3.6</a>。</p>
+
+<h3 id="32-为什么是-585-而不是-584">3.2 为什么是 585 而不是 584</h3>
+<p>V4 的行宽是 584 B（448 FP8 NoPE + 64×2 BF16 RoPE + 8 B 尺度），一页的总字节要向上对齐到 576 的整数倍，576 是读取 kernel 的 TMA 行步长（H14）。按页摊回每槽：</p>
+<ul>
+<li>SWA 主 KV：一页 256 槽，<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>584</mn><mo>×</mo><mn>256</mn><mo>=</mo><mn>149504</mn></math>，向上对齐到 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>260</mn><mo>×</mo><mn>576</mn><mo>=</mo><mn>149760</mn></math>，每槽 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>149760</mn><mo>/</mo><mn>256</mn><mo>=</mo><mn>585.0</mn></math> B。</li>
+<li>C4：一页 256/4 = 64 槽，<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>584</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>37376</mn></math>，对齐到 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>65</mn><mo>×</mo><mn>576</mn><mo>=</mo><mn>37440</mn></math>，每槽 585.0 B。</li>
+<li>C128：一页 2 槽，<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mn>584</mn><mo>=</mo><mn>1168</mn></math>，对齐到 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>3</mn><mo>×</mo><mn>576</mn><mo>=</mo><mn>1728</mn></math>，每槽 864 B。页里只有两槽时，对齐填充占了 1,728 B 中的 560 B，约 32%。</li>
+</ul>
+<p>页越小，对齐开销越重。量化元数据怎样把实际字节撑大，见 <a href="compression-and-selection.html#3-byte-accounting">KV 压缩与量化 §3</a>；这里只是多了一层按页对齐。</p>
+
+<h3 id="33-每个全-token-摊多少字节">3.3 每个全 token 摊多少字节</h3>
+<p>设本 stage 共 <var>L</var> 层（<code>len(compress_ratios)</code>），其中 <var>L</var><sub>4</sub> 层压缩比为 4、<var>L</var><sub>128</sub> 层为 128，所有层都有 SWA。SWA 池（连同挂在它上面的 C4 状态）有两种定容方式（H19、H20）：</p>
+<ul>
+<li><strong>封顶模式</strong>：没有显式给 <code>--swa-full-tokens-ratio</code>、不是 unified、给了 <code>--max-running-requests</code>、模型有滑窗，并且是 PD decode 端或 <code>chunked_prefill_size</code> 大于 0 时采用。SWA 槽数按“最大并发下最坏需要多少”加上前缀尾部余量算出，是一笔固定字节，不随全 token 数变化。</li>
+<li><strong>比例模式</strong>：其余情况。SWA 槽数等于 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi><mo>×</mo><msub><mi>N</mi><mtext>full</mtext></msub></math>；显式给了 <code>--swa-full-tokens-ratio</code> 就用它，否则用 V4 的默认值 <var>r</var> = 0.1（代码注释说明这个默认值只在封顶模式不可用时使用）。</li>
+</ul>
+<p>配置器按下面的式子算每全 token 的字节系数（H19）；封顶模式下第一项的系数为 0，SWA 那部分改记为固定字节：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <mtable columnalign="right left">
+    <mtr><mtd><msub><mi>b</mi><mtext>swa</mtext></msub></mtd><mtd><mo>=</mo><mn>585</mn><mi>L</mi><mo>+</mo><mfrac><mn>8</mn><mn>256</mn></mfrac><mo>(</mo><mn>8192</mn><mo>+</mo><mn>2048</mn><mo>)</mo><msub><mi>L</mi><mn>4</mn></msub><mo>=</mo><mn>585</mn><mi>L</mi><mo>+</mo><mn>320</mn><msub><mi>L</mi><mn>4</mn></msub></mtd></mtr>
+    <mtr><mtd><msub><mi>b</mi><mtext>full</mtext></msub></mtd><mtd><mo>=</mo><mi>r</mi><mo>·</mo><msub><mi>b</mi><mtext>swa</mtext></msub><mo>+</mo><mrow><mo>(</mo><mfrac><mn>585</mn><mn>4</mn></mfrac><mo>+</mo><mfrac><mn>132</mn><mn>4</mn></mfrac><mo>)</mo></mrow><msub><mi>L</mi><mn>4</mn></msub><mo>+</mo><mfrac><mn>864</mn><mn>128</mn></mfrac><msub><mi>L</mi><mn>128</mn></msub><mo>=</mo><mi>r</mi><mo>·</mo><msub><mi>b</mi><mtext>swa</mtext></msub><mo>+</mo><mn>179.25</mn><msub><mi>L</mi><mn>4</mn></msub><mo>+</mo><mn>6.75</mn><msub><mi>L</mi><mn>128</mn></msub></mtd></mtr>
+  </mtable>
+</math>
+</div>
+<p>开投机解码时，这两个系数还要再乘（目标层数 + 1）/ 目标层数，为草稿模型留出空间（H19）。C128 压缩器状态是按请求计的固定开销。在默认的非 online 模式下（<code>SGLANG_OPT_USE_ONLINE_COMPRESS</code> 默认 False），并取 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>slot</mtext></msub><mo>=</mo><mtext>max_running</mtext><mo>+</mo><mn>1</mn></math>（PD decode 端另加额外槽），它是（H19）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>B</mi><mtext>c128 state</mtext></msub><mo>=</mo><mrow><mo>⌈</mo><mfrac><mrow><msub><mi>N</mi><mtext>slot</mtext></msub><mo>·</mo><mn>128</mn><mo>+</mo><mn>129</mn></mrow><mn>128</mn></mfrac><mo>⌉</mo></mrow><mo>×</mo><mn>128</mn><mo>×</mo><mn>4096</mn><mtext> B</mtext><mo>×</mo><msub><mi>L</mi><mn>128</mn></msub>
+</math>
+</div>
+<p>代一组数。共同假设：<code>compress_ratios</code> 有 43 项（与配置类的 <code>num_hidden_layers</code> 默认值一致），其中 <var>L</var><sub>4</sub> = <var>L</var><sub>128</sub> = 20；最大并发 256；不开投机解码。先看显式给了 <code>--swa-full-tokens-ratio 0.1</code> 的比例模式：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>项</th><th>算式</th><th>每全 token</th></tr></thead>
+<tbody>
+<tr><td>SWA 及其挂载的 C4 状态</td><td>0.1 × (585 × 43 + 320 × 20) = 0.1 × (25,155 + 6,400)</td><td>3,155.5 B</td></tr>
+<tr><td>C4 压缩 KV + indexer</td><td>179.25 × 20</td><td>3,585 B</td></tr>
+<tr><td>C128 压缩 KV</td><td>6.75 × 20</td><td>135 B</td></tr>
+<tr><td>合计</td><td></td><td>6,875.5 B ≈ 6.71 KiB</td></tr>
+<tr><td>C128 状态（固定）</td><td>⌈(257 × 128 + 129)/128⌉ × 128 = 33,152 行；× 4,096 B × 20 层 = 2,715,811,840 B</td><td>≈ 2.53 GiB，与 token 数无关</td></tr>
+</tbody></table></div>
+<p>再看不给 ratio 时的封顶模式。另外假设窗口 128（配置类的默认值，真实值以 checkpoint 为准）、<code>chunked_prefill_size</code> = 8,192、开 overlap、非 PD decode。按 H20 的公式：每请求 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mn>128</mn><mo>+</mo><mn>128</mn><mo>×</mo><mn>1</mn><mo>+</mo><mn>256</mn><mo>)</mo><mo>+</mo><mn>256</mn><mo>=</mo><mn>768</mn></math> 个 SWA 槽（窗口 + 释放间隔 × 草稿数 + 一页，再加一页 decode 分配）；请求部分 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>768</mn><mo>×</mo><mn>256</mn><mo>+</mo><mn>2</mn><mo>×</mo><mn>8192</mn><mo>+</mo><mn>256</mn><mo>=</mo><mn>213248</mn></math>；前缀尾部余量默认按 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>4</mn><mo>×</mo><mn>256</mn><mo>=</mo><mn>1024</mn></math> 条尾部、每条（窗口 + 一页）计，为 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1024</mn><mo>×</mo><mn>384</mn><mo>=</mo><mn>393216</mn></math>；合计 606,464 个 SWA 槽，正好是 256 的整数倍。这一笔固定开销是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>606464</mn><mo>×</mo><mn>31555</mn><mtext> B</mtext><mo>≈</mo><mn>17.82</mn><mtext> GiB</mtext></math>，而每全 token 的系数降到 3,585 + 135 = 3,720 B。由此可以推出（未运行验证）：两种模式的 SWA 槽数在 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>0.1</mn><mo>×</mo><msub><mi>N</mi><mtext>full</mtext></msub><mo>=</mo><mn>606464</mn></math>，即约 606 万个全 token 时相等。封顶模式按最坏并发需求定容，比例模式按池子大小定容，显存够大时比例模式给 SWA 的会更多。以上数字只演示怎样代入；<var>L</var><sub>4</sub>、<var>L</var><sub>128</sub> 和窗口的真实值来自 checkpoint 配置，本页没有核对（H22）。</p>
+
+<h3 id="34-行格式fp8-与-fp4-布局">3.4 行格式：FP8 与 FP4 布局</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>布局（<code>KVLayout</code>）</th><th>数据部分</th><th>尺度部分</th><th>合计</th><th>页对齐</th></tr></thead>
+<tbody>
+<tr><td>V4</td><td>448 FP8 NoPE + 64 BF16 RoPE = 576 B</td><td>7 个 UE8M0（每 64 值一个）+ 1 B 填充</td><td>584 B</td><td>576</td></tr>
+<tr><td>V41</td><td>512 FP8（RoPE 也量化）</td><td>16 个 UE8M0（每 32 值一个）</td><td>528 B</td><td>512</td></tr>
+<tr><td>V41_FP4</td><td>512 个 E2M1，两个一字节 = 256 B</td><td>32 个 E4M3（每 16 值一个）</td><td>288 B</td><td>256</td></tr>
+<tr><td>UNIFORM_FP8（trtllm）</td><td>512 个 e4m3，尺度由外部给</td><td>0</td><td>512 B</td><td>512</td></tr>
+<tr><td>V41_NEW / V41_FP4_NEW</td><td colspan="2">数据和尺度逐 token 交织存放；对齐单位等于行宽，相当于不做页填充</td><td>528 / 288 B</td><td>528 / 288</td></tr>
+</tbody></table></div>
+<p>布局怎样选出来（H15）：<code>SGLANG_DSV4_KV_LAYOUT</code> 默认 <code>"v4"</code>，直接用 V4。设为 <code>auto</code> 时，CUDA 上只有计算能力主版本为 10 的 GPU（SM100/SM103 一类）选 V41；HIP 上只有 gfx950 且注意力后端是 aiter_sparse 才选；其余回到 V4。后端为 <code>trtllm</code> 时强制 V4；后端为 <code>flashmla_mega</code> 时，除非显式要求 <code>v41_new</code>，否则改为 <code>v41</code>。在 V4.1 主布局下，压缩比 1、2 的压缩缓存默认用 V41_FP4，压缩比 4、128 保持 FP8 编码。压缩器状态默认 fp32（<code>SGLANG_DSV4_COMPRESS_STATE_DTYPE</code>）（H15、H21）。</p>
+
+<h3 id="35-deepseek-v41同一个池类压缩比可取-1-或-2">3.5 DeepSeek V4.1：同一个池类，压缩比可取 1 或 2</h3>
+<ul>
+<li>压缩比为 1 或 2 的层只有 <em>kv_source 层</em>持有存储，后面同比例的层读取最近一个 source 层（<code>collect_sources_by_ratio</code>、<code>source_layer_of</code>）。所以这部分的容量按 source 层数算，不按总层数算（H23）。</li>
+<li>每全 token、每 source 层：<math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mtext>paged_kv_bytes</mtext><mo>(</mo><mtext>ratio</mtext><mo>)</mo><mo>+</mo><mtext>low_ratio_index_bytes</mtext><mo>)</mo><mo>/</mo><mtext>ratio</mtext></math>。低比例 indexer 强制用 FP4，<var>d</var> = 128 时为 64 + 4 = 68 B（H23）。V41 主布局下（压缩缓存为 V41_FP4，288 B 一行且 256 对齐不产生填充），比例 1 为 (288 + 68)/1 = 356 B，比例 2 为 178 B；若仍是 V4 布局，则分别为 653 B 和 326.5 B（推导）。V4.1 实际用哪个布局取决于部署时的环境变量和后端（§3.4），本页没有核对 V4.1 的典型部署配置。</li>
+<li>比例 2 的待配对状态是按请求分配的 fp32 环，非投机时环长 2，每请求每 source 层 2 × 4,096 B = 8 KiB；HiCache 装配的注释写明这份请求状态在页边界上重建，不备份（H24）。</li>
+<li>实验开关 <code>--enable-encoder-swa-bounded-replay</code>（默认 False，帮助文本标明适用于 CUDA 和 gfx950）把目标模型的 SWA 改成按请求分配的窗口，只缓存 Main KV 和 Indexer key，前缀命中时重建 SWA 窗口。此时目标模型没有分页 SWA 池，SWA 也不参与把关前缀匹配（<code>swa_gates_prefix_match = False</code>）（H25）。</li>
+<li>V4.1 目前拒绝 unified KV 布局、HiSparse、流水线并行和 two-batch overlap，也拒绝 DSpark 以外的投机解码（H26）。</li>
+</ul>
+
+<h2 id="4-hisparse按-token-换入代价是放弃前缀复用">4. HiSparse：按 token 换入，代价是放弃前缀复用</h2>
+<p>稀疏注意力模型每层只读 indexer 选出的 top-k 个 token。上下文很长时，很自然会想到：全量 KV 放 host，device 上只给每个请求留一个热缓冲，每层把被选中的 token 换进来。HiSparse 就是这样做的。开关 <code>--enable-hisparse</code> 默认 False；支持的模型是 DSA 模型（如 DeepSeek V3.2、GLM-5）、DeepSeek V4 和 MiniMax M3（H27）。</p>
+<p>换入粒度是 token，不是页：kernel 收到的是 <code>page_size=1</code>，docstring 写的是“Swap selected top-k tokens”，函数名里的 “pages” 名不副实。MiniMax M3 走另一条路径，先选块，再把块里的 token 换进热缓冲（H29）。默认参数是 <code>top_k = 2048</code>、<code>device_buffer_size = 2 × top_k = 4096</code>、<code>host_to_device_ratio = 2</code>、<code>swap_in_block_size = 960</code>（H28）。投机解码只接受 EAGLE、EAGLE3、UNO、DFLASH，要求 <code>--speculative-eagle-topk 1</code>，并且不支持 <code>--speculative-adaptive</code>；报错信息说明，未验证的算法会把 verify KV 写到未映射的 device 位置，造成静默损坏（H27）。</p>
+<p>代价写在约束里：HiSparse 用断言强制 <code>--disable-radix-cache</code>，SWA 组件的源码注释也写明“DeepSeek V4 HiSparse forces --disable-radix-cache”（H27）。所以它和前缀树、和依托前缀树的 HiCache 跨请求复用是互斥的，不能把它当成 HiCache 的一种模式。系统提示高度共享的负载，开了 HiSparse 就没有前缀命中，要和长上下文省下的显存放在一起权衡。这一条也是 <a href="compression-and-selection.html#6-4-four-conclusions">KV 压缩与选择 §6.4</a> 中“依赖 query 的选择不是前缀的函数”的一个实现佐证。V4.1 目前不支持 HiSparse（§3.5）。</p>
+<p>在 DeepSeek V4 下，C4 的 device 池还会缩小到 1/<code>host_to_device_ratio</code>：C4 系数变成 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1</mn><mo>/</mo><mo>(</mo><mn>4</mn><mo>×</mo><mtext>ratio</mtext><mo>)</mo></math> 乘以每槽字节，indexer 项不变（H30）。沿用 §3.3 比例模式的假设，由公式可以推出（未运行验证）：C4 项变成 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>(</mo><mn>585</mn><mo>/</mo><mn>8</mn><mo>+</mo><mn>132</mn><mo>/</mo><mn>4</mn><mo>)</mo><mo>×</mo><mn>20</mn><mo>=</mo><mn>106.125</mn><mo>×</mo><mn>20</mn><mo>=</mo><mn>2122.5</mn></math> B，每全 token 的 device 字节从 6,875.5 B 降到 3,155.5 + 2,122.5 + 135 = 5,413 B，少约 21%。缩小的只是 C4 压缩 KV 的 device 部分，SWA 和 indexer 都不变。</p>
+
+<h2 id="5-其他新形态速览">5. 其他新形态速览</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>文件 / 类</th><th>一个 token 的状态</th><th>每 token 字节</th><th>进前缀缓存 / HiCache</th></tr></thead>
+<tbody>
+<tr><td><code>DSATokenToKVPool</code> + <code>IndexKeyCache</code></td><td>MLA latent（<code>fp8_ds_mla</code>）加 indexer K；复用上一层 top-k 的层不写 index-K，只占 0 页占位（H31）</td><td>latent = <code>d_nope + 4·(d_nope/128) + 2·d_rope</code> = 512 + 16 + 128 = 656 B；indexer FP8 = <code>d + d/128·4</code>（132 B），FP4 = <code>d/2 + d/32</code>（68 B）</td><td>只有 FULL 槽，indexer 作 sidecar（推导，H37）</td></tr>
+<tr><td><code>LayerSplitDSATokenToKVPool</code></td><td>DSA 的 latent 与 indexer 按层分给 CP 各 rank；读不属于自己的层时，由 owner 广播到小块 scratch</td><td>每 rank 约为整体的 1/<code>cp_size</code>（推导）</td><td>只在 PD prefill 节点的 prefill-CP 下启用（H32）</td></tr>
+<tr><td><code>Ernie5_5TokenToKVPool</code></td><td>HCA 层（压缩比 128）沿用 DSV4 布局；MLA 层另有 latent 加 DSA indexer key（H33）</td><td>MLA 层：latent 656 B（fp8）或 <code>(kv_lora + rope)·2</code>（bf16），加 indexer</td><td>MLA 页作为 <code>extra_host_regions</code> 进 HiCache</td></tr>
+<tr><td><code>minimax_m3_nvfp4_pool.py</code></td><td>主页：K、V 各一份 FP4 payload <code>H×P×D/2</code> 加尺度 <code>H×P×D/16</code>；index 页：<code>P×Di/2 + P×Di/16</code>；页内每个分量按 128 B 对齐；<code>MSA_V1_PAGE_SIZE = 128</code>（H34）</td><td>不计对齐：主页 <code>2·H·(D/2 + D/16) = 1.125·H·D</code> B，另加 index 页 <code>Di/2 + Di/16 = 0.5625·Di</code> B</td><td>页行布局，可做 HiCache 页行拷贝</td></tr>
+<tr><td><code>QSATokenToKVPool</code></td><td>混合 full/linear KV 加压缩 index-K；另有按请求的 pending key/RoPE 环（H35）</td><td>index-K：<code>kv_heads·head_dim·itemsize // ratio × L</code>（默认 bf16，可选 fp8_e4m3）；pending 环固定 bf16，按请求另行预算</td><td>index-K 作 <code>INDEXER</code> sidecar（来源 KV）；pending 环常驻、不缓存</td></tr>
+<tr><td><code>ple_state_pool.py</code></td><td>每请求的 short-conv 窗口（<code>ShortConvPool</code>）和 N-gram 上下文（<code>NGramPool</code>），按 MambaPool 槽寻址，随槽的生命周期移动（H36）</td><td><code>ShortConvPool.conv_state</code> 形状 <code>(layers, size+1, *state_shape)</code>；<code>NGramPool.context</code> 是 <code>(size+1, context_len)</code> 的 int64，属于请求级、不归任何层（层号用保留值 <code>(1 &lt;&lt; 32) − 1</code>）</td><td>是否随 Mamba 检查点进前缀缓存：未核</td></tr>
+</tbody></table></div>
+<p>用 DSA 那一行算一笔。FP8 latent 加 FP8 indexer 每层 656 + 132 = 788 B；假设 61 层、且没有层复用上一层的 top-k（复用的层不存 index-K），每 token <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>788</mn><mo>×</mo><mn>61</mn><mo>=</mo><mn>48068</mn></math> B ≈ 46.9 KiB。对比 <a href="model-variants.html#22-算一笔账">复杂模型 §2.2</a>，BF16 MLA 每层 1,152 B，同样 61 层约 68.6 KiB，两者之比约 68%。indexer 只占 132/788 ≈ 17%，但它决定了稀疏注意力能读哪些 token，必须和 latent 一起完整命中。顺带一个容易混淆的点：常听到“DSA = FULL + SWA”，这对 DeepSeek V4 成立；对 V3.2/GLM 的 DSA，由槽生成规则可以推出只有 FULL 槽，indexer 是它的 sidecar（H37）。</p>
+<p>MiniMax M3 那一行再算一笔：假设 <var>H</var> = 8、<var>D</var> = <var>D</var><sub>i</sub> = 128、<var>P</var> = 128。主页每个分量是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>65536</mn></math> B 的 payload 加 <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>128</mn><mo>×</mo><mn>8</mn><mo>=</mo><mn>8192</mn></math> B 的尺度，K、V 两份共 147,456 B/页；index 页 8,192 + 1,024 = 9,216 B/页。这些都已是 128 的整数倍，没有对齐填充。摊到每 token 是 1,152 + 72 = 1,224 B，约为同形状 BF16 K/V（4,096 B）的 30%。尺度按“每 16 个值 1 字节”计入页字节形状，这是 <code>_page_row_layout</code> 直接累加的字节数（H34）。</p>
+
+<h2 id="6-与-vllm-的-deepseek-v4-对照">6. 与 vLLM 的 DeepSeek V4 对照</h2>
+<p>vLLM 没有“锚点”和“sidecar”的划分。它把每一类状态都声明成一个 KV cache spec，交给混合 KV 缓存管理器分组管理（H38；管理器的工作方式见 <a href="block-manager.html">块管理器</a>）。下表的 584 B 与 576 对齐只在 <code>cache_dtype</code> 为 <code>fp8_ds_mla</code> 时成立；其他 dtype 用自然元素宽度，对齐 512。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>状态</th><th>vLLM 声明（<code>fp8_ds_mla</code> 时）</th><th>vLLM 管理器</th><th>SGLang 的对应做法</th></tr></thead>
+<tbody>
+<tr><td>压缩主 KV（压缩比 &gt; 1 的层）</td><td><code>MLAAttentionSpec(tokens_per_state = compress_ratio, dtype = uint8, state_content_bytes = 584, alignment = 576, model_version = "deepseek_v4")</code></td><td>FullAttentionManager</td><td>压缩池，Full 槽的 sidecar</td></tr>
+<tr><td>indexer</td><td><code>tokens_per_state = compress_ratio</code> 的 MLA spec，alignment 576</td><td>FullAttentionManager</td><td>indexer 池，Full 槽的 sidecar</td></tr>
+<tr><td>SWA</td><td><code>DeepseekV4SWACache</code> 声明的 MLA spec，带 <code>bounded_replay</code> 参数；后端 <code>DeepseekSparseSWABackend</code> 偏好块大小 256</td><td>SlidingWindowManager</td><td>SWA 主 KV，树组件 SWA</td></tr>
+<tr><td>压缩器状态</td><td><code>CompressorStateCache</code>：fp32 MLA spec，<code>sliding_window = coff × ratio</code>（<code>coff = 1 + (ratio == 4)</code>，C4 为 8、C128 为 128），<code>block_size</code> 为 4 或 8，以便与 KV 块共享物理页</td><td>SlidingWindowManager</td><td>C4 状态挂在 SWA 页上；C128 状态按请求分配、不缓存</td></tr>
+</tbody></table></div>
+<p>两边的行宽都是 584 B，对齐都是 576（vLLM 在 <code>fp8_ds_mla</code> 下）。差别在 C128 压缩器状态：vLLM 把它当成一个滑窗组来管，SGLang 按请求分配、不缓存。vLLM 这些组在前缀命中时的实际行为（压缩器状态组能否随前缀命中）本页没有核对，所以这里只比较“怎样声明”，不比较“命中时谁更省”。</p>
+
+<h2 id="7-练习">7. 练习</h2>
+<ol>
+<li>
+<p><strong>（代入计算）</strong>沿用 §3.3 的公式，假设显式给了 <code>--swa-full-tokens-ratio 0.1</code>（比例模式），<var>L</var> = 43、<var>L</var><sub>4</sub> = 22、<var>L</var><sub>128</sub> = 21、最大并发 128、不开投机解码。求每全 token 的 device 字节和 C128 状态的固定开销；若本 rank 能给这些池 30 GiB，大约能放多少个全 token？</p>
+<details><summary>参考答案</summary>
+<p>SWA 项 0.1 × (585 × 43 + 320 × 22) = 0.1 × (25,155 + 7,040) = 3,219.5 B；C4 项 179.25 × 22 = 3,943.5 B；C128 项 6.75 × 21 = 141.75 B；合计 7,304.75 B ≈ 7.13 KiB。</p>
+<p>C128 状态：<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>N</mi><mtext>slot</mtext></msub><mo>=</mo><mn>129</mn></math>，⌈(129 × 128 + 129)/128⌉ = ⌈16,641/128⌉ = 131，131 × 128 = 16,768 行；16,768 × 4,096 B = 68,681,728 B/层；× 21 = 1,442,316,288 B ≈ 1.34 GiB。</p>
+<p>30 GiB = 32,212,254,720 B，扣掉固定开销后剩 30,769,938,432 B，除以 7,304.75 B 约得 421 万个全 token。这个数没有计入请求表、页尾零头和其他固定开销。如果没有显式给 ratio、又满足封顶模式的条件，SWA 那一项要改成按并发算出的固定字节（§3.3），结果要重算。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入计算）</strong>一个 Full + 线性注意力模型，可分给缓存池的剩余显存 60 GiB，每状态槽 48 MiB，使用 extra buffer 并开 overlap，没有显式给 <code>--max-mamba-cache-size</code>，不预留投机状态，不开 host-only 检查点。分别按默认 <var>r</var> = 0.9 和模型覆盖值 <var>r</var> = 0.1，求状态池给出的并发上限，并说明另一侧得到了什么。</p>
+<details><summary>参考答案</summary>
+<p><var>r</var> = 0.9：60 × 0.9/1.9 = 28.42 GiB = 29,103 MiB；⌊29,103/48⌋ − 1 = 606 − 1 = 605；ratio = 3 + 2 = 5，上限 ⌊605/5⌋ = 121。</p>
+<p><var>r</var> = 0.1：60 × 0.1/1.1 = 5.45 GiB = 5,585 MiB；⌊5,585/48⌋ − 1 = 116 − 1 = 115；上限 ⌊115/5⌋ = 23。</p>
+<p>由公式可以推出（未运行验证），其余池分到的显存从 60/1.9 ≈ 31.6 GiB 升到 60/1.1 ≈ 54.5 GiB。小 <var>r</var> 适合长上下文、低并发，大 <var>r</var> 适合短请求、高并发。如果改开 host-only 检查点，ratio 降到 1 + 2 = 3，同一个 <var>K</var> 能支撑的并发多出约 2/3。</p>
+</details>
+</li>
+<li>
+<p><strong>判断对错并说明理由</strong>：(a) 开了 HiCache，HiSparse 请求之间也能复用前缀。(b) DeepSeek V4 在 HiCache 里注册 7 个池，这在任何平台和布局上都成立。(c) 日志里 Mamba 状态池的 “GB” 按 10<sup>9</sup> 计算。(d) SGLang 统一前缀树的核心默认是 Python 实现。</p>
+<details><summary>参考答案</summary>
+<p>四条都错。(a) HiSparse 强制 <code>--disable-radix-cache</code>，与前缀树互斥（§4）。(b) 7 个池只在默认的 CUDA、非 unified、V4 布局下成立；HIP 上 FP4 indexer 会多拆出一个尺度池，unified KV 下两种 C4 状态池消失、开 fp8 时又多出两个 rope 池，V4.1 的低压缩比层带来 c1、c2 及其 indexer（§3.1）。(c) 代码按 <code>1 &lt;&lt; 30</code> 算，是 GiB（§2.2）。(d) 默认是 Rust，本页导语已说明，按条件回退到 Python 的规则见 <a href="implementations/sglang/prefix-cache.html#81-默认选哪棵树哪个树核心">前缀复用 §8.1</a>。</p>
+</details>
+</li>
+<li>
+<p><strong>（分类）</strong>给下面五个部件各判一个生命周期，并说明它在前缀命中时要满足什么：① 全局层的 MLA latent；② 窗口 128 的滑窗层 K/V；③ GDN 层的循环状态；④ DeepSeek V4 的 C128 压缩器状态环；⑤ V3.2 DSA 的 indexer K。</p>
+<details><summary>参考答案</summary>
+<p>① Full：路径上每个节点都要有。② Window：命中点之前累计满 128 个 token 的有效窗口值（按页取整）。③ State：命中节点本身要有状态，并且命中点落在网格上。④ 行为上属于 Request：按请求分配，不进树也不进 HiCache，不参与命中；按 §3.1 的两处源码说明，它在前缀恢复后重建，而 256 的页边界总落在 128 的压缩边界上，回载时用不到它。⑤ 不单独成为一个生命周期，它是 Full 槽的 sidecar，跟随 Full 一起命中、一起备份；复用上一层 top-k 的层根本不存它。</p>
+</details>
+</li>
+</ol>
+
+<h2 id="8-源码证据与验证边界">8. 源码证据与验证边界</h2>
+<p>定位格式为“仓库 短 SHA · 相对仓库根路径:起-止”。性质分三类：实现事实（固定基线源码可直接读出）、推导（由源码组合或由前提与算术得出，未运行验证）、未核（没有取得完整证据）。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>H01</td><td>四种生命周期；同生命周期、同分配单位的部件共用子池；Request 不被前缀树缓存</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv/decl.py:1-57</code></td><td>实现事实</td></tr>
+<tr><td>H02</td><td>家族常量 token/window/state/block；只有 Full/Window/State 映射到家族；<code>TreeSlot</code> 字段与窗口可被加宽</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv/plan.py:151-182</code></td><td>实现事实</td></tr>
+<tr><td>H03</td><td>静态池生成 FULL/SWA/MAMBA 槽；请求表带 C128 sidecar 时追加 block 槽并由 NPU 组件管理；统一内存下按保留时间排序生成槽、可有多个窗口槽</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/static_kv_storage.py:827-850</code>；<code>python/sglang/srt/mem_cache/registry.py:196-205</code>；<code>python/sglang/srt/mem_cache/kv/plan.py:317-376</code></td><td>实现事实</td></tr>
+<tr><td>H04</td><td>前缀共享时保留 <code>ceil_align(max(W, page), page)</code>；窗口外行按 <code>SGLANG_SWA_EVICTION_INTERVAL</code>（默认 128）分批释放，ROCm 某些配置按 forward 计</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv/alloc/demand.py:72-79</code>、<code>python/sglang/srt/mem_cache/kv/alloc/demand.py:254-286</code>；<code>python/sglang/srt/mem_cache/kv/advance.py:82-84</code>；<code>python/sglang/srt/environ.py:790-792</code></td><td>实现事实</td></tr>
+<tr><td>H05</td><td>§1.1 四类部件的字节账</td><td>由 H01–H04 加假设参数算出</td><td>推导</td></tr>
+<tr><td>H06</td><td>状态字节公式、Mamba2 形状、Qwen3-Next 形状注释、conv/SSM dtype 默认值与覆盖顺序</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/configs/mamba_utils.py:63-125</code>、<code>python/sglang/srt/configs/mamba_utils.py:194-243</code>；<code>python/sglang/srt/environ.py:1890-1891</code></td><td>实现事实</td></tr>
+<tr><td>H07</td><td>状态池槽数的三条来源；比例切分与 padding 槽；投机状态联合求解及其条件；<code>mamba_full_memory_ratio</code> 回落 0.9 与帮助文本；模型覆盖 0.1/0.25；日志 “GB” 按 <code>1 &lt;&lt; 30</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv_cache_configurator.py:3609-3728</code>；<code>python/sglang/srt/arg_groups/fields/schedule.py:226-237</code>；<code>python/sglang/srt/arg_groups/model_overrides/inkling.py:43-44</code>；<code>python/sglang/srt/arg_groups/model_overrides/glm5_next.py:20-21</code></td><td>实现事实；“其余归 full KV”为推导</td></tr>
+<tr><td>H08</td><td>ratio 的分支（关基数树 1、host-only 1 或 1 + 追踪槽、基数 3、skip lock 调整、追踪槽数）；并发上限 <code>max_mamba_cache_size // ratio</code> 与日志建议；host-only 要求 HiCache；两个开关默认 False</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv_cache_configurator.py:248-255</code>、<code>python/sglang/srt/mem_cache/kv_cache_configurator.py:359-372</code>、<code>python/sglang/srt/mem_cache/kv_cache_configurator.py:3223-3260</code>、<code>python/sglang/srt/mem_cache/kv_cache_configurator.py:3308-3324</code>；<code>python/sglang/srt/mem_cache/allocation_sizing.py:22-30</code>；<code>python/sglang/srt/environ.py:1899</code>、<code>python/sglang/srt/environ.py:1905</code></td><td>实现事实；§2.3 表中数字为推导</td></tr>
+<tr><td>H09</td><td><code>--mamba-radix-cache-strategy</code> 默认 <code>auto</code> 及可选值</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/exec_.py:579-586</code></td><td>实现事实；<code>auto</code> 的解析结果未核</td></tr>
+<tr><td>H10</td><td><code>max(chunk_size, page_size)</code> 与整除断言；FLA <code>CHUNK_SIZE = 64</code>；网格 lcm；无 extra buffer 时 <code>page_size = 1</code>；分叉深度函数</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/overrides.py:2145-2173</code>；<code>python/sglang/kernels/ops/attention/fla/chunk_delta_h.py:23</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:68-74</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:91-103</code></td><td>实现事实</td></tr>
+<tr><td>H11</td><td>发布级别 2/3 的帮助文本（含“host/storage 接收已发布状态”）；滑窗树每 chunk 发布；每路径状态上限</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/exec_.py:548-570</code>；<code>python/sglang/srt/arg_groups/overrides.py:271-275</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:961-979</code></td><td>实现事实</td></tr>
+<tr><td>H12</td><td>int8 只量化 temporal、conv 保持原生；qdata/scale 形状；尺度 dtype 建议与源一致；默认关闭、默认容量 2 倍</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/mamba_checkpoint_pool.py:15-46</code>、<code>python/sglang/srt/mem_cache/mamba_checkpoint_pool.py:61-114</code>；<code>python/sglang/srt/arg_groups/fields/exec_.py:601-608</code></td><td>实现事实；体积比为推导</td></tr>
+<tr><td>H13</td><td>host-only 命中触发回载；增量分叉状态只走 write-through；host-pool retraction 不支持 Mamba</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:209-227</code>；<code>python/sglang/srt/mem_cache/registry.py:178-182</code></td><td>实现事实</td></tr>
+<tr><td>H14</td><td>KVLayout 表（数据、尺度、对齐单位、页字节公式）；V4 行 584 B 与 576 对齐断言</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/kernels/ops/attention/dsv4/kv_layout.py:1-105</code>；<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:311-336</code></td><td>实现事实；585.0/864 B 为推导</td></tr>
+<tr><td>H15</td><td>布局选择（默认 v4、auto 的 SM 主版本 10 与 gfx950 + aiter_sparse 条件、trtllm/flashmla_mega 覆盖）；V4.1 主布局下比例 1/2 默认 V41_FP4</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:185-245</code>；<code>python/sglang/srt/environ.py:2032</code>、<code>python/sglang/srt/environ.py:2035</code></td><td>实现事实</td></tr>
+<tr><td>H16</td><td>压缩池槽号与页的换算；indexer 字节与页内不做 576 对齐；环长；C4/C4 indexer/C128 状态行宽；C4 状态按 SWA 页寻址；C128 状态按请求</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:64-102</code>、<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:604-649</code>、<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1126-1131</code>、<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1738-1777</code>、<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1933-1954</code>；<code>python/sglang/srt/model_executor/pool_configurator.py:1555-1571</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1678-1683</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1692-1711</code></td><td>实现事实</td></tr>
+<tr><td>H17</td><td>device pool 描述不含请求私有状态，docstring 说明其在前缀恢复后重建；C4 状态仅非 unified 时描述；C128 状态有意不注册 HiCache 及注释理由</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1517-1591</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py:1034-1035</code></td><td>实现事实；“边界无残余”为推导</td></tr>
+<tr><td>H18</td><td>HiCache 池名常量；<code>LogicalHostPool</code> 只管页对齐槽、不存 KV；KV 锚点作为 anchor 注册</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/hicache_storage.py:109-132</code>；<code>python/sglang/srt/mem_cache/memory_pool_host.py:93-117</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py:868-880</code></td><td>实现事实</td></tr>
+<tr><td>H19</td><td>每槽字节按 <code>page_bytes / page_size</code>；SWA 与 C4 状态系数；压缩项系数；封顶模式下比例系数为 0；投机膨胀；C128 状态固定开销公式；online 压缩默认关</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/model_executor/pool_configurator.py:1425-1436</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1532-1587</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1620-1638</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1687-1711</code>；<code>python/sglang/srt/environ.py:2108</code></td><td>实现事实</td></tr>
+<tr><td>H20</td><td>封顶模式的启用条件、请求部分与尾部余量公式、默认尾部数；比例模式默认 0.1 与注释</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/model_executor/pool_configurator.py:1065-1109</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1186-1191</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1488-1530</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1640-1644</code>；<code>python/sglang/srt/arg_groups/model_overrides/deepseek_v4.py:17-20</code></td><td>实现事实</td></tr>
+<tr><td>H21</td><td>V4 页大小 256；配置类默认 43 层、窗口 128；<code>compress_ratios</code> 默认空、来自 checkpoint；压缩器状态 dtype 默认 fp32</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/model_overrides/deepseek_v4.py:17-18</code>；<code>python/sglang/srt/configs/deepseek_v4.py:81</code>、<code>python/sglang/srt/configs/deepseek_v4.py:108-112</code>；<code>python/sglang/srt/environ.py:2110</code></td><td>实现事实</td></tr>
+<tr><td>H22</td><td>§3.3 的 6,875.5 B、2.53 GiB、606,464 槽、17.82 GiB 与盈亏点</td><td>由 H16、H19–H21 加假设算出</td><td>推导；L4/L128 与窗口真实值未核</td></tr>
+<tr><td>H23</td><td>V4.1 的 kv_source 层；每 source 层字节公式；低比例 indexer 强制 FP4</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:105-126</code>、<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:2006-2012</code>；<code>python/sglang/srt/model_executor/pool_configurator.py:1300-1312</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1573-1579</code></td><td>公式为实现事实；356/178/653/326.5 B 为推导；V4.1 典型布局未核</td></tr>
+<tr><td>H24</td><td>比例 2 的待配对状态环；HiCache 不备份、在页边界重建</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1956-1971</code>；<code>python/sglang/srt/model_executor/pool_configurator.py:1713-1726</code>；<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py:660-667</code></td><td>实现事实</td></tr>
+<tr><td>H25</td><td>encoder SWA bounded replay 的语义、默认值与平台；请求窗口替代分页 SWA；此时 SWA 不把关匹配</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/exec_.py:192-196</code>；<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1212-1248</code>；<code>python/sglang/srt/mem_cache/kv_cache_builder.py:412-421</code></td><td>实现事实</td></tr>
+<tr><td>H26</td><td>V4.1 拒绝的特性清单（unified KV、HiSparse、PP、TBO、非 DSpark 投机）；低压缩比与 unified 不兼容的断言</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/deepseek_v4_hook.py:416-436</code>；<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1757</code></td><td>实现事实</td></tr>
+<tr><td>H27</td><td>HiSparse 支持的模型、强制 <code>--disable-radix-cache</code>、投机解码限制、ROCm unified-KV 报错；开关默认 False</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/hisparse_hook.py:26</code>、<code>python/sglang/srt/arg_groups/hisparse_hook.py:114-183</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:88-90</code>；<code>python/sglang/srt/arg_groups/fields/memory.py:308</code></td><td>实现事实</td></tr>
+<tr><td>H28</td><td>HiSparse 默认参数</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/sparsity/factory.py:62-112</code>；<code>python/sglang/srt/mem_cache/sparsity/core/sparse_coordinator.py:54-61</code></td><td>实现事实</td></tr>
+<tr><td>H29</td><td>按 token 换入（<code>page_size=1</code>）；MiniMax M3 先选块</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/hisparse_coordinator.py:1489-1591</code>、<code>python/sglang/srt/managers/hisparse_coordinator.py:1609-1620</code></td><td>实现事实</td></tr>
+<tr><td>H30</td><td>DSV4 下 C4 device 池按 <code>host_to_device_ratio</code> 缩小，indexer 不缩</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/model_executor/pool_configurator.py:1290-1298</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1580-1585</code>、<code>python/sglang/srt/model_executor/pool_configurator.py:1675</code>；<code>python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py:1759-1777</code></td><td>实现事实；5,413 B 为推导</td></tr>
+<tr><td>H31</td><td>DSA latent 行宽；indexer 字节；跳过 top-k 的层不分配 index-K</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/kernels/ops/quantization/dsa_quant_k_cache.py:6-8</code>；<code>python/sglang/srt/mem_cache/memory_pool.py:5432-5452</code>、<code>python/sglang/srt/mem_cache/memory_pool.py:5501-5530</code>；<code>python/sglang/srt/mem_cache/index_key_cache.py:21-57</code></td><td>实现事实；46.9 KiB、68% 为推导</td></tr>
+<tr><td>H32</td><td>DSA 按层分给 CP rank、远端层广播到 scratch、只在 PD prefill 的 prefill-CP 下启用</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/dsa_cache_layer_split.py:15-28</code></td><td>实现事实；1/cp_size 为推导</td></tr>
+<tr><td>H33</td><td>ERNIE 5.5 的 HCA 层与 MLA 层；MLA 层字节式；<code>extra_host_regions</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/ernie55_memory_pool.py:15-23</code>、<code>python/sglang/srt/mem_cache/ernie55_memory_pool.py:48-67</code>、<code>python/sglang/srt/mem_cache/ernie55_memory_pool.py:219-235</code></td><td>实现事实</td></tr>
+<tr><td>H34</td><td>MiniMax M3 主页与 index 页分量、每 16 值 1 字节尺度、128 B 对齐、页大小 128</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/minimax_m3_nvfp4_pool.py:31-74</code></td><td>实现事实；1,224 B、30% 为推导</td></tr>
+<tr><td>H35</td><td>QSA index-K 字节式与 dtype 选项；pending 环 bf16、常驻；index-K 作 INDEXER sidecar</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/qsa_kv_pool.py:1-7</code>、<code>python/sglang/srt/mem_cache/qsa_kv_pool.py:28-95</code></td><td>实现事实；pending 环大小未核</td></tr>
+<tr><td>H36</td><td>PLE 的 short-conv 与 N-gram 两种状态、形状、请求级层号保留值</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/ple_state_pool.py:1-23</code>、<code>python/sglang/srt/mem_cache/ple_state_pool.py:42-93</code>、<code>python/sglang/srt/mem_cache/ple_state_pool.py:146-193</code></td><td>实现事实；是否进前缀缓存未核</td></tr>
+<tr><td>H37</td><td>V3.2/GLM 的 DSA 只有 FULL 槽、indexer 为 sidecar；DSV4 为 FULL + SWA</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv_cache_builder.py:389-394</code>；<code>python/sglang/srt/mem_cache/static_kv_storage.py:827-850</code></td><td>推导</td></tr>
+<tr><td>H38</td><td>vLLM 对 DSV4 各类状态的 spec 与管理器（含 <code>fp8_ds_mla</code> 条件、压缩比 ≤ 1 交给 SWA cache、<code>coff</code> 与 block_size、偏好块大小 256）；spec 对齐字段的含义</td><td>vLLM <code>dadf740edf</code> · <code>vllm/models/deepseek_v4/attention.py:818-884</code>；<code>vllm/models/deepseek_v4/compressor.py:138-193</code>；<code>vllm/v1/attention/backends/mla/sparse_swa.py:76</code>、<code>vllm/v1/attention/backends/mla/sparse_swa.py:120-167</code>；<code>vllm/v1/kv_cache_interface.py:455-538</code></td><td>声明为实现事实；前缀命中时的实际行为未核</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-一个-token-不再只有一行-kv四种生命周期">1. 一个 token 不再只有一行 K/V：四种生命周期</a><a class="level-3" href="#11-算一笔账四类部件各占多少">1.1 算一笔账：四类部件各占多少</a><a class="level-2" href="#2-线性注意力的状态先卡住并发的往往是它">2. 线性注意力的状态：先卡住并发的往往是它</a><a class="level-3" href="#21-一个状态多大">2.1 一个状态多大</a><a class="level-3" href="#22-状态池从剩余显存里切多少">2.2 状态池从剩余显存里切多少</a><a class="level-3" href="#23-一个请求占几个槽">2.3 一个请求占几个槽</a><a class="level-3" href="#24-检查点只能落在网格上">2.4 检查点只能落在网格上</a><a class="level-3" href="#25-可选的-int8-检查点池">2.5 可选的 int8 检查点池</a><a class="level-3" href="#26-与-hicache-和-pd-的交互">2.6 与 HiCache 和 PD 的交互</a><a class="level-2" href="#3-deepseek-v4一个-token-分散在多个池里">3. DeepSeek V4：一个 token 分散在多个池里</a><a class="level-3" href="#31-池清单">3.1 池清单</a><a class="level-3" href="#32-为什么是-585-而不是-584">3.2 为什么是 585 而不是 584</a><a class="level-3" href="#33-每个全-token-摊多少字节">3.3 每个全 token 摊多少字节</a><a class="level-3" href="#34-行格式fp8-与-fp4-布局">3.4 行格式：FP8 与 FP4 布局</a><a class="level-3" href="#35-deepseek-v41同一个池类压缩比可取-1-或-2">3.5 DeepSeek V4.1：同一个池类，压缩比可取 1 或 2</a><a class="level-2" href="#4-hisparse按-token-换入代价是放弃前缀复用">4. HiSparse：按 token 换入，代价是放弃前缀复用</a><a class="level-2" href="#5-其他新形态速览">5. 其他新形态速览</a><a class="level-2" href="#6-与-vllm-的-deepseek-v4-对照">6. 与 vLLM 的 DeepSeek V4 对照</a><a class="level-2" href="#7-练习">7. 练习</a><a class="level-2" href="#8-源码证据与验证边界">8. 源码证据与验证边界</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

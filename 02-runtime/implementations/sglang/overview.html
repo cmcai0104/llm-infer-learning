@@ -38,13 +38,16 @@
 <a href="../../../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../../../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../../../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../../../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../../../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../../../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -230,7 +242,7 @@ GPU KV pool ↔ Host KV pool ↔ 外部存储
 </tbody>
 </table></div>
 <p>第四个线程是 <code>hicache-backup</code>，它只做一件事：把 host 上的页写进 L3。</p>
-<p>这里有两处因果最容易记反，值得单独写出来。第一，<strong>host buffer 是查完才分配的</strong>——不是先占一块再去问 L3 有没有；第二，<strong>"预取完成"不等于"设备可读"</strong>。第 ⑦ 步完成时源码的注释是 "Cache mode has only completed L3 -&gt; L2 here"，可用的跨度要等准入阶段的 load-back 真把它搬上设备才算兑现（<code>mem_cache/unified_radix_cache.py:3152-3157</code>）。本页只给出这条主线；每一步的参数、算例与失败分支在 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 专题</a>展开。</p>
+<p>这里有两处因果最容易记反，值得单独写出来。第一，<strong>host buffer 是查完才分配的</strong>——不是先占一块再去问 L3 有没有；第二，<strong>"预取完成"不等于"设备可读"</strong>。第 ⑦ 步完成时源码的注释是 "Cache mode has only completed L3 -&gt; L2 here"，可用的跨度要等准入阶段的 load-back 真把它搬上设备才算兑现（<code>mem_cache/unified_radix_cache.py:3152-3157</code>）。本页只给出这条主线；每一步的参数、算例与失败分支在 <a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache 专题</a>展开。</p>
 <p>外部后端可以是 Mooncake Store 等。主机缓存通常属于具体实例或其管理范围；把 host cache 配大，不等于自动获得跨机器共享能力。</p>
 <h3 id="预取该等多久">预取该等多久</h3>
 <p>三种停止策略对应三种不同的判定，<strong>默认是 <code>timeout</code></strong>（<code>arg_groups/fields/memory.py:184-190</code>），判定都在 <code>_can_terminate_prefetch</code>（<code>mem_cache/unified_radix_cache.py:2855-2871</code>）：</p>
@@ -280,7 +292,7 @@ GPU KV pool ↔ Host KV pool ↔ 外部存储
 <p>查一次没查到也未必是真没有：高负载下第一次查询可能跑在对应 backup 提交之前。调度侧为此保留了重发，<code>--hicache-storage-prefetch-retry-poll-interval</code> 和 <code>--hicache-storage-prefetch-retry-max-attempts</code> 默认都是 <strong>8</strong>，前者的单位是"真正进入 prefill 调度的 pass 数"，任一设为 0 分别关掉 miss 重试和全部重发（<code>arg_groups/fields/memory.py:195-218</code>）；达到上限后请求带着设备上已有的部分直接准入（<code>managers/scheduler.py:3789-3795</code>）。</p>
 <h3 id="什么时候写到下一层">什么时候写到下一层</h3>
 <p>三种写策略的"热度"没有想象中复杂，它就是<strong>节点上的一个命中计数和一个等于 1 或 2 的阈值</strong>：<code>write_through_threshold = 1 if write_through else 2</code>（<code>mem_cache/unified_radix_cache.py:636-638</code>）。<code>write_through</code> 下一个前缀第一次出现就排写；<code>write_through_selective</code> 要等第二次命中；<code>write_back</code> 干脆不计数，把备份推迟到设备侧淘汰时才触发（<code>mem_cache/unified_radix_cache.py:1153-1157</code>）。计数只对本次请求<strong>新覆盖</strong>的那一段累加，节点分裂时新父节点<strong>继承</strong>计数（<code>mem_cache/unified_cache/unified_tree_core.py:1543-1544</code>、<code>mem_cache/unified_cache/unified_tree_core.py:1643</code>）——后者很重要，否则分叉密集的负载下 selective 永远攒不够两次。</p>
-<p>触发时机也容易写反：backup 不是 insert 当场发出，而是 <strong>write-through 的 D2H ack 落地之后</strong>，对这次 publish 的每一个节点片段分别发（<code>mem_cache/unified_radix_cache.py:2325-2340</code>）。后台写线程 128 key 一批，<strong>任一批失败即停</strong>，partial 成功尚未支持（<code>managers/cache_controller.py:1674-1697</code>）。写回任务仍在使用内存时，不能因为 GPU 缓存想淘汰就直接归还槽位。默认值与各策略的互斥条件见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 专题</a>。</p>
+<p>触发时机也容易写反：backup 不是 insert 当场发出，而是 <strong>write-through 的 D2H ack 落地之后</strong>，对这次 publish 的每一个节点片段分别发（<code>mem_cache/unified_radix_cache.py:2325-2340</code>）。后台写线程 128 key 一批，<strong>任一批失败即停</strong>，partial 成功尚未支持（<code>managers/cache_controller.py:1674-1697</code>）。写回任务仍在使用内存时，不能因为 GPU 缓存想淘汰就直接归还槽位。默认值与各策略的互斥条件见 <a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache 专题</a>。</p>
 
 ---
 <h2 id="5-跨-rank-为什么不能各算各的">5. 跨 rank 为什么不能各算各的</h2>
@@ -371,8 +383,8 @@ SGLang → LMCacheUnifiedRadixCache / MP 集成 → LMCache → 存储后端
 </tr>
 </tbody>
 </table></div>
-<p>选型时先问"我要的是哪一层的能力"：要跨实例共享长前缀、而且已经有高性能网络，走第一条；要研究独立缓存服务与多种存储插件，走第二条。两条路线不能同时开，并且第二条在当前基线还排除投机解码、Attention DP、DCP&gt;1、streaming session 和 PD 分离（<code>arg_groups/kv_cache_hook.py:532-573</code>，九条限制逐项见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#52-当前-sglang-兼容限制">HiCache 专题 §5.2</a>）。选定之后再确认该版本的参数互斥、模型支持、持有者存活和缓存格式。</p>
-<p>PD 场景还可能直接使用 Mooncake Transfer Engine 把 KV 从 Prefill 端送到 Decode 端，这和共享 Store 是不同的数据路径。要注意的是，Decode 实例自己也有三层缓存，它会在接收 Prefill 推来的 KV 之前先查自己的 L1/L2/L3 并<strong>只承诺查得到的那一段</strong>，具体七步见 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html#83-decode-侧怎么复用自己的前缀">HiCache 专题 §8.3</a>。</p>
+<p>选型时先问"我要的是哪一层的能力"：要跨实例共享长前缀、而且已经有高性能网络，走第一条；要研究独立缓存服务与多种存储插件，走第二条。两条路线不能同时开，并且第二条在当前基线还排除投机解码、Attention DP、DCP&gt;1、streaming session 和 PD 分离（<code>arg_groups/kv_cache_hook.py:532-573</code>，九条限制逐项见 <a href="../../../03-kv-cache/implementations/hicache/overview.html#73-enable-lmcache-是另一条路">HiCache 专题 §5.2</a>）。选定之后再确认该版本的参数互斥、模型支持、持有者存活和缓存格式。</p>
+<p>PD 场景还可能直接使用 Mooncake Transfer Engine 把 KV 从 Prefill 端送到 Decode 端，这和共享 Store 是不同的数据路径。要注意的是，Decode 实例自己也有三层缓存，它会在接收 Prefill 推来的 KV 之前先查自己的 L1/L2/L3 并<strong>只承诺查得到的那一段</strong>，具体七步见 <a href="../../../03-kv-cache/implementations/hicache/internals.html#102-decode-侧怎样复用自己的前缀">HiCache 专题 §8.3</a>。</p>
 
 ---
 <h2 id="8-源码与岗位重点">8. 源码与岗位重点</h2>
@@ -415,7 +427,7 @@ SGLang → LMCacheUnifiedRadixCache / MP 集成 → LMCache → 存储后端
 </tr>
 </tbody>
 </table></div>
-<p>推理引擎岗重点读调度和运行时；KV 存储岗重点读缓存构造、预取、加载完成和跨 rank 一致性。对应的<a href="runtime.html">架构教材</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">KV 教材</a>和<a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 专题</a>提供详细展开。</p>
+<p>推理引擎岗重点读调度和运行时；KV 存储岗重点读缓存构造、预取、加载完成和跨 rank 一致性。对应的<a href="runtime.html">架构教材</a>、<a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">KV 教材</a>和<a href="../../../03-kv-cache/implementations/hicache/overview.html">HiCache 专题</a>提供详细展开。</p>
 <h2 id="9-面试自检">9. 面试自检</h2>
 <p>能否解释“前缀树节点存在但 GPU 数据已经不在”的正常情况？能否画出从远端对象到 GPU 可用状态的过程？能否给出等待预取损害 P99 的例子？能否说明页分配与 Radix 管理可以共存？</p>
 <p>回答这些问题，比只说“SGLang 用 RadixAttention，所以更快”更能证明理解。</p>
@@ -457,7 +469,7 @@ SGLang → LMCacheUnifiedRadixCache / MP 集成 → LMCache → 存储后端
 <td>D11–D16</td>
 </tr>
 <tr>
-<td><a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">06：HiCache、Mooncake 与 LMCache</a></td>
+<td><a href="../../../03-kv-cache/implementations/hicache/overview.html">06：HiCache、Mooncake 与 LMCache</a></td>
 <td>分层缓存、共享存储、传输、框架对比、PD 分离与选型</td>
 <td>D15–D23</td>
 </tr>

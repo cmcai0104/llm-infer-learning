@@ -38,13 +38,16 @@
 <a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="model-variants.html" aria-current="page">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
-<a href="implementations/sglang/tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -146,12 +158,14 @@
 <p>作为对比，如果同样的 128 个注意力头用普通 MHA 缓存（K 每头 192 维、V 每头 128 维），每层每 token 是 128 × (192 + 128) × 2 B = 81,920 B，约为 MLA 的 71 倍。这正是 MLA 能支持长上下文的关键原因之一。</p>
 <p><strong>注意</strong>：以上按 BF16 未量化计算；实际部署还可能用 FP8 KV，或有对齐填充。精确数字以所用引擎的 KV 规格为准。</p>
 <h3 id="23-tp-下的特殊之处">2.3 TP 下的特殊之处</h3>
-<p>latent 被所有 head 共用，无法像普通 KV head 那样按 head 切给不同 rank。以 vLLM 学习版本为例，使用 MLA 时每个 GPU 的“KV head 数”按 1 处理，也就是每个 TP rank 都保存完整的 latent。</p>
+<p>latent 被所有 head 共用，无法像普通 KV head 那样按 head 切给不同 rank。以 vLLM 学习版本为例，MLA 层的 KV head 数按 1 处理，并且不允许按 TP 切分。是否复制，取决于有没有开启解码上下文并行（DCP）：</p>
 <ul>
-<li><strong>容量</strong>：增加 TP 不会降低每个 rank 的 KV 占用，这和 GQA 不同。</li>
-<li><strong>存储</strong>：各 rank 的对象内容可能完全相同。理论上可以只存一份、多个 rank 共享读取，节省容量和写流量；是否这样做取决于具体缓存系统的 key 与布局设计，不能默认已经去重。</li>
+<li><strong>DCP = 1（默认）</strong>：每个 TP rank 都保存完整的 latent，增加 TP 不会降低每个 rank 的 KV 占用，这和 GQA 不同。TP8 时 8 个 rank 的内容完全相同。</li>
+<li><strong>DCP &gt; 1</strong>：KV 按 token 在 DCP 各 rank 之间交错分片，每个 rank 约存 1/DCP 的 token，一个块覆盖 block_size × DCP 个 token。要求 TP 能被 DCP 整除；滑窗层和 Mamba 层不支持这种分片。</li>
+<li><strong>存储</strong>：DCP = 1 时各 rank 内容相同，可以只存一份。vLLM 原生 offload 只在以下条件同时满足时存 1 份，否则按 rank 数存多份：纯 MLA；TP &gt; 1 且只有 TP；单机 mp executor；使用共享内存区域（CUDA 非 ROCm 或 XPU）。外部缓存系统是否去重，取决于它自己的 key 与布局设计。</li>
 <li><strong>正确性</strong>：即使内容相同，布局、dtype 和填充也必须一致才能共享。</li>
 </ul>
+<p>DCP 的条件、各 KV dtype 的字节账和 offload 去重的块数算例，见<a href="block-manager.html#9-mla-在-tp-dcp-下存几份">块管理器 §9</a>。</p>
 
 <h2 id="3-滑窗注意力只看最近一段">3. 滑窗注意力：只看最近一段</h2>
 <h3 id="31-白话原理">3.1 白话原理</h3>
@@ -175,11 +189,8 @@
 <h3 id="42-为什么不能分块拼接">4.2 为什么不能分块拼接</h3>
 <p>普通 KV 可以按 chunk 存：chunk 0、chunk 1、chunk 2 拼起来就是前缀的 KV。状态层不行：位置 p 的状态已经“吸收”了之前所有 token，无法由几个 chunk 的部分结果拼出来。要从位置 p 继续，<strong>必须有恰好在 p 处保存的完整状态快照</strong>。</p>
 <h3 id="43-存储上怎么做">4.3 存储上怎么做</h3>
-<ul>
-<li>在 chunk 边界保存状态快照（检查点），命中只能发生在这些边界上。</li>
-<li>快照越密，命中越精细，但存储和写入量越大；快照大小和 token 数无关，适合与注意力层的 KV 分开计算预算。</li>
-<li>混合模型的命中判断要同时满足：注意力层的 KV 前缀完整，并且状态层在同一边界有快照。</li>
-</ul>
+<p>状态只能在边界上存快照（检查点），命中也只能发生在这些边界上。快照越密，命中越细，占用的空间和写入量也越大。快照大小与 token 数无关，所以要和注意力层的 KV 分开做预算。混合模型的命中要求两件事在<strong>同一个节点</strong>上同时成立：注意力层的 KV 前缀完整，状态层恰好在这个边界上有快照。分别看各自能走多深、再取最小值是不够的。</p>
+<p>在 SGLang <code>8f44124e60</code> 里，这几条落成了具体约束：检查点只能落在 <code>lcm(checkpoint_interval, page_size)</code> 的网格上；默认级别 2 下，模型不含滑窗层时只在分叉点和请求结束时发布状态，每条路径最多保留 1 个，含滑窗层时每个 chunk 都发布；默认情况下，状态池从剩余显存里按 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>r</mi><mo>/</mo><mo>(</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo>)</mo></math> 切出（默认 <var>r</var> = 0.9），每个运行中的请求通常占 3 到 5 个状态槽（关闭基数树或只在 host 存检查点时更少），所以状态池的大小会直接压低 <code>max_running_requests</code>。公式、条件分支和算例见 <a href="hybrid-and-new-model-kv.html#2-线性注意力的状态先卡住并发的往往是它">混合模型与新模型的 KV §2</a>，源码行号在该页证据表里；状态层在前缀树里怎样与 Full、滑窗一起折叠命中，见 <a href="implementations/sglang/prefix-cache.html#83-一次-match_prefix-怎样折叠成一个命中长度">SGLang 前缀复用 §8.3</a> 与 <a href="implementations/sglang/prefix-cache.html#93-有状态层时检查点分叉点">§9.3</a>。</p>
 
 <h2 id="5-moe专家不改变-kv">5. MoE：专家不改变 KV</h2>
 <p>MoE 的“专家”在前馈网络（FFN）里，注意力部分不变，所以<strong>每 token 的 KV 大小只取决于注意力结构</strong>，与专家数量无关。例如 DeepSeek-V3 是 MoE 模型，它的 KV 大小由 MLA 决定。</p>

@@ -38,13 +38,16 @@
 <a href="../../capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
 <a href="../../block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
 <a href="../../model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../../hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
 <a href="../vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="prefix-cache.html" aria-current="page">SGLang：KV 原理、分页与前缀复用</a>
-<a href="tiered-cache.html">SGLang：HiCache 分层缓存与 PD 分离</a>
+<a href="tiered-cache.html">HiCache 分层缓存（已迁入）</a>
 <a href="../lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
 <a href="../lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
 <a href="../lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../hicache/internals.html">HiCache：内部机制与源码主线</a>
 </details>
 <details><summary>04 分布式存储</summary>
 <a href="../../../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
@@ -57,6 +60,8 @@
 <a href="../../../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
 <a href="../../../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
 <a href="../../../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../../../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../../../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
 </details>
 <details><summary>05 数据传输</summary>
 <a href="../../../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
@@ -74,15 +79,18 @@
 <a href="../../../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
 <a href="../../../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
 <a href="../../../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../../../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
 </details>
 <details><summary>07 实验与验证</summary>
 <a href="../../../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
 <a href="../../../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../../../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
 <a href="../../../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
 <a href="../../../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
 <a href="../../../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
 <a href="../../../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
 <a href="../../../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../../../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
 </details>
 <details><summary>08 专家能力与面试</summary>
 <a href="../../../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
@@ -104,6 +112,10 @@
 <a href="../../../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
 <a href="../../../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
 <a href="../../../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../../../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../../../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../../../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../../../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
 <a href="../../../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
 <a href="../../../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
 <a href="../../../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
@@ -117,7 +129,7 @@
 </nav></aside>
 <main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
 <article><h1 id="kv-cache原理容量分页前缀复用与正确性">SGLang：KV 原理、分页与前缀复用</h1>
-<p><a href="../../../02-runtime/implementations/sglang/overview.html">返回导航</a> · <a href="tiered-cache.html">分层缓存与框架专题</a></p>
+<p><a href="../../../02-runtime/implementations/sglang/overview.html">返回导航</a> · <a href="../hicache/overview.html">HiCache 概览</a></p>
 <h2 id="1-kv-cache-保存什么">1. KV Cache 保存什么</h2>
 <p>在标准因果自回归模型中，KV Cache 保存历史 token 在各层产生的 Key 和 Value。新增后续 token 不会改变历史位置已经计算的 K/V，因此可以复用。</p>
 <p>新 token 的 Query 读取历史 K/V；历史 Query 通常不再用于未来步骤，因此通常无需缓存。</p>
@@ -797,7 +809,7 @@ R1 的行指向 1..8，全在树里，不额外占用
 <tr>
 <td>3</td>
 <td>目标数据完整就绪前不能被当作有效缓存消费</td>
-<td>host 行在 ack 之前节点不算 <code>backuped</code>，FULL validator 读的正是 <code>node.backuped</code>；回载侧用 <code>layer_done_counter</code> 逐层放行（<code>mem_cache/unified_cache/components/full.py:121-123</code>、<code>managers/cache_controller.py:1239-1262</code>）</td>
+<td>写穿时，节点在 D2H <strong>入队</strong>的同一时刻就由 <code>commit_backup</code> 写上 <code>host_value</code>，变成 <code>backuped</code>，不等 ack（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2223-2228</code>；<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:3027-3051</code>）。挡住“读到写了一半的 host 行”的是另外几道机制：非 <code>write_back</code> 下节点同时被 <code>inc_lock_ref</code> 钉在设备上，带锁节点不进入 D-leaf 集合（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2229-2231</code>；<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:2655-2671</code>）；两种策略下本次覆盖的节点都打上 <code>write_through_pending_id</code>，<code>evict_device_leaf</code> 和 <code>_demote</code> 都断言它为空，所以节点在 ack 之前不能被降级为 host-only（<code>:2082-2084</code>、<code>:2387-2391</code>），它的 host 副本也要到 ack 时才登记为可回收的重复副本（<code>:1790-1807</code>、<code>:3202-3214</code>）；写 L3 只在 <code>_finish_write_through_ack</code> 之后发起（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2325-2340</code>）；<code>write_back</code> 在淘汰时先同步等 D2H 完成再降级（<code>:1344-1353</code>、<code>:1401-1423</code>）。回载侧用 <code>layer_done_counter</code> 逐层放行（<code>python/sglang/srt/managers/cache_controller.py:1235-1262</code>）。由此可以推出（未运行验证）：ack 之前不存在从这份 host 行读数据的路径。时序见 <a href="../hicache/internals.html#52-写穿时序入队即-backuped">HiCache 内部机制 §5.2</a></td>
 </tr>
 <tr>
 <td>4</td>
@@ -933,65 +945,170 @@ child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-
 <p>有两种失效模式值得分开记。<strong>报错</strong>：rank 的分片不能平铺声明的网格时直接抛异常，注释说明理由是“写出去的对象读者无法重组，而症状会是静默的错误 KV，不是未命中”；<code>start_layer</code> 不在 <code>layer_partition</code> 的整数倍上、或非最后一个 PP stage 的层范围不对齐，也都是报错（<code>mem_cache/hicache_key_scheme.py:231-232, 335-359</code>）。<strong>静默低效</strong>：不设 <code>--hicache-storage-head-partition</code> 时，命名空间会退化成“本 rank 自己的 head 数”，功能正确但只能和同样 attn-TP 规模的部署共享——源码为此专门打了 warning，并指出“没有别的地方会报告这件事，症状就是对着一个有数据的存储 0% 命中”（<code>mem_cache/hicache_key_scheme.py:307-321</code>）。还有一个会直接拒绝的边界：每 rank 只有 1 个 KV head 且 attn-TP &gt; 1 时无法区分“分片”与“复制”，必须显式给出 head 划分（<code>mem_cache/hicache_key_scheme.py:296-306</code>）。</p>
 <p>所以结论不是“开了 unified 就能跨拓扑共享”，而是：<strong>共享域内必须先就 <code>head_group</code> 与 <code>layer_partition</code> 达成一致，它们是命名空间身份而不是本地调优旋钮</strong>；默认按本地 shard 推导出的配置，等于只和自己的拓扑共享。命名空间隔离也不等于访问控制，生产系统还需要服务认证、权限、配额和网络隔离。</p>
 <p><a href="https://github.com/sgl-project/sglang/blob/8f44124e6010351daffbd5c1d1754b3fa05d2c6c/python/sglang/srt/mem_cache/hicache_key_scheme.py"><code>mem_cache/hicache_key_scheme.py</code></a>（源码基线 SGLang <code>8f44124e60</code>）。</p>
-<h2 id="8-gqamlaswa-与-ssm">8. GQA、MLA、SWA 与 SSM</h2>
+<h2 id="8-混合模型的前缀树选哪棵树命中怎样折叠">8. 混合模型的前缀树：选哪棵树，命中怎样折叠</h2>
+<p>§5 的演练只有一个池：节点有值就能命中，没值就停。混合模型的一个节点上同时挂着 Full、滑窗、状态等几类数据，各自的有效条件不同，“这个前缀能不能用”就变成了几类条件能否同时成立。各类模型每层存什么，见 <a href="../../model-variants.html">复杂模型与 KV 存储</a>和 <a href="../../hybrid-and-new-model-kv.html#1-一个-token-不再只有一行-kv四种生命周期">混合模型与新模型的 KV §1</a>；运行时在哪几处调用这棵树，见 <a href="../../../02-runtime/implementations/sglang/runtime.html#7-unified-cache-的结构">运行时 §7</a>。本节和 §9 只讲树本身多出来的规则。行号指向 Python 参考实现；线上默认跑的是 Rust 树核心，两者是否逐行等价未核。源码路径都相对 SGLang 仓库根，基线 <code>8f44124e60</code>。</p>
+
+<h3 id="81-默认选哪棵树哪个树核心">8.1 默认选哪棵树、哪个树核心</h3>
+<p>读源码会看到好几个类名。它们都继承抽象基类 <code>BasePrefixCache</code>，但默认实现只有 <code>UnifiedRadixCache</code>，HiCache 也挂在它上面；LMCache 有自己的子类 <code>LMCacheUnifiedRadixCache</code>。旧的单池树 <code>RadixCache</code> 在基线里只有两个子类：<code>PureSWARadixCache</code> 和 <code>FlexKVRadixCache</code>（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:221</code>、<code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py:47</code>、<code>python/sglang/srt/mem_cache/radix_cache.py:282</code>、<code>python/sglang/srt/mem_cache/pure_swa_radix_cache.py:14</code>、<code>python/sglang/srt/mem_cache/storage/flexkv/flexkv_radix_cache.py:74</code>）。<code>python/sglang/srt/mem_cache/hybrid_cache/</code> 目录里只有 HiCache 控制器和池装配相关的四个文件，没有树。外部文章提到的 <code>mamba_radix_cache.py</code>、<code>swa_radix_cache.py</code>、<code>hiradix_cache.py</code>，在基线的 <code>python/</code> 目录下检索不到。</p>
+<p><code>create_tree_cache</code> 先看 <code>--radix-cache-backend</code>（默认 None）是否指向一个已注册的后端；没有就走内置选树链 <code>default_radix_cache_factory</code>，按下面的顺序判断（<code>python/sglang/srt/mem_cache/registry.py:84-152</code>、<code>python/sglang/srt/mem_cache/registry.py:250-265</code>）：</p>
+<ol>
+<li>关闭了基数树：纯滑窗模型、且 PD decode 端没用 <code>host_pool</code> retraction 时，用 <code>PureSWARadixCache</code>；否则仍走 <code>create_unified_radix_cache</code>，此时不缓存任何前缀。</li>
+<li><code>enable_lmcache</code>：用 <code>LMCacheUnifiedRadixCache</code>。</li>
+<li><code>enable_unified_cache_external_linker</code>：用统一树加外部 linker。</li>
+<li>纯滑窗（<code>is_hybrid_swa</code> 且 <code>full_tokens_per_layer == 0</code>）：用 <code>PureSWARadixCache</code>。</li>
+<li><code>enable_flexkv</code>：用 FlexKV。</li>
+<li>其余情况：<code>create_unified_radix_cache</code>。</li>
+</ol>
+<p>构造完还有一组校验（<code>python/sglang/srt/mem_cache/registry.py:267-325</code>）：buffer_only、session 感知缓存、tlru 和流式会话都要求实际建出的是 <code>UnifiedRadixCache</code>；模型有状态层时要求 <code>cache.supports_mamba()</code>，报错信息说明状态只在 <code>UnifiedRadixCache</code> 中实现；分片的 CP KV 布局要求关闭基数缓存。</p>
+<p>统一树内部还要再选一次<em>树核心</em>，即维护逻辑树、计数器和淘汰候选的那部分。环境变量 <code>SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND</code> 默认是 <code>rust</code>（<code>python/sglang/srt/environ.py:803</code>）。以下任一情况成立时回退到 Python：session 感知缓存、多个窗口槽、原生核心不认识的槽位家族（如 block）、自定义组件（NPU 的 C128 sidecar 与 MLX 的状态组件都属于这一类）、非 Linux、PyTorch 版本超出支持范围、设备不是 cpu/cuda、没有 Rust 扩展或工具链（<code>python/sglang/srt/mem_cache/unified_cache/tree_core_registry.py:68-153</code>、<code>python/sglang/srt/mem_cache/registry.py:196-215</code>）。把几种典型配置代进去：</p>
 <div class="table-scroll"><table>
-<thead>
-<tr>
-<th>类型</th>
-<th>缓存特征</th>
-<th>容量与正确性注意事项</th>
-</tr>
-</thead>
+<thead><tr><th>配置（假设，Linux + CUDA）</th><th>选树链落点</th><th>树槽</th><th>树核心</th></tr></thead>
 <tbody>
-<tr>
-<td>MHA</td>
-<td>多组 K/V heads</td>
-<td>根据实际 KV heads 计算</td>
-</tr>
-<tr>
-<td>GQA</td>
-<td>多个 Query heads 共享较少 KV heads</td>
-<td>不要用 Query head 数估算 KV</td>
-</tr>
-<tr>
-<td>MQA</td>
-<td>更少 KV heads</td>
-<td>仍需考虑实现中的复制</td>
-</tr>
-<tr>
-<td>MLA</td>
-<td>压缩 latent 与位置相关状态等</td>
-<td>按实际 pool 的 shape 和 dtype 计算</td>
-</tr>
-<tr>
-<td>SWA</td>
-<td>相应层只需窗口范围内历史</td>
-<td>混合模型中的 Full 层仍可能需要完整历史</td>
-</tr>
-<tr>
-<td>Mamba/SSM</td>
-<td>递归状态、checkpoint、分支 COW</td>
-<td>不等同于普通逐 token KV</td>
-</tr>
-<tr>
-<td>混合模型</td>
-<td>多类状态共同决定可恢复前缀</td>
-<td>不能只看 Full KV 命中长度</td>
-</tr>
-</tbody>
-</table></div>
-<p>MLA 的具体缓存取决于模型与 backend；不能普遍把它写成某个固定压缩比例。</p>
-<p>Mamba/SSM 的状态通常不以 Full Attention 同样的方式随序列增长，但前缀分支、检查点和并发会增加所需状态数量。</p>
-<h2 id="9-unified-cache-的多组件语义">9. Unified Cache 的多组件语义</h2>
-<p>当前实现把 Full、SWA、Mamba 等抽象为组件：</p>
+<tr><td>Full + 线性注意力的混合模型，默认参数</td><td>第 6 步，<code>UnifiedRadixCache</code></td><td>FULL + MAMBA</td><td>Rust</td></tr>
+<tr><td>同上，加 <code>--enable-session-radix-cache</code></td><td>同上</td><td>同上</td><td>Python（session 感知缓存回退）</td></tr>
+<tr><td>滑窗层与全局层交替的模型</td><td>第 6 步</td><td>FULL + SWA</td><td>Rust</td></tr>
+<tr><td>所有层都是滑窗</td><td>第 4 步，<code>PureSWARadixCache</code></td><td>不经统一树的槽机制</td><td>不适用</td></tr>
+<tr><td>开 <code>--enable-unified-memory</code>，模型声明了两个不同窗口</td><td>第 6 步</td><td>FULL + 两个 window 槽</td><td>Python（多个窗口槽回退）</td></tr>
+</tbody></table></div>
+
+<h3 id="82-槽位从存储声明里来">8.2 槽位从存储声明里来</h3>
+<p>树里有哪些组件不再按模型硬编码。<code>create_unified_radix_cache</code> 通过 <code>kv_storage_of(...).tree_slots()</code> 让存储声明 <code>TreeSlot</code>（<code>python/sglang/srt/mem_cache/registry.py:171-207</code>）。静态池的规则是：总有 <code>FULL</code>（token 家族）；有滑窗再加 <code>SWA</code>（window 家族，带 <code>window</code>）；有循环状态再加 <code>MAMBA</code>（state 家族，带 <code>checkpoint_interval</code>，其值来自 <code>mamba_cache_chunk_size()</code>，即 <code>max(chunk_size, page_size)</code>）（<code>python/sglang/srt/mem_cache/static_kv_storage.py:827-850</code>、<code>python/sglang/srt/mem_cache/registry.py:155-168</code>、<code>python/sglang/srt/arg_groups/overrides.py:2145-2173</code>）。请求表带 C128 sidecar 时（NPU 上的 DeepSeek V4），会再追加一个 block 家族槽（<code>python/sglang/srt/mem_cache/registry.py:196-205</code>）。统一内存池下，槽由 <code>KVStoragePlan.tree_slots</code> 生成，顺序按 <code>drive_order</code>（保留时间从长到短：先 owner，再按窗口从大到小，最后是状态），可以有多个窗口槽（<code>python/sglang/srt/mem_cache/kv/plan.py:317-376</code>）。</p>
+<p><code>COMPONENT_REGISTRY</code> 按家族实例化组件：token → <code>FullComponent</code>，window → <code>SWAComponent</code>，state → <code>MambaComponent</code>（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:176-180</code>）。<code>ComponentType</code> 有四个固定 id：FULL = 0、SWA = 1、MAMBA = 2、C128 = 3，其他槽名在第一次出现时分配下一个空闲 id（<code>python/sglang/srt/mem_cache/unified_cache/component_type.py:20-100</code>）。例：DeepSeek V4 在 CUDA 上的槽是 FULL + SWA，它的压缩 KV 和 indexer 都是 Full 的 sidecar，不是独立组件；V3.2/GLM 的 DSA 由同一规则可以推出只有 FULL 槽（未运行验证，<code>python/sglang/srt/mem_cache/kv_cache_builder.py:389-394</code>）。</p>
+
+<h3 id="83-一次-match_prefix-怎样折叠成一个命中长度">8.3 一次 match_prefix 怎样折叠成一个命中长度</h3>
+<p><code>match_prefix</code> 先把 key 转成 bigram 视图（EAGLE 模式下）并按页对齐，然后沿 children 往下走：遇到“已逐出且没有备份”的节点就停，部分匹配时分裂节点。每到一个节点，对<strong>所有</strong>组件的校验器求值，全部为真才把它记为 <code>best_match_node</code>。<code>full_kv_hit_length</code> 累计 Full 实际走过的长度，不受其他组件约束（<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:993-1091</code>）。三类校验器的规则：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>组件</th><th>节点被接受的条件</th><th>出处</th></tr></thead>
+<tbody>
+<tr><td>Full</td><td><code>value is not None</code>；开 HiCache 时 <code>or backuped</code></td><td><code>python/sglang/srt/mem_cache/unified_cache/components/full.py:112-123</code></td></tr>
+<tr><td>SWA</td><td>维护累计长度 <code>state["len"]</code>：遇到无窗口值的节点清零，否则加上 <code>len(node.key)</code>，累计 ≥ <code>sliding_window_size</code> 才接受；<code>gates_prefix_match</code> 为假（请求级窗口环）时不卡匹配</td><td><code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:312-332</code></td></tr>
+<tr><td>Mamba</td><td>节点本身有 device 状态，或有 host 状态</td><td><code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:184-198</code></td></tr>
+</tbody></table></div>
+<p>SWA 的累计规则以及初值为无穷大的含义，见 <a href="../../../02-runtime/implementations/sglang/runtime.html#73-命中折叠沿路径逐节点取交集">运行时 §7.3</a>；那里还有一个只看 SWA 怎样拒绝浅节点的算例（<a href="../../../02-runtime/implementations/sglang/runtime.html#74-一个可手推的折叠算例">§7.4</a>）。下面换一个三类组件互相卡住的例子，说明“逐节点取交集”和“各组件命中长度取最小值”不是一回事。</p>
+<p>假设：Full + SWA + Mamba，<code>page_size = 1</code>，窗口 <var>W</var> = 8，检查点网格 8，不开 HiCache。路径上三个节点：A 覆盖 token 1–8，B 覆盖 9–16，C 覆盖 17–20，Full 值都在。SWA 值只剩 B、C（窗口数据总是路径上的一段后缀）。状态只在 A（深度 8）上有：B 在深度 16 的检查点已被 Mamba 自己的 LRU 收走，C 的深度 20 不在网格上。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>节点</th><th>Full</th><th>SWA 累计 / 判定</th><th>Mamba</th><th>全部为真？</th></tr></thead>
+<tbody>
+<tr><td>A（深度 8）</td><td>真</td><td>无值，累计归 0 → 假</td><td>真</td><td>否</td></tr>
+<tr><td>B（深度 16）</td><td>真</td><td>0 + 8 = 8 ≥ 8 → 真</td><td>假</td><td>否</td></tr>
+<tr><td>C（深度 20）</td><td>真</td><td>8 + 4 = 12 ≥ 8 → 真</td><td>假</td><td>否</td></tr>
+</tbody></table></div>
+<p>结果：<code>best_match_node</code> 停在根，<code>device_prefix_len = 0</code>，<code>full_kv_hit_length = 20</code>。分开看，Full 能用到 20，SWA 单独看能用到 20（最深的被接受节点是 C），Mamba 单独看能用到 8，三者的最小值是 8。可实际上一个 token 也用不上，因为能被 Mamba 接受的唯一节点 A 恰好被 SWA 拒绝。这就是逐节点取交集的含义：命中点必须是某一个节点同时满足所有组件，而不是各组件分别走到一个深度再取最小值。</p>
+<p>后处理依次做三件事（<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:1160-1224</code>）：除 Full 外的组件在 MATCH_END 刷新各自的 LRU；从 <code>best_match</code> 往上更新 <code>last_access_time</code>；各组件的 <code>finalize_match_result_in_tree_core</code> 计算 host 命中和分叉点。本例中 Mamba 的分叉点是 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mn>20</mn><mo>/</mo><mn>8</mn><mo>⌋</mo><mo>×</mo><mn>8</mn><mo>=</mo><mn>16</mn></math>（§9.3）。树核心返回后，cache 层再调用各组件的 <code>finalize_match_result_in_cache</code>。Mamba 组件在这一步做写时复制（COW）：给请求取一个自己的状态槽，并把 <code>best_match_node</code> 上的状态记为复制源，因为请求接下来会就地改写状态，不能改写树里共享的那份（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:709-713</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:229-265</code>）。本例命中点是根，没有复制源，请求从零状态算起。开 HiCache 时还会再跑一套只看 device 的校验器，得到 <code>best_match_device_node</code>（<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:1028-1056</code>），差别见 <a href="../../../02-runtime/implementations/sglang/runtime.html#75-开了-hicache-之后有哪些不同以及一个已知限制">运行时 §7.5</a>。</p>
+
+<h2 id="9-分叉点窗口锁与级联淘汰">9. 分叉点、窗口锁与级联淘汰</h2>
+
+<h3 id="91-分叉点把窗口钉在共享前缀的末尾">9.1 分叉点：把窗口钉在共享前缀的末尾</h3>
+<p>§8.3 的例子里，Full 明明在 GPU 上命中了 20 个 token，请求却要从头算。只要共享前缀的末尾没有一个完整窗口，这种情况在滑窗模型里就很常见：上一个请求的窗口留在它自己的私有后缀里，往回走到分叉处时，那一段的窗口值早已释放。代码的对策是把“Full 走得到、其他组件接不住”的那个位置记下来，称为<em>分叉点</em>；下一次把这个请求写进树时，有意截断在分叉点，让树里出现一个以分叉点结尾、带完整窗口的节点。之后从同一处分叉的请求就能直接命中。</p>
+<p>匹配侧（<code>SWAComponent.finalize_match_result_in_tree_core</code>，<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:334-379</code>）取 <code>swa_boundary_len = device_prefix_len + host_hit_length</code>，再把 Full 命中长度向下按页对齐：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <mtext>swa_branching_seqlen</mtext><mo>=</mo>
+  <mrow><mo>{</mo><mtable columnalign="left left">
+    <mtr><mtd><mrow><mo>⌊</mo><mfrac><mtext>full_kv_hit_length</mtext><mi>P</mi></mfrac><mo>⌋</mo></mrow><mo>×</mo><mi>P</mi></mtd><mtd><mtext>若它大于 swa_boundary_len</mtext></mtd></mtr>
+    <mtr><mtd><mtext>None</mtext></mtd><mtd><mtext>否则</mtext></mtd></mtr>
+  </mtable></mrow>
+</math>
+</div>
+<p>其中 <var>P</var> 是页大小。这里没有“共享长度至少一个窗口”的门槛：共享前缀短于一个窗口、而那一段的窗口值已成墓碑时，同样会设分叉点。随后的数据流是：</p>
+<ol>
+<li><code>python/sglang/srt/mem_cache/common.py:226</code> 把它挂到请求上：<code>req.swa_branching_seqlen = match_result.swa_branching_seqlen</code>。</li>
+<li>请求被写进树时（<code>checkpoint_into_tree</code>，<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1596-1782</code>），每个组件先通过 <code>prepare_for_caching_req</code> 报一个插入长度，取最小值。SWA 组件先按各窗口子池写入请求已释放到的位置；模型有 Mamba 槽时直接返回，交给 Mamba 决定（循环状态必须挂在精确的前缀上）；分叉点为 None 或不超过 <code>cache_protected_len</code> 时也不干预；否则返回 <code>branching_seqlen + is_eagle</code>（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:1006-1035</code>）。</li>
+<li>请求未结束且 <code>SGLANG_OPT_UNIFIED_CACHE_FREE_OUT_OF_WINDOW_SLOTS</code> 打开（默认 True，<code>python/sglang/srt/environ.py:790</code>）时，先释放窗口外的槽，再插入。传入的位置是 <code>len(radix_key) − 1</code>，其中 <code>radix_key</code> 是截断后、按页对齐之前的 key。源码注释说明了这个顺序的用意：释放边界必须落在插入停止处，否则新叶留下的有效窗口不足一个，插入后的匹配仍会拒绝它（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1636-1664</code>）。</li>
+<li>插入时记录回执 <code>swa_branch_inserted = len(key) &gt;= branching_seqlen</code>。已有节点上窗口值是墓碑的部分，如果落在请求仍保留的窗口内，就用请求的新槽补回；落在释放边界之前的部分仍是墓碑；跨越边界的节点由 <code>_clip_to_window</code> 按页切开（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:392-504</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:552-582</code>）。</li>
+<li>插入后，<code>cleanup_after_caching_req</code> 在回执为真时清掉请求上的分叉点，以后再写进树就不再截断；请求未结束时还会再按 <code>forward_key_len − 1</code> 释放一次窗口外的槽（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:1059-1077</code>）。另有一条不插入树的路径 <code>advance_unpublished_req</code>，它先在分叉点做一次 <code>checkpoint</code> 再推进（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1784-1827</code>）。</li>
+</ol>
+<p>第 3 步的释放边界是这样算的（<code>python/sglang/srt/mem_cache/kv/advance.py:82-114</code>、<code>python/sglang/srt/mem_cache/kv/alloc/demand.py:72-79</code>），<var>p</var> 是传入的位置，即 <code>len(radix_key) − 1</code>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+  <msub><mi>W</mi><mtext>keep</mtext></msub><mo>=</mo><mrow><mo>⌈</mo><mfrac><mrow><mo>max</mo><mo>(</mo><mi>W</mi><mo>,</mo><mi>P</mi><mo>)</mo></mrow><mi>P</mi></mfrac><mo>⌉</mo></mrow><mo>×</mo><mi>P</mi>
+  <mo>,</mo><mspace width="1em"/>
+  <msub><mi>e</mi><mtext>new</mtext></msub><mo>=</mo><mrow><mo>⌊</mo><mfrac><mrow><mo>max</mo><mo>(</mo><msub><mi>e</mi><mtext>old</mtext></msub><mo>,</mo><mspace width="0.2em"/><mi>p</mi><mo>−</mo><msub><mi>W</mi><mtext>keep</mtext></msub><mo>)</mo></mrow><mi>P</mi></mfrac><mo>⌋</mo></mrow><mo>×</mo><mi>P</mi>
+</math>
+</div>
+<p>减 1 的效果是：截断长度正好是整页时，释放边界会再往前退一页，留给新叶的有效窗口比一个窗口多出一页。有 Mamba 检查点时，<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>p</mi><mo>−</mo><msub><mi>W</mi><mtext>keep</mtext></msub></math> 还会被 <code>retain_floor</code> 压低，以保住最近一个检查点之后的窗口（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4648-4660</code>）；<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>p</mi><mo>−</mo><mi>W</mi><mo>&lt;</mo><msub><mi>e</mi><mtext>old</mtext></msub><mo>+</mo><mtext>interval</mtext></math> 时本次不释放。解码期的分批释放由 <code>SGLANG_SWA_EVICTION_INTERVAL</code>（默认 128，<code>python/sglang/srt/environ.py:792</code>）控制。另有一条源码自述的限制：SWA 的 host 命中可能超过一个窗口，与调度预算不一致（代码 TODO，见运行时 §7.5）。</p>
+
+<h3 id="92-三个请求走一遍">9.2 三个请求走一遍</h3>
+<p>假设：单窗口的 Full + SWA 模型，没有 Mamba，不开 HiCache；<code>page_size = 64</code>，<var>W</var> = 4,096，出窗释放开关保持默认。三个请求共享一段 8,192 token（128 页）的前缀 S，各自的问题不同。以下结果由源码可以推出（未运行验证）。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>步骤</th><th>树上的路径（区间为 token 位置）</th><th>匹配结果</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>A 结束入树。A 的 prompt 加输出共 9,984 token；假设入树时它的窗口已释放到 ⌊(9,984 − 4,096)/64⌋ × 64 = 5,888</td><td>N1 [0, 5,888)：Full 有，SWA 墓碑；N2 [5,888, 9,984)：Full、SWA 都有</td><td>—</td><td>窗口值只留在 A 的末尾一段</td></tr>
+<tr><td>B = S + 1,000 token 的问题，匹配</td><td>匹配在 8,192 处分开，N2 被劈成 N2a [5,888, 8,192) 和 N2b [8,192, 9,984)</td><td>N1：SWA 归 0 → 拒；N2a：0 + 2,304 = 2,304 &lt; 4,096 → 拒。<code>device_prefix_len = 0</code>，<code>full_kv_hit_length = 8,192</code>，<code>swa_branching_seqlen = 8,192</code></td><td>共享段上只有 2,304 个 token 的窗口，不够一个窗口；B 要全部重算</td></tr>
+<tr><td>B prefill 后写进树</td><td>插入长度截到 8,192。先按 <var>p</var> = 8,192 − 1 = 8,191 释放到 ⌊(8,191 − 4,096)/64⌋ × 64 = 4,032；N1 在 4,032 处切成 N1a [0, 4,032)（仍为墓碑）和 N1b [4,032, 5,888)（用 B 的新槽补回 1,856 个 token 的窗口）；N2a 原本就有窗口，B 的那份作为重复释放</td><td>回执为真，B 上的分叉点被清掉</td><td>为了让同一节点上的 Full 值与窗口值成对，N1b 的 Full 值在未被锁住时也换成 B 的新槽，旧槽释放（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:431-443</code>）</td></tr>
+<tr><td>C = S + 另一个问题，匹配</td><td>N1a、N1b、N2a</td><td>N1a：归 0 → 拒；N1b：1,856 → 拒；N2a：1,856 + 2,304 = 4,160 ≥ 4,096 → 接受。<code>device_prefix_len = 8,192</code>，分叉点 None</td><td>C 省下 8,192 个 token 的 prefill</td></tr>
+</tbody></table></div>
+<p>为什么一定要截断到分叉点？做一个反事实推算：如果 B 不截断，按自己的 9,192 token 写进树，传入的位置是 9,191，释放边界变成 ⌊(9,191 − 4,096)/64⌋ × 64 = 79 × 64 = 5,056，只能补回 [5,056, 5,888) 这 832 个 token。C 走到 8,192 时只累计到 832 + 2,304 = 3,136 &lt; 4,096，仍然被拒。窗口必须恰好结束在分叉处，后来的请求才接得住，这就是“钉在分叉点”的意思。</p>
+<p>收益的形状也能从这里推出来：第一个从某处分叉的请求（B）付全价，顺手把窗口钉好；之后的请求按共享长度省下 prefill。所以“长共享前缀加短私有后缀”的负载最受益。共享前缀短于一个窗口时机制同样成立：截断写入时 <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>p</mi><mo>−</mo><mi>W</mi><mo>&lt;</mo><mn>0</mn></math>，不发生释放，整段共享前缀的窗口都被补回；后来的请求从根起没有遇到缺口，SWA 累计保持初值无穷大，于是直接命中。具体命中率能提高多少取决于负载，本页不引用任何收益数字。</p>
+
+<h3 id="93-有状态层时检查点分叉点">9.3 有状态层时：检查点分叉点</h3>
+<p>Mamba 组件用同样的思路，只是对齐单位换成检查点网格 <var>G</var> = <code>lcm(checkpoint_interval, page_size)</code>：<code>mamba_branching_seqlen = ⌊full_kv_hit_length / G⌋ × G</code>，大于 Mamba 边界（<code>device_prefix_len + host_hit_length</code>）时才设置（<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:68-74</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:101-103</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:200-227</code>）。例：页大小 64，模型的状态分块 256，则 <code>checkpoint_interval = max(256, 64) = 256</code>，<var>G</var> = 256；Full 命中 1,600 时，分叉点是 ⌊1,600/256⌋ × 256 = 1,536。</p>
+<p>模型同时有滑窗层和状态层时，SWA 不改写插入长度，交给 Mamba 决定，因为状态必须挂在精确的前缀上（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:1019-1022</code>）。默认发布级别 2 下，未结束的请求只在分叉点发布状态；但只要模型里有滑窗层，每个 chunk 都发布，因为 prefill 只能释放树已取走的检查点之前的窗口行（<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:961-979</code>）。新分叉状态的增量持久化目前只走 write-through，write-back 下这份只在 device 上的状态可能被淘汰（<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:211-215</code>）。状态怎样恰好在分叉点被截下（追踪缓冲与分块边界的配合）本页没有展开；状态池对并发的影响见 <a href="../../hybrid-and-new-model-kv.html#24-检查点只能落在网格上">混合模型与新模型的 KV §2</a>。</p>
+
+<h3 id="94-锁full-锁到根swa-只锁一个窗口">9.4 锁：Full 锁到根，SWA 只锁一个窗口</h3>
+<p>§5.6 的单池锁是“从节点锁到根”。多组件时这样做太浪费：SWA 只需要命中点往回一个窗口的数据，其余祖先上的窗口值即使被收走，也不影响这个请求。所以各组件锁的范围不同：</p>
 <ul>
-<li>共享逻辑前缀树。</li>
-<li>各组件保存自己的物理状态和锁引用。</li>
-<li>匹配必须满足相关组件有效性。</li>
-<li>物理恢复可能涉及 COW。</li>
-<li>淘汰可能触发跨组件级联，以保持可恢复状态一致。</li>
+<li>Full：从节点一直锁到根。开 HiCache 时，底部已逐出的那一段只加计数，不改可淘汰/受保护的账本（<code>python/sglang/srt/mem_cache/unified_cache/components/full.py:295-342</code>）。</li>
+<li>SWA：从节点往根方向，按 <code>len(node.key)</code> 累计（墓碑也计入），覆盖满一个窗口就停，并在边界节点上打一个 uuid；释放时沿同一段走到这个 uuid 为止。请求的 decode 位置越过滑窗后，<code>release_window_lock</code> 提前释放这一段窗口锁，Full 锁保留，以继续保护请求的前缀（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:856-1004</code>）。</li>
+<li>Mamba：只锁节点本身的状态，不往祖先走（<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:778-805</code>）。</li>
 </ul>
-<p>Full 组件当前通过可淘汰叶集合管理候选，辅助组件有独立 LRU。不要把“Unified”理解成所有状态只有一个内存池或一种淘汰算法。</p>
+<p>接 §9.2 的 C：SWA 锁从 N2a 开始，2,304 &lt; 4,096，继续到 N1b，累计 4,160 ≥ 4,096，在 N1b 打上 uuid 后停下。一共锁 2 个节点，钉住每个 SWA 层 4,160 个 token 的窗口槽；Full 锁覆盖 N2a、N1b、N1a 直到根，钉住 8,192 个 token。由定义可以推出（未运行验证）：C 的位置走到 8,192 + 4,096 = 12,288 之后，前缀上的窗口不再被它读到，这正是提前释放 SWA 锁的意义；实际在哪一步调用，本页没有核对。</p>
+<p>新插入的长叶还会被预先切短。<code>_maybe_split_leaf_for_swa_lock</code> 把新叶切到只剩“窗口按页向上取整”那么长，避免一把锁钉住一整段很长的 chunked-prefill 叶（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:584-615</code>）。例：关闭出窗释放开关时，新叶带着 20,480 个 token（320 页）的窗口值，窗口 4,096、页 64，切点在 20,480 − 4,096 = 16,384（256 页，满足页对齐）。锁只落在末尾 4,096 个 token 的叶上，16,384 个 token 的父段仍可淘汰。切点或叶长不是页的整数倍时不切。</p>
+
+<h3 id="95-淘汰各自的-lru墓碑与级联">9.5 淘汰：各自的 LRU、墓碑与级联</h3>
+<p>三类组件各自管理淘汰候选：</p>
+<ul>
+<li>Full：在 <code>evictable_device_leaves</code> 上建堆，排序键里用 <code>eviction_strategy.get_priority</code>，默认策略 <code>lru</code>（<code>--radix-eviction-policy</code>，<code>python/sglang/srt/arg_groups/fields/memory.py:25-51</code>）。只收叶，结构约束先于访问时间，与 §5.7 相同（<code>python/sglang/srt/mem_cache/unified_cache/components/full.py:207-246</code>）。</li>
+<li>SWA：自己的 LRU 链表。命中时只刷新“窗口加一页”范围内的祖先（C 命中时是 4,096 + 64 = 4,160 个 token，恰好是 N2a 和 N1b），更早的祖先保持可淘汰。内部节点被逐出时变成墓碑：窗口值置 None，Full 值保留；device 叶在默认模式下整片收掉（<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:279-310</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:685-847</code>）。</li>
+<li>Mamba：自己的 LRU，命中时只刷新被用到的那个节点，以免一个会话的所有状态在 LRU 里挤在一起、被整批收走；也可选 <code>state_cost</code> 策略（<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:104-111</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:159-182</code>）。</li>
+</ul>
+<p>跨组件的一致性靠 <code>_cascade_evict</code>：某个组件被逐出时，同一节点上优先级不高于它的组件一并逐出。优先级在叶上一律为 0，所以叶上任何组件被逐出，都会把整个节点收掉；在内部节点上是 Full = 2 &gt; SWA = 1 &gt; Mamba = 0（<code>python/sglang/srt/mem_cache/unified_cache/components/base.py:637-645</code>、<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:2421-2501</code>）。Full 逐出叶节点时以 Full 为触发者调用它（<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:2379-2419</code>）。例如 Full 淘汰 A 的私有后缀 N2b 时，N2b 上的窗口值随之归还。</p>
+<p>反过来，SWA 单独的淘汰会让很深的 Full 命中失效。接 §9.2：C 结束释放锁后，SWA 池紧张，N1b 和 N2a 的窗口值成为候选。无论先逐出哪一个，下一个请求 D 走到 8,192 时累计都不满 4,096（例如 N1b 变成墓碑后只剩 2,304），于是 <code>device_prefix_len</code> 回到 0，分叉点重新变成 8,192。D 要重算 8,192 个 token，并像 B 那样再钉一次窗口。由此可以推出（未运行验证）：收走每个 SWA 层 1,856 个 token 的窗口值，就会让 8,192 个仍在 GPU 上的 Full token 暂时用不上。所以观察混合模型的命中率时，要同时看 SWA 池的压力，不能只看 Full 池还有没有空。</p>
+
+<h3 id="96-练习">9.6 练习</h3>
+<ol>
+<li>
+<p><strong>（代入计算）</strong>沿用 §9.2 的流程，改成 <code>page_size = 64</code>、<var>W</var> = 2,048、共享前缀 6,144 token；A 的 prompt 加输出共 7,040 token。求：A 入树时的窗口释放边界（按 §9.2 的同一假设）；B（共享前缀 + 500 token）的 <code>device_prefix_len</code> 与 <code>swa_branching_seqlen</code>；B 写进树前的释放边界；C 的 <code>device_prefix_len</code>；C 的 SWA 锁覆盖多少 token。</p>
+<details><summary>参考答案</summary>
+<p>A 的边界为 ⌊(7,040 − 2,048)/64⌋ × 64 = 78 × 64 = 4,992，路径是 N1 [0, 4,992)（墓碑）和 N2 [4,992, 7,040)。B 在 6,144 处把 N2 劈开，N2a [4,992, 6,144) 长 1,152 &lt; 2,048，被拒，所以 <code>device_prefix_len = 0</code>、<code>swa_branching_seqlen = 6,144</code>。B 写进树前传入 <var>p</var> = 6,144 − 1 = 6,143，释放到 ⌊(6,143 − 2,048)/64⌋ × 64 = 63 × 64 = 4,032；N1 切出 N1b [4,032, 4,992)，补回 960 个 token。C 走到 N2a 时累计 960 + 1,152 = 2,112 ≥ 2,048，<code>device_prefix_len = 6,144</code>。SWA 锁从 N2a（1,152）到 N1b（累计 2,112），覆盖 2,112 个 token、2 个节点。</p>
+</details>
+</li>
+<li>
+<p><strong>（反事实）</strong>上题如果 B 不截断，按 6,644 token 写进树，C 还能命中吗？</p>
+<details><summary>参考答案</summary>
+<p>传入的位置是 6,644 − 1 = 6,643（释放发生在按页对齐之前），释放边界 ⌊(6,643 − 2,048)/64⌋ × 64 = 71 × 64 = 4,544，只补回 [4,544, 4,992) 这 448 个 token。C 走到 6,144 时累计 448 + 1,152 = 1,600 &lt; 2,048，仍被拒，<code>device_prefix_len = 0</code>。窗口必须结束在分叉点，所以截断是必要的。</p>
+</details>
+</li>
+<li>
+<p><strong>（状态层）</strong>Full + Mamba 模型（无滑窗），extra buffer，页大小 64，模型状态分块 256。路径上 Full 命中 1,600，只有深度 1,024 的节点上有状态，且 1,024 处是节点边界。求 <code>device_prefix_len</code>、<code>mamba_branching_seqlen</code>，以及匹配后状态从哪里来。</p>
+<details><summary>参考答案</summary>
+<p>网格 <var>G</var> = lcm(max(256, 64), 64) = 256。最深的“Full 有值且有状态”的节点在 1,024，所以 <code>device_prefix_len = 1,024</code>。分叉点 ⌊1,600/256⌋ × 256 = 1,536 &gt; 1,024，设为 1,536。匹配后由 Mamba 组件做 COW：给请求取一个自己的槽，把深度 1,024 的状态记为复制源，请求从 1,024 起重算。默认级别 2、且没有滑窗层时，它会在 1,536 处发布新状态，之后同路径的请求可以从 1,536 续上。</p>
+</details>
+</li>
+</ol>
+
+<h3 id="97-8-9-节源码证据与验证边界">9.7 §8–§9 源码证据与验证边界</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>P01</td><td>类继承关系；<code>RadixCache</code> 只有两个子类</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:221</code>；<code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py:47</code>；<code>python/sglang/srt/mem_cache/radix_cache.py:282</code>；<code>python/sglang/srt/mem_cache/pure_swa_radix_cache.py:14-21</code>；<code>python/sglang/srt/mem_cache/storage/flexkv/flexkv_radix_cache.py:74</code></td><td>实现事实</td></tr>
+<tr><td>P02</td><td><code>hybrid_cache/</code> 下没有树；三个旧文件在基线中不存在</td><td>目录与文件名检索（<code>python/sglang/srt/mem_cache/hybrid_cache/</code> 只有 <code>host_pool_config.py</code>、<code>hybrid_cache_controller.py</code>、<code>hybrid_pool_assembler.py</code>、<code>linker_pool_assembler.py</code>）</td><td>检索结论，无行号可引</td></tr>
+<tr><td>P03</td><td>默认选树链；注册后端优先；构造后校验</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/registry.py:84-152</code>、<code>python/sglang/srt/mem_cache/registry.py:250-325</code></td><td>实现事实</td></tr>
+<tr><td>P04</td><td>树核心默认 rust 与回退条件；NPU/MLX 的自定义组件</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/environ.py:803</code>；<code>python/sglang/srt/mem_cache/unified_cache/tree_core_registry.py:68-153</code>；<code>python/sglang/srt/mem_cache/registry.py:196-215</code></td><td>实现事实；Rust 与 Python 是否逐行等价未核</td></tr>
+<tr><td>P05</td><td>静态槽规则与 <code>checkpoint_interval</code> 的来源；block 槽；统一内存的 <code>drive_order</code> 与多窗口槽；家族注册；<code>ComponentType</code> 固定 id 与动态 id</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/static_kv_storage.py:827-850</code>；<code>python/sglang/srt/mem_cache/registry.py:155-207</code>；<code>python/sglang/srt/arg_groups/overrides.py:2145-2173</code>；<code>python/sglang/srt/mem_cache/kv/plan.py:151-182</code>、<code>python/sglang/srt/mem_cache/kv/plan.py:317-376</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:176-180</code>；<code>python/sglang/srt/mem_cache/unified_cache/component_type.py:20-100</code></td><td>实现事实；DSA 只有 FULL 槽为推导</td></tr>
+<tr><td>P06</td><td>逐节点全部校验器为真才更新 <code>best_match_node</code>；<code>full_kv_hit_length</code> 不受约束；停止与分裂；HiCache 下第二套校验器；后处理</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:993-1091</code>、<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:1160-1224</code></td><td>实现事实（Python 参考实现）</td></tr>
+<tr><td>P07</td><td>三类校验器规则</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/full.py:112-123</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:312-332</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:184-198</code></td><td>实现事实</td></tr>
+<tr><td>P08</td><td>cache 层的 Mamba COW</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:709-713</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:229-265</code></td><td>实现事实</td></tr>
+<tr><td>P09</td><td>§8.3 的 A/B/C 算例（交集 ≠ 最小值）</td><td>由 P06、P07 加假设参数推出</td><td>推导</td></tr>
+<tr><td>P10</td><td>分叉点计算（无窗口长度门槛）；挂到请求；字段定义</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:334-379</code>；<code>python/sglang/srt/mem_cache/common.py:226</code>；<code>python/sglang/srt/mem_cache/base_prefix_cache.py:366-387</code></td><td>实现事实</td></tr>
+<tr><td>P11</td><td>插入截断、先释放后插入、传入 <code>len(radix_key) − 1</code>（页对齐之前）；墓碑补回与成对替换；回执与清理；不插入路径</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_radix_cache.py:1596-1782</code>（关键段 1622-1664）、<code>python/sglang/srt/mem_cache/unified_radix_cache.py:1784-1827</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:392-504</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:552-582</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:1006-1077</code></td><td>实现事实</td></tr>
+<tr><td>P12</td><td>释放边界公式、间隔、<code>retain_floor</code>；开关与间隔默认值</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/kv/advance.py:82-135</code>；<code>python/sglang/srt/mem_cache/kv/alloc/demand.py:72-79</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:4648-4660</code>；<code>python/sglang/srt/environ.py:790</code>、<code>python/sglang/srt/environ.py:792</code></td><td>实现事实</td></tr>
+<tr><td>P13</td><td>§9.2 三请求算例、反事实、短于一个窗口的情形、§9.6 题 1–2</td><td>由 P07、P10–P12 加假设推出</td><td>推导（A 入树时的释放边界是假设）</td></tr>
+<tr><td>P14</td><td>Mamba 分叉深度与网格；SWA 让位给 Mamba；发布级别；只走 write-through</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:68-74</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:101-103</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:200-227</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:961-979</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:1019-1022</code></td><td>实现事实；状态怎样恰好在分叉点被截下未展开</td></tr>
+<tr><td>P15</td><td>Full 锁到根；SWA 窗口段锁、uuid 边界、提前释放；切长叶；Mamba 只锁本节点</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/full.py:295-342</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:584-615</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:856-1004</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:778-805</code></td><td>实现事实；提前释放的调用时点未核</td></tr>
+<tr><td>P16</td><td>各组件的淘汰结构；SWA 墓碑与叶收拢；Mamba 只刷新被用节点与 state_cost；级联规则与优先级；Full 叶逐出时的级联调用点</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/unified_cache/components/full.py:204-246</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:279-310</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/swa.py:685-847</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:104-111</code>、<code>python/sglang/srt/mem_cache/unified_cache/components/mamba.py:159-182</code>；<code>python/sglang/srt/mem_cache/unified_cache/components/base.py:637-645</code>；<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:2379-2501</code>；<code>python/sglang/srt/arg_groups/fields/memory.py:25-51</code></td><td>实现事实</td></tr>
+<tr><td>P17</td><td>§9.5 “收走 1,856 个 token 的窗口让 8,192 个 Full token 用不上”</td><td>由 P07、P16 推出</td><td>推导</td></tr>
+</tbody></table></div>
 <h2 id="10-量化压缩淘汰与分层">10. 量化、压缩、淘汰与分层</h2>
 <div class="table-scroll"><table>
 <thead>
@@ -1033,7 +1150,7 @@ child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-
 <li>页面或 chunk 对齐可能导致尾部没有复用。</li>
 <li>混合模型可能缺少对应 checkpoint。</li>
 </ul>
-<p>RAG 文档块出现在新的前文之后时，其 KV 通常会变化。直接拼接独立计算的文档 KV 不能保证标准 Attention 的原始语义。相关 CacheBlend 方法见 <a href="tiered-cache.html">06</a>。</p>
+<p>RAG 文档块出现在新的前文之后时，其 KV 通常会变化。直接拼接独立计算的文档 KV 不能保证标准 Attention 的原始语义。相关 CacheBlend 方法见 <a href="../hicache/overview.html">HiCache 概览</a>。</p>
 <h2 id="12-正确性检查清单">12. 正确性检查清单</h2>
 <ul>
 <li>相同输入、模型、配置下，与无复用路径比较。</li>
@@ -1077,7 +1194,7 @@ child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-
 <li>
 <p><strong>说明一次异步回写期间请求被取消时，源与目标分别需要什么保护。</strong></p>
 <p><strong>源（device 页）</strong>：D2H 读的是 device 索引，这些页在拷贝完成之前不能还给 allocator。SGLang 的做法是提交前 <code>device_to_host_stream.wait_stream(write_fence_stream)</code>，注释给出的场景正是“重叠调度下一个已完成的请求正在被缓存，而下一次前向还在写它最后一个 token”（<code>managers/cache_controller.py:1100-1107</code>）；完成由 <code>ack_write_queue</code> 上的 <code>finish_event</code> 判定。另有一道结构性保护：节点上有在飞的 write-through 时不能被当作 D-leaf 取走，<code>evict_device_leaf</code> 直接断言 <code>write_through_pending_id is None</code> 或属于本轮 write-back 批次（<code>mem_cache/unified_cache/unified_tree_core.py:2082-2084</code>）。</p>
-<p><strong>目标（host 行）</strong>：host 行在 <code>mem_pool_host.alloc(len(device_indices))</code> 时就预留了（<code>managers/cache_controller.py:1083-1085</code>）。在 ack 之前节点还不算 <code>backuped</code>，而 FULL 的 validator 读的就是 <code>node.backuped</code>（<code>mem_cache/unified_cache/components/full.py:121-123</code>），所以<strong>未完成的备份不会被匹配当成有效边界</strong>。取消应当撤销的是“把它登记为可复用”这一步，不能提前 <code>free</code> 这些 host 行——否则在飞的 DMA 会写到已被别人拿走的行上。</p>
+<p><strong>目标（host 行）</strong>：host 行在 <code>cache_controller.write(..., flush=False)</code> 里由 <code>allocate_host_transfers</code> 预留，D2H 此时只是排进队列（<code>python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py:734-761</code>）；节点也在同一时刻被 <code>commit_backup</code> 写上 <code>host_value</code>，<strong>ack 之前就已算 <code>backuped</code></strong>（<code>python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py:3027-3051</code>）。真正挡住半成品的，是节点在 ack 之前带着设备锁（非 <code>write_back</code>），并带有 <code>write_through_pending_id</code>：它不会被降级为 host-only，这份 host 副本也不会被当作重复副本回收（<code>:2082-2084</code>、<code>:2387-2391</code>、<code>:1790-1807</code>）；写 L3 要等 ack 之后才发起（<code>python/sglang/srt/mem_cache/unified_radix_cache.py:2203-2237</code>、<code>:2325-2340</code>）。所以取消时不能提前 <code>free</code> 这些 host 行，否则在飞的 DMA 会写到已被别人拿走的行上；也不能在 ack 之前解开设备锁或清掉 pending 标记，否则节点可能被降级，后续 load-back 就会读到没写完的 host 行（推导，未运行验证）。</p>
 <p>反方向同理：H2D 提交前 <code>host_to_device_stream.wait_stream(load_fence_stream)</code>，因为被回收的 device 页可能仍被前向线程写（<code>managers/cache_controller.py:1246-1252</code>）；回载成功后还要<strong>再加一次</strong> <code>inc_lock_ref</code> 存进 <code>ongoing_load_back</code>，等 ack 才释放（<code>mem_cache/unified_radix_cache.py:2452-2466</code>）。</p>
 <p>需要说明边界：以上是与异步回写相关、已在源码中读到的保护点；<strong>“取消”这条控制流如何触达这些队列（谁丢弃迟到的回执、ack 到达时发现请求已消失怎么处理）本资料未核实源码</strong>，不要把上面几条当成完整的取消语义。</p>
 </li>
@@ -1094,7 +1211,7 @@ child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-
 </article>
 <footer><a href="../../../index.html">返回总目录</a>
 <p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
-<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-kv-cache-保存什么">1. KV Cache 保存什么</a><a class="level-2" href="#2-容量公式">2. 容量公式</a><a class="level-3" href="#21-示例gqabf168k-上下文">2.1 示例：GQA、BF16、8K 上下文</a><a class="level-3" href="#22-模型权重与其他开销">2.2 模型权重与其他开销</a><a class="level-3" href="#23-并发上限近似">2.3 并发上限近似</a><a class="level-3" href="#24-并行切分">2.4 并行切分</a><a class="level-2" href="#3-地址映射与物理分页">3. 地址映射与物理分页</a><a class="level-3" href="#31-一次代入page_size-64-的-130-token-请求">3.1 一次代入：page_size = 64、130 token 的请求</a><a class="level-3" href="#32-页大小的取舍与默认值">3.2 页大小的取舍与默认值</a><a class="level-2" href="#4-pagedattention-与-radixattention">4. PagedAttention 与 RadixAttention</a><a class="level-2" href="#5-radix-tree-示例">5. Radix tree 演练：从插入到淘汰</a><a class="level-3" href="#50-演练的设定">5.0 演练设定</a><a class="level-3" href="#51-查找">5.1 查找：match_prefix 的下行循环</a><a class="level-3" href="#52-插入">5.2 插入：前两个请求</a><a class="level-3" href="#53-拆分">5.3 拆分：第三个请求把压缩节点劈开</a><a class="level-3" href="#54-淘汰">5.4 第四个请求：命中上限与第二次拆分</a><a class="level-3" href="#55-入树时重复页被立即释放">5.5 入树：重复页当场归还，请求行被改指到树的页</a><a class="level-3" href="#56-锁段锁回执与部分释放">5.6 锁：段锁、回执与部分释放</a><a class="level-3" href="#57-淘汰演练">5.7 淘汰演练：堆、候选、停止点</a><a class="level-3" href="#58-同一棵树改成-page_size-4">5.8 同一组请求，page_size = 4</a><a class="level-2" href="#6-生命周期与引用保护">6. 生命周期与引用保护</a><a class="level-2" href="#7-缓存兼容性与-key">7. 缓存兼容性与 key</a><a class="level-3" href="#71-当前可选统一-l3-key-scheme">7.1 两层 key：树内的 L1 key 与可选的统一 L3 key</a><a class="level-2" href="#8-gqamlaswa-与-ssm">8. GQA、MLA、SWA 与 SSM</a><a class="level-2" href="#9-unified-cache-的多组件语义">9. Unified Cache 的多组件语义</a><a class="level-2" href="#10-量化压缩淘汰与分层">10. 量化、压缩、淘汰与分层</a><a class="level-2" href="#11-完整命中与非前缀复用">11. 完整命中与非前缀复用</a><a class="level-2" href="#12-正确性检查清单">12. 正确性检查清单</a><a class="level-2" href="#13-练习">13. 练习与参考答案</a></aside>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-kv-cache-保存什么">1. KV Cache 保存什么</a><a class="level-2" href="#2-容量公式">2. 容量公式</a><a class="level-3" href="#21-示例gqabf168k-上下文">2.1 示例：GQA、BF16、8K 上下文</a><a class="level-3" href="#22-模型权重与其他开销">2.2 模型权重与其他开销</a><a class="level-3" href="#23-并发上限近似">2.3 并发上限近似</a><a class="level-3" href="#24-并行切分">2.4 并行切分</a><a class="level-2" href="#3-地址映射与物理分页">3. 地址映射与物理分页</a><a class="level-3" href="#31-一次代入page_size-64-的-130-token-请求">3.1 一次代入：page_size = 64、130 token 的请求</a><a class="level-3" href="#32-页大小的取舍与默认值">3.2 页大小的取舍与默认值</a><a class="level-2" href="#4-pagedattention-与-radixattention">4. PagedAttention 与 RadixAttention</a><a class="level-2" href="#5-radix-tree-示例">5. Radix tree 演练：从插入到淘汰</a><a class="level-3" href="#50-演练的设定">5.0 演练设定</a><a class="level-3" href="#51-查找">5.1 查找：match_prefix 的下行循环</a><a class="level-3" href="#52-插入">5.2 插入：前两个请求</a><a class="level-3" href="#53-拆分">5.3 拆分：第三个请求把压缩节点劈开</a><a class="level-3" href="#54-淘汰">5.4 第四个请求：命中上限与第二次拆分</a><a class="level-3" href="#55-入树时重复页被立即释放">5.5 入树：重复页当场归还，请求行被改指到树的页</a><a class="level-3" href="#56-锁段锁回执与部分释放">5.6 锁：段锁、回执与部分释放</a><a class="level-3" href="#57-淘汰演练">5.7 淘汰演练：堆、候选、停止点</a><a class="level-3" href="#58-同一棵树改成-page_size-4">5.8 同一组请求，page_size = 4</a><a class="level-2" href="#6-生命周期与引用保护">6. 生命周期与引用保护</a><a class="level-2" href="#7-缓存兼容性与-key">7. 缓存兼容性与 key</a><a class="level-3" href="#71-当前可选统一-l3-key-scheme">7.1 两层 key：树内的 L1 key 与可选的统一 L3 key</a><a class="level-2" href="#8-混合模型的前缀树选哪棵树命中怎样折叠">8. 混合模型的前缀树：选哪棵树，命中怎样折叠</a><a class="level-3" href="#81-默认选哪棵树哪个树核心">8.1 默认选哪棵树、哪个树核心</a><a class="level-3" href="#82-槽位从存储声明里来">8.2 槽位从存储声明里来</a><a class="level-3" href="#83-一次-match_prefix-怎样折叠成一个命中长度">8.3 一次 match_prefix 怎样折叠成一个命中长度</a><a class="level-2" href="#9-分叉点窗口锁与级联淘汰">9. 分叉点、窗口锁与级联淘汰</a><a class="level-3" href="#91-分叉点把窗口钉在共享前缀的末尾">9.1 分叉点：把窗口钉在共享前缀的末尾</a><a class="level-3" href="#92-三个请求走一遍">9.2 三个请求走一遍</a><a class="level-3" href="#93-有状态层时检查点分叉点">9.3 有状态层时：检查点分叉点</a><a class="level-3" href="#94-锁full-锁到根swa-只锁一个窗口">9.4 锁：Full 锁到根，SWA 只锁一个窗口</a><a class="level-3" href="#95-淘汰各自的-lru墓碑与级联">9.5 淘汰：各自的 LRU、墓碑与级联</a><a class="level-3" href="#96-练习">9.6 练习</a><a class="level-3" href="#97-8-9-节源码证据与验证边界">9.7 §8–§9 源码证据与验证边界</a><a class="level-2" href="#10-量化压缩淘汰与分层">10. 量化、压缩、淘汰与分层</a><a class="level-2" href="#11-完整命中与非前缀复用">11. 完整命中与非前缀复用</a><a class="level-2" href="#12-正确性检查清单">12. 正确性检查清单</a><a class="level-2" href="#13-练习">13. 练习与参考答案</a></aside>
 <dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
 <button id="search-close" aria-label="关闭搜索">关闭</button></div>
 <input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">

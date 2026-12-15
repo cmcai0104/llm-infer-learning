@@ -40,6 +40,8 @@
 <a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../../../03-kv-cache/non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../../kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../../systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -326,7 +329,7 @@
 <li><strong>help 和 choices 不一致。</strong><code>--hicache-storage-backend</code> 的 help 列出 9 个 “Built-in backends”，另用一句话说明 dynamic 的用法；choices 实际有 15 个，help 完全没有提到的是 <code>sim</code>、<code>eic</code>、<code>simm</code>、<code>mori</code>、<code>shm</code> 这 5 个内置后端。只看 help 选型，会漏掉 <code>mori</code> 这类后端。</li>
 <li><strong>测试覆盖本页没有逐项列出。</strong>多数集成用例需要外部服务，本页没有核对各后端的测试路径，也没有核对 CI 是否连接真实服务。</li>
 </ul>
-<p><strong>例子</strong>：单机、不想额外部署服务，又希望进程重启后还能复用前缀，可以用 <code>file</code> 后端。目录按 <code>SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR</code>、extra_config 的 <code>file_storage_path</code>、默认 <code>/tmp/hicache</code> 的顺序确定。它的 KV 主池走旧接口，按第 3 节的估算，每页多一次 host 拷贝。如果要跨 TP 规模共享，它也是唯一能用 <code>unified</code> key 的后端。</p>
+<p><strong>例子</strong>：单机、不想额外部署服务，又希望进程重启后还能复用前缀，可以用 <code>file</code> 后端。目录按 <code>SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR</code>、extra_config 的 <code>file_storage_path</code>、默认 <code>/tmp/hicache</code> 的顺序确定。它的 KV 主池走旧接口，按第 3 节的估算，每页多一次 host 拷贝。如果要跨 TP 规模共享，它也是唯一能用 <code>unified</code> key 的后端。<code>file</code> 与 <code>fast_file</code> 都是缓冲 I/O、不走 O_DIRECT，读的时候是否命中内核页缓存取决于内核；两者的读写方式与其他框架盘路径的对照见<a href="../../memory-tiering-and-ssd.html#10-四个框架的盘路径">内存分层与 SSD 第 10 节</a>。</p>
 
 <h2 id="9-写一个-dynamic-后端的最小契约">9. 写一个 dynamic 后端的最小契约</h2>
 <p>想接入一个基线里没有的存储，不必修改 SGLang，可以使用 <code>dynamic</code>。工厂从 extra_config 读取 <code>backend_name</code>、<code>module_path</code> 和 <code>class_name</code>，import 后检查这个类继承 <code>HiCacheStorage</code>，再按 <code>backend_class(storage_config, kwargs)</code> 构造实例。按前面几节的约定，最小契约如下：</p>

@@ -40,6 +40,8 @@
 <a href="../../model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../../hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../../non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -419,9 +422,10 @@ another group/r1     1        1        1</code></pre>
 <p>本地匹配器 <code>BlendTokenRangeMatcher</code> 使用一张直接寻址表，有 2<sup>20</sup> 个槽，存 chunk 的多项式滚动 hash（poly hash），基数是 Fibonacci hash 常数 <code>0x9E3779B97F4A7C15</code>。查询时，它会在任意偏移上做滚动探测，命中后再比对完整的 poly hash，排除碰撞。表里两个固定数组各有 2<sup>20</sup> 个 int64：</p>
 <div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>2</mn><mo>×</mo><mn>8</mn><mtext>&#160;B</mtext><mo>×</mo><msup><mn>2</mn><mn>20</mn></msup><mo>=</mo><mn>16,777,216</mn><mtext>&#160;B</mtext><mo>=</mo><mn>16</mn><mtext>&#160;MiB</mtext></math></div>
 <p>这是固定部分的占用（推导）；随登记数量增长的 Python 列表和字典另算。</p>
+<p>这张表在一个 server 里只有一份。登记和查询都不带 <code>cache_salt</code>、<code>model_name</code> 这类命名空间字段；本地路径只校验 64 位、模 2<sup>64</sup> 的非密码学 poly hash，不回头比对 token（L50）。源码里能看到两种干扰：一是表按 hash 低 20 位直接寻址，后登记的 chunk 落在同一槽位时会覆盖前者的槽位记录；二是 sparse 腿用请求方自己的 key 去预取匹配到的 chunk，取不到的记为 stale，同一 hash 累计达到 <code>_STALE_STRIKE_THRESHOLD = 2</code> 次，就调用 <code>remove_chunks</code> 把它从全局表删掉（L50）。由源码可以推出（未运行验证）：另一个租户或另一个模型的请求匹配到你的指纹、却在自己的命名空间下取不到对象，两次之后你的指纹就被删除；这张表也不能当作防碰撞、防投毒的边界。需要按命名空间隔离时，应走下面的集群匹配。影响分析见 <a href="../../security-and-isolation.html#8-复用越强共享面越大">KV 安全与租户隔离 §8</a>。</p>
 <p>集群匹配由 coordinator 的 blend 索引完成：先用跨步滚动 hash 探测，再逐 token 精确校验；匹配结果只采用请求方自己的 namespace 所认领的那份内容。MP 侧客户端由一个守护线程和一个线程池组成，线程池大小由 <code>--coordinator-blend-match-concurrency</code> 决定，默认 8。它采用“提交一次，在回调中轮询”的方式。<code>--coordinator-blend-timeout</code> 默认 1.0 s，既是单次 HTTP 超时，也是每次 lookup 的匹配预算。构造函数自身的默认值是 2.0 s，但 <code>maybe_create</code> 传入的是配置值。有 coordinator 客户端时，本地匹配器完全不用，<code>--enable-blend-reorder</code> 也会被忽略，并打印 warning。</p>
 <p>lookup 由非阻塞状态机 <code>cb_unified_lookup</code> 完成，分为三条腿：prefix 腿做普通前缀查找；指纹匹配腿二选一，使用本地匹配或集群匹配；sparse 腿负责稀疏预取。第一次调用时，它提交 prefix 腿，同时做本地匹配，或者发出集群查询。之后每次调用，只要还有一条腿没完成，就返回 <code>None</code>，由调用方重发。prefix 腿完成后，它只对 prefix 覆盖范围之外的候选发起一次 sparse 预取，所以 prefix 已覆盖的 chunk 不会多拿一份读锁。retrieve 没有用掉的读锁，由 session 销毁监听器兜底释放（见 9.2 节）。</p>
-<p>取回由 <code>cb_retrieve_pre_computed</code> 完成，采用“先规划、后执行”的方式。规划表以 numpy int64 数组的形式一次交给本地代码，一次调用会把 H2D 填充、按新位置重做 RoPE，以及逐 token scatter 全部放进队列。RoPE 是旋转位置编码；片段换了位置后，K 中编码的位置必须跟着改。源码注释写明，无法建立规划时 retrieve 会失败，客户端退回全量重算。server 端不做选择性重算；lookup 的注释提到，跨上下文命中的片段“仍需要 CHECK”。重算哪些 token、在引擎侧哪里执行，属于仓库外的引擎插件，本页未核。默认情况下，<code>--enable-segmented-prefix</code>、<code>--enable-dedup-content-fingerprint</code>、<code>--enable-dedup-content-kv</code>、<code>--enable-blend-reorder</code> 都关闭；blend 协议版本为 <code>_BLEND_PROTOCOL_VERSION = 1</code>。</p>
+<p>取回由 <code>cb_retrieve_pre_computed</code> 完成，采用“先规划、后执行”的方式。规划表以 numpy int64 数组的形式一次交给本地代码，一次调用会把 H2D 填充、按新位置重做 RoPE，以及逐 token scatter 全部放进队列。RoPE 是旋转位置编码；片段换了位置后，K 中编码的位置必须跟着改。源码注释写明，无法建立规划时 retrieve 会失败，客户端退回全量重算。server 端不做选择性重算；lookup 的注释提到，跨上下文命中的片段“仍需要 CHECK”。重算哪些 token、在引擎侧哪里执行，属于仓库外的引擎插件，本页未核。运营文档把这个组件写成由运营方注入的 <code>lmcache-cacheblend</code> vLLM 插件，并把镜像标为私有（L51），所以它是否按论文的 HKVD 逐层筛选，用本基线无法核实。默认情况下，<code>--enable-segmented-prefix</code>、<code>--enable-dedup-content-fingerprint</code>、<code>--enable-dedup-content-kv</code>、<code>--enable-blend-reorder</code> 都关闭；blend 协议版本为 <code>_BLEND_PROTOCOL_VERSION = 1</code>。</p>
 
 <h2 id="10-源码阅读练习">10. 源码阅读练习</h2>
 <ol>
@@ -502,6 +506,8 @@ another group/r1     1        1        1</code></pre>
 <tr><td>L47</td><td><code>cb_unified_lookup</code> 的三条腿状态机；sparse 预取只覆盖 prefix 之外的候选；session 销毁监听器兜底释放读锁</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/multiprocess/modules/blend/lookup.py:486-689</code>；<code>lmcache/v1/multiprocess/modules/blend/module.py:124-127</code>、<code>lmcache/v1/multiprocess/modules/blend/module.py:168-169</code>、<code>lmcache/v1/multiprocess/modules/blend/module.py:302-319</code></td><td>实现事实</td></tr>
 <tr><td>L48</td><td>取回先规划后执行，一次完成 H2D、重做 RoPE 和逐 token scatter；规划失败时客户端全量重算；注释提到非前缀片段“仍需 CHECK”</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/multiprocess/modules/blend/retrieve.py:1-2</code>、<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:94-97</code>；<code>lmcache/v1/multiprocess/modules/blend/lookup.py:607-611</code></td><td>实现事实；引擎侧选择性重算的位置未核</td></tr>
 <tr><td>L49</td><td>四个 blend 开关默认关闭；协议版本为 1</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/multiprocess/config.py:90-107</code>、<code>lmcache/v1/multiprocess/config.py:595-626</code>；<code>lmcache/v1/multiprocess/modules/blend/module.py:56-63</code></td><td>实现事实</td></tr>
+<tr><td>L50</td><td>本地匹配器全局一张表，不区分 salt 与模型；按 hash 低 20 位直接寻址，同槽后写覆盖；任意偏移探测，只比模 2<sup>64</sup> 的 poly hash，不复核 token；sparse 腿用请求方 key 预取，取不到记 stale，同一 hash 达 <code>_STALE_STRIKE_THRESHOLD = 2</code> 次即从全局表删除</td><td>LMCache <code>bcafb031</code> · <code>lmcache/v1/multiprocess/modules/blend/module.py:153-155</code>、<code>lmcache/v1/multiprocess/modules/blend/module.py:229</code>；<code>lmcache/v1/multiprocess/modules/blend/matcher.py:22-48</code>、<code>lmcache/v1/multiprocess/modules/blend/matcher.py:114-127</code>、<code>lmcache/v1/multiprocess/modules/blend/matcher.py:141-202</code>；<code>lmcache/v1/multiprocess/modules/blend/lookup.py:205-214</code>、<code>lmcache/v1/multiprocess/modules/blend/lookup.py:233-314</code>；<code>lmcache/v1/common/token_hasher.py:334-394</code>、<code>lmcache/v1/common/token_hasher.py:442-475</code></td><td>实现事实；跨租户删除指纹的场景与碰撞后果为推导</td></tr>
+<tr><td>L51</td><td>“the forward recomputes the holes”；引擎侧 <code>lmcache-cacheblend</code> 插件由运营组件注入，镜像标为私有</td><td>LMCache <code>bcafb031</code> · <code>docs/design/v1/multiprocess/modules/blend.md:125</code>；<code>docs/source/mp/operator.rst:1143-1159</code>、<code>docs/source/mp/operator.rst:1194-1196</code></td><td>文档描述；HKVD 是否实现未核</td></tr>
 </tbody></table></div>
 </article>
 <footer><a href="../../../index.html">返回总目录</a>

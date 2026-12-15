@@ -95,4 +95,7 @@ window.INFRA_SEARCH = [
   {title:"HiCache 专项：系统设计——多实例长前缀共享，选 HiCache+Mooncake 还是 LMCache MP+Mooncake",url:"08-career/implementations/hicache/system-design.html",text:"1. 设计题：多实例长前缀共享；2. 面试官可能的追问；3. 源码导航：按问题找文件；4. 源码证据与验证边界。"},
   {title:"HiCache 专项：28 天计划",url:"08-career/implementations/hicache/study-plan.html",text:"第一周：架构、归属与基础；第二周：内部机制与源码主线；第三周：后端契约与 Mooncake；第四周：可观测、实验与系统设计；预算不足时如何裁剪；最终能力评分。"},
   {title:"HiCache 专项：学习指南目录",url:"08-career/implementations/hicache/index.html",text:"1. 对应的源码版本；2. 先建立这几个判断；3. 学什么，先学什么；4. 怎么用这些资料；5. 专题目录。"},
+  {title:"KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面",url:"03-kv-cache/security-and-isolation.html",text:"1. 共享缓存为什么会泄露；2. 读行为与读时延：顺序、TTFT 与命中计数；3. 读数据：拿到 KV 能复原输入吗；4. 撞 key：哪些因素必须进 key；5. 四个框架的隔离手段：在哪层生效，在哪层丢失；6. 存储与传输面；7. 防御的代价；8. 复用越强，共享面越大；9. 自测与排查清单：怎样确认隔离真的到达每一层；练习。"},
+  {title:"非前缀复用：位置误差、上下文误差与各家修法",url:"03-kv-cache/non-prefix-reuse.html",text:"1. 前缀复用为什么要求位置和前文都一致；2. 只修位置够不够；3. 免训练的选择性重算：CacheBlend 与 EPIC；4. 训练耦合：KVLink；5. 改位置编码：CacheSlide；6. 跨模型：DroidSpeak；7. 四个基线里实际实现了什么；8. 选型取舍：复用范围 × 对齐代价 × 安全面；练习；源码证据与验证边界。"},
+  {title:"内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪",url:"04-storage/memory-tiering-and-ssd.html",text:"1. 命中了，但从哪一层取回来才划算；2. 先把 HBM 用满：虚拟内存预留与按需提交；3. DRAM 层与互联：搬数据还是搬计算；4. SSD 读路径上时间花在哪；5. 文件系统与页缓存；6. 布局决定 I/O 大小；7. 绕过 host：GDS 与 GPU 发起的 I/O；8. 调度为 I/O 让路；9. 写什么、写多少；10. 四个框架的盘路径。"},
 ];

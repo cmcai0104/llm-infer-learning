@@ -40,6 +40,8 @@
 <a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="compression-and-selection.html" aria-current="page">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -599,7 +602,7 @@ If this is unintended, verify that k/v_scale scaling factors are properly set in
 <li>重新编号位置的方案（StreamingLLM）产生的不是"前缀的 KV"，而是"某一条流的运行时状态"。它和混合状态模型的处境相同：按<a href="model-variants.html#4-混合状态模型只能存检查点">model-variants 第 4 节</a>的说法，这类状态只能在边界存检查点，不能按 chunk 拼接。</li>
 </ol>
 
-<p>第 3 条和<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">复用五项检查</a>的关系是：那五项默认了"同样的输入产生同样的 KV"。本节给出的三种情况破坏的正是这个默认前提——KV 内容依赖后文或 query、依赖淘汰历史、以及 K 存的是旋转前还是旋转后。</p>
+<p>第 3 条和<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">复用五项检查</a>的关系是：那五项默认了"同样的输入产生同样的 KV"。本节给出的三种情况破坏的正是这个默认前提——KV 内容依赖后文或 query、依赖淘汰历史、以及 K 存的是旋转前还是旋转后。如果换了前文或位置还想复用（非前缀复用），位置误差和上下文误差分别怎样修、各家方法付出什么代价，见 <a href="non-prefix-reuse.html">非前缀复用</a>。</p>
 
 <h2 id="7-wire-format-coding">7. 传输态编码</h2>
 

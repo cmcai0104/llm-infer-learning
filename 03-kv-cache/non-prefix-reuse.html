@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>非前缀复用：位置误差、上下文误差与各家修法 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="non-prefix-reuse.html" aria-current="page">非前缀复用：位置误差、上下文误差与各家修法</a>
+<a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">非前缀复用：位置误差、上下文误差与各家修法</h1>
+
+<p><strong>本页定位</strong>：前缀缓存只复用“开头完全相同”的那一段。RAG 里的文档、agent 里的固定段落，往往出现在不同请求的不同位置，前缀缓存对它们无能为力。本页回答三个问题：为什么换了前文或位置，KV 就不能直接复用；各种方法分别修正哪一种误差、付出什么代价；四个基线里实际实现了什么。基线是 vLLM <code>dadf740edf</code>、SGLang <code>8f44124e60</code>、LMCache <code>bcafb03140</code>（只讲 MP 架构）和 Mooncake <code>7a34af83f8</code>。复用的五项检查见 <a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">KV 原理 §4</a>；“K 存在 RoPE 之前还是之后”见 <a href="compression-and-selection.html#2-4-rope-and-first-token">KV 压缩与选择 §2.4</a> 与 <a href="compression-and-selection.html#6-3-streamingllm">§6.3</a>；CacheBlend 的完整论文数字留在<a href="../04-storage/systems-landscape.html#card-cacheblend">业界方案 §5 的 CacheBlend 卡片</a>；LMCache MP blend 的源码细节见 <a href="implementations/lmcache/internals.html#9-5-mp-里的-cacheblend">LMCache 内部机制 §9.5</a>；复用范围放宽带来的安全问题见 <a href="security-and-isolation.html#8-复用越强共享面越大">KV 安全与租户隔离 §8</a>。</p>
+
+<p>标注方式同站内其他源码页：实现事实带 N 编号，对应页末证据表；由源码或公式组合出的结论写作“推导”，未运行验证；论文数字都是作者自报，括号里给出论文编号和页码，论文名与会议列在页末“论文来源”表中。算例都是在注明的假设下推算的。</p>
+
+<h2 id="1-位置误差与上下文误差">1. 前缀复用为什么要求位置和前文都一致</h2>
+<p>先看一个现象。同一份 1,000 token 的文档，请求甲把它放在 system prompt 之后，请求乙把它放在另一份文档之后。两者文字完全相同，前缀缓存的命中却是 0，因为块 hash 链把前面所有 token 都算进了身份。这样设计并不是过分保守。下面推一遍就能看到，KV 确实变了。</p>
+<p>第 l 层第 i 个 token 的 K 和 V 是：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msubsup><mi>k</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup><mo>=</mo><mi>R</mi><mo>(</mo><msub><mi>p</mi><mi>i</mi></msub><mo>)</mo><mspace width="0.2em"/><msub><mi>W</mi><mi>k</mi></msub><mspace width="0.2em"/><msubsup><mi>h</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup><mo>,</mo><mspace width="1em"/><msubsup><mi>v</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup><mo>=</mo><msub><mi>W</mi><mi>v</mi></msub><mspace width="0.2em"/><msubsup><mi>h</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup></math></div>
+<p>R(p) 是 RoPE 在位置 p 上的旋转，h<sup>(l)</sup> 是第 l 层的<strong>输入</strong>。l &gt; 0 时，h 已经通过前面各层的注意力吸收了这个 token 之前所有 token 的信息。现在把这段文档从位置 p<sub>old</sub> 搬到 p<sub>new</sub>，前文也换掉，记 Δ = p<sub>new</sub> − p<sub>old</sub>。RoPE 的旋转满足 R(a)R(b) = R(a + b)，所以对旧的 K 补转 Δ：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>R</mi><mo>(</mo><mi>Δ</mi><mo>)</mo><mspace width="0.1em"/><msub><mi>k</mi><mtext>old</mtext></msub><mo>=</mo><mi>R</mi><mo>(</mo><msub><mi>p</mi><mtext>new</mtext></msub><mo>−</mo><msub><mi>p</mi><mtext>old</mtext></msub><mo>)</mo><mspace width="0.1em"/><mi>R</mi><mo>(</mo><msub><mi>p</mi><mtext>old</mtext></msub><mo>)</mo><mspace width="0.1em"/><msub><mi>W</mi><mi>k</mi></msub><mspace width="0.1em"/><msub><mi>h</mi><mtext>old</mtext></msub><mo>=</mo><mi>R</mi><mo>(</mo><msub><mi>p</mi><mtext>new</mtext></msub><mo>)</mo><mspace width="0.1em"/><msub><mi>W</mi><mi>k</mi></msub><mspace width="0.1em"/><msub><mi>h</mi><mtext>old</mtext></msub></math></div>
+<p>与真正应得的 k<sub>new</sub> = R(p<sub>new</sub>) W<sub>k</sub> h<sub>new</sub> 相减：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>k</mi><mtext>new</mtext></msub><mo>−</mo><mi>R</mi><mo>(</mo><mi>Δ</mi><mo>)</mo><mspace width="0.1em"/><msub><mi>k</mi><mtext>old</mtext></msub><mo>=</mo><munder><munder><mrow><mi>R</mi><mo>(</mo><msub><mi>p</mi><mtext>new</mtext></msub><mo>)</mo><mspace width="0.1em"/><msub><mi>W</mi><mi>k</mi></msub><mspace width="0.1em"/><mo>(</mo><msub><mi>h</mi><mtext>new</mtext></msub><mo>−</mo><msub><mi>h</mi><mtext>old</mtext></msub><mo>)</mo></mrow><mo>⏟</mo></munder><mtext>上下文误差</mtext></munder><mo>,</mo><mspace width="1em"/><msub><mi>v</mi><mtext>new</mtext></msub><mo>−</mo><msub><mi>v</mi><mtext>old</mtext></msub><mo>=</mo><msub><mi>W</mi><mi>v</mi></msub><mspace width="0.1em"/><mo>(</mo><msub><mi>h</mi><mtext>new</mtext></msub><mo>−</mo><msub><mi>h</mi><mtext>old</mtext></msub><mo>)</mo></math></div>
+<p>于是可以区分两类误差（推导）：</p>
+<ul>
+<li><strong>位置误差</strong>：R(p<sub>old</sub>) 与 R(p<sub>new</sub>) 不同。这一项只出现在 K 上，乘一个 R(Δ) 就能<strong>精确</strong>补回。V 不带位置编码，没有这一项。</li>
+<li><strong>上下文误差</strong>：h<sub>old</sub> 与 h<sub>new</sub> 不同，表现为缺了与新前文之间的交叉注意力。它同时出现在 K 和 V 上，没有闭式补法，只能重算，或靠训练让模型学会容忍。</li>
+</ul>
+<p>上下文误差从哪一层开始出现，要分开看第 0 层的 KV 和第 0 层的注意力输出。第 0 层的输入 h<sup>(0)</sup> 只取决于 token 本身，所以 h<sup>(0)</sup><sub>new</sub> = h<sup>(0)</sup><sub>old</sub>：第 0 层的 KV（k<sup>(0)</sup>、v<sup>(0)</sup>）只有位置误差，补转后与重算完全一致。这也是 Shadow in the Cache 的代数求逆只在首层有效的原因（R7P05 p.4，见<a href="security-and-isolation.html#31-为什么首层最危险">安全页 §3.1</a>）。前文的变化第一次进入隐藏状态，是在第 0 层注意力算完之后：文档 token 的 query 与新前文的 K、V 交互，得到的注意力输出（即第 1 层的输入 h<sup>(1)</sup>）开始分叉，从第 1 层起的 KV 都带上下文误差。所以 CacheBlend 和 CacheSlide 都要先把首层完整算一遍，用首层前向的结果观测新旧前文造成的偏差，再据此挑选要重算的 token（R7P13 p.4、p.9）。</p>
+<p><strong>算例一：位置误差为什么能精确补回</strong>（推导，参数为假设）。取 RoPE 的某一个频率对，角频率 ω = 0.01 rad/token，假设 W<sub>k</sub>h 在这一对上的投影为 (1, 0)。文档原来在 p<sub>old</sub> = 100，存下来的这一对是 (cos 1, sin 1) = (0.5403, 0.8415)；搬到 p<sub>new</sub> = 150 后应为 (cos 1.5, sin 1.5) = (0.0707, 0.9975)。对存下的值补转 ωΔ = 0.01 × 50 = 0.5 rad，正好得到 (cos 1.5, sin 1.5)，没有任何误差。前提是 h 没变，所以这个结论只对第 0 层的 KV 严格成立。</p>
+<p><strong>算例二：补位置有多便宜</strong>（推导，教学估算）。以 Llama-3.1-8B 为例，每层每 token 的 K 有 8 × 128 = 1,024 个元素，即 512 个旋转对；每对旋转约 4 次乘法加 2 次加法：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><mn>8</mn><mo>×</mo><mn>128</mn></mrow><mn>2</mn></mfrac><mo>×</mo><mn>6</mn><mo>×</mo><mn>32</mn><mo>=</mo><mn>98,304</mn><mtext>&#160;FLOP/token</mtext></math></div>
+<p>按“前向约 2 × 参数量 FLOP/token”的粗略口径，8B 模型约为 1.6×10<sup>10</sup> FLOP/token，补位置的计算量只占约 6×10<sup>−6</sup>。真正贵的是上下文误差，下面各节的方法差别就在于怎样修它。</p>
+
+<h2 id="2-只修位置够不够">2. 只修位置够不够</h2>
+<p>最省事的做法是只修位置：把文档独立编码，存旋转之前的 K（或存下来后补转），拼接时按新位置施加旋转。这一类做法完全免去重算，但上下文误差原封不动：每篇文档的 KV 都“以为”自己前面没有别的文档，文档之间互相看不见。KVLink 转述先前的工作称，这样独立编码再拼接，QA 任务的准确率最多会相对下降 35%（R7P01 p.2–3，转述先前工作）。</p>
+<p>只修位置在三种情况下够用：</p>
+<ul>
+<li>文档本来就在开头，这时其实就是前缀复用；</li>
+<li>只看第 0 层的 KV；</li>
+<li>模型经过训练，能容忍上下文缺失，这正是 §4、§5 两种方法的思路。</li>
+</ul>
+<p>站内已经讲过两种“存旋转之前的 K”的用法：CachedAttention 截断上下文时存位置编码之前的 K，加载时再施加位置编码（见<a href="../04-storage/systems-landscape.html#paper-cards">业界方案 §5 的 CachedAttention 卡片</a>）；StreamingLLM 按 cache 内的位置重新编号（见 <a href="compression-and-selection.html#6-3-streamingllm">KV 压缩与选择 §6.3</a>）。两者都只处理位置，不处理上下文。</p>
+
+<h2 id="3-免训练的选择性重算">3. 免训练的选择性重算：CacheBlend 与 EPIC</h2>
+<p>不改模型的话，修上下文误差只有一条路：挑一部分 token 重算，让它们重新看到新前文。问题在于挑哪些、挑多少。</p>
+<p><strong>CacheBlend</strong>（EuroSys'25）在首层全量重算，用首层观测到的 KV 偏差挑出偏差最大的 token（HKVD），之后逐层在上一层的候选里渐进筛选，每层重算约 15%（论文的经验最小值 r* = 15%）。另外两篇论文复现 CacheBlend 时用 18%（R7P01 p.5；R7P13 p.11）。设置、倍数与质量数字见<a href="../04-storage/systems-landscape.html#card-cacheblend">CacheBlend 卡片</a>，这里不重复。</p>
+<p><strong>EPIC</strong> 的思路更简单：只重算每块边界附近的 token，前后各 32 个，共 64 个。这一描述转引自 CacheSlide（R7P13 p.4、p.11）；EPIC 原文本页未取到，它是否另有首层全量这一步，未核。</p>
+<p><strong>算例：重算多少 token·层</strong>（推导，参数为假设）。设一个 RAG 请求有 4 篇各 1,000 token 的文档和 100 token 的问题，共 4,100 token，模型 32 层。全量 prefill 为 32 × 4,100 = 131,200 token·层。问题部分的 100 token 是新内容，每层都要算。</p>
+<ul>
+<li>CacheBlend：首层全量 4,100；其余 31 层每层重算 0.15 × 4,000 = 600 个，加上 100 个新 token，共 700 个。合计 4,100 + 31 × 700 = 25,800，约占全量的 19.7%。</li>
+<li>EPIC（只按每块 64 个计，不加首层全量）：每层 4 × 64 + 100 = 356，合计 32 × 356 = 11,392，约 8.7%。</li>
+</ul>
+<p>这里只数了 token·层，没有计入注意力随长度增长的部分，也没有计入加载时间。文档越短、块越多，EPIC 的每块固定开销占比越高（见练习 2）。</p>
+<p>两种方法都是近似：重算比例越低越快，质量也越依赖“挑中的恰好是该重算的 token”。CacheBlend 论文自己承认，Llama-70B 重算 15% token 每层要 7 ms，而 NVMe 加载一层只要 4 ms，加载掩盖不住重算（见卡片）。</p>
+
+<h2 id="4-训练耦合kvlink">4. 训练耦合：KVLink</h2>
+<p>KVLink（NeurIPS'25）走另一条路：不在线挑 token 重算，而是让模型学会在拼接后的 KV 上工作（R7P01 p.3–5）。</p>
+<ul>
+<li><strong>修位置</strong>：存 RoPE 之前的 KV，即 W·x，拼接后统一施加全局旋转。</li>
+<li><strong>修跨文档注意力</strong>：每篇文档后追加 K 个 link token（论文试了 K = 0、1、5），配合自定义注意力掩码，让 link token 看到前面的文档。模型要联合微调，论文用 6,000 步、8×H100。</li>
+<li><strong>在线代价</strong>：拼接后只对 link token 和新 token 做一次前向。</li>
+</ul>
+<p>沿用 §3 的算例（推导）：4 篇文档各接 5 个 link token，共 20 个，加 100 个问题 token，32 × 120 = 3,840 token·层，约占全量的 2.9%。代价是模型必须换成微调后的版本。</p>
+<p>作者自报的结果分两部分看。</p>
+<ul>
+<li><strong>时延</strong>：TTFT 最多降低 96%。实验固定 10 篇文档、每篇 100–500 token，总长 1,000–5,000 token；预计算的 KV 存在 CPU 内存里，对照组是每次全量编码的标准推理（p.6–8）。TTFT 实验的 GPU 型号本页未摘录。</li>
+<li><strong>精度</strong>：对比对象是 Table 1 里表现最好的复用基线 BlockAttention（同样要微调，用相同的数据和超参），另外两个基线 PromptCache 和 CacheBlend 低得多（p.5–6）。按 Table 1 复算，KVLink<sub>5</sub> 相对 BlockAttention 在五个 QA 数据集（NQ、2WikiMQA、TriviaQA、HotpotQA、MuSiQue）上的准确率百分点差的平均值，1B、3B、8B 分别为 +4.32、+4.00、+1.12。三个规模再平均是 3.15；摘要写的“平均 4%”只与 1B、3B 两行接近（p.1、p.6）。</li>
+</ul>
+<p>存储上，1,000 token 的文本约 5 KB，对应的 Llama3-8B KV 约 131 MB（p.4）；复算 1,000 × 131,072 B = 131,072,000 B，这里的 MB 是十进制，约合 125 MiB（推导）。</p>
+<p>输的条件。论文承认，2WikiMQA 和 TriviaQA 的训练集在它的训练数据里，这两个数据集上的领先幅度也最小（p.7）。按表格复算（推导）还有三点：</p>
+<ul>
+<li>8B 的 GSM8K 从原版 85.1 降到 75.7，IFEval-P 从 78.7 降到 76.2（Table 2，p.8），降幅比正文所说“通常 &lt; 3%”更大；正文对比的是 ARC-C 和 WG。</li>
+<li>论文称在 NQ 上领先最强基线 6.6%（p.2）。按 Table 1 三个规模逐行复算 NQ 列（KVLink<sub>5</sub> 对 BlockAttention 的百分点差），分别为 6.0、5.6、1.7，都不是 6.6。同一句里 HotpotQA 的 7.3% 与 1B 行吻合（55.6 − 48.3）。本页只核了 Table 1 与 p.2 这一句，没有读附录，不排除 6.6 另有口径。</li>
+<li>没有测 batch 和吞吐。</li>
+</ul>
+
+<h2 id="5-改位置编码cacheslide">5. 改位置编码：CacheSlide</h2>
+<p>CacheSlide（FAST'26）针对 agent 场景：prompt 由固定段和更新段交错组成，相对顺序不变，绝对位置随更新段长度漂移，论文称之为 RPDC（R7P13 p.2–3）。它的观察是：位置平移 0–1000 token 时，RoPE 下 KV 的相似度指标 CKSim 下降超过 90%，换成 CoPE 只降 28%（p.6 Fig.4）。</p>
+<ul>
+<li><strong>修位置</strong>：CCPE 基于 CoPE（一种上下文相关的位置编码），把复用块的位置区间固定下来。这要给模型接 CoPE 适配器并做持续预训练（用 LoRA）；关闭 CoPE 可回到 RoPE 或 ALiBi（p.7–8）。</li>
+<li><strong>修固定段与更新段之间的注意力</strong>：首层全量计算偏差，选出约 26% 的 token，跨层融合，并每 4 层按 CKSim 门控（p.8–10）。</li>
+<li><strong>存储侧</strong>：SLIDE 把层内加载与写入解耦，写回 SSD 时做脏页感知（p.9–10）。</li>
+</ul>
+<p>作者自报的设置为 A100、vLLM 0.8.5，模型 Mistral-7B、MPT-30B 和 Llama-3-70B（两卡）。摘要称延迟降低 3.11–4.3×、吞吐提升 3.5–5.8×，这组倍数对应哪个基线，本页未核清。Fig.10 给出 TTFT 相对 ContextCache 降低 2.4–3.3×、相对 CacheBlend 降低 1.21–2.11×；SSD 写放大降低 3.11–3.62×（p.11–14）。输的条件论文没有正面承认。推导上有三点：基线方法关闭了 CoPE，比较不对称；要改模型；top-k 比例与门控阈值要按负载调。</p>
+
+<h2 id="6-跨模型droidspeak">6. 跨模型：DroidSpeak</h2>
+<p>DroidSpeak（NSDI'26）复用的是<strong>同一段前缀</strong>在<strong>另一个模型</strong>下的 KV，两个模型是同一基座的不同微调变体。严格说它不是非前缀复用，而是把复用范围往“模型”这一维扩展。放在这里，是因为它面对的也是“KV 有偏差，重算哪一部分”的问题（R7P02 p.322–330）。</p>
+<p>问题的量级：在 A100 上，40K token 的 KV 复用可以把 prefill 从 4 s 降到 0.08 s；但整段直接复用另一个模型的 KV，HotpotQA 上多数模型对会掉 50% 以上（p.322）。核心观察是，约 11% 的层是关键层，而且在不同输入下基本稳定（p.323）。</p>
+<ul>
+<li><strong>判定关键层</strong>：逐层测试“只复用这一层”，F1 下降超过 10% 的记为 critical（p.323）。</li>
+<li><strong>为什么要连续层组</strong>：重算从 transition 层开始，以发送方模型在该层的 E cache（该层的输入隐藏状态）为起点。层组不连续，就要多次加载 E cache，误差会叠加，所以选连续层组（p.324）。在 Pareto 前沿上按容差选点，profiling 默认容差 5%，在线实验用 1%（p.324、p.328）。</li>
+<li><strong>实现</strong>：约 3K 行 Python，基于 LMCache 0.1.4 和 vLLM，key 是“上下文文本 hash + LLM”（p.326）。</li>
+</ul>
+<p><strong>算例：E cache 比 KV 大多少</strong>（推导）。8B GQA 模型每层的 E 是 4096 × 2 B = 8 KiB/token，KV 是 2 × 8 × 128 × 2 B = 4 KiB/token，比值 2；70B 模型是 8192 × 2 B = 16 KiB 对 4 KiB，比值 4，与论文 p.324 吻合。所以 transition 层传的是比 KV 更大的东西，带宽越高，流水并行的优势越小（论文承认，p.329）。</p>
+<p>作者自报的设置：两台 A100 VM（各 8×80GB），200 Gbps HDR IB；8 个模型对，70B 用 AWQ 4-bit。结果：prefill 加速 1.7–3.1×，平均 2.1×；吞吐 2–4×；同延迟下质量比扩展版 CacheBlend 高 5–33%，平均 16%（p.326–328）。论文内部有两处出入：p.324 写 Llama-3-8B 的 profiling 用 3 小时、分组后约提速 3 倍，p.329 写从 3.6 小时降到 1 小时；10K token 的 KV 写成“1.2GB”，按推导是 1,310,720,000 B = 1.31 GB = 1.22 GiB，实际指 GiB。论文承认的边界还有：只做两两模型对、数据漂移、并非每个模型对都适用（p.330）。</p>
+<p>跨模型复用与按模型隔离命名空间方向相反，例如 vLLM MooncakeStore 连接器的 <code>cache_prefix="auto"</code> 会把模型配置混进 key（N12）。两者不能同时成立，部署时要显式取舍；安全上的影响见<a href="security-and-isolation.html#8-复用越强共享面越大">安全页 §8</a>。</p>
+
+<h2 id="7-lmcache-mp-的实际实现">7. 四个基线里实际实现了什么</h2>
+<h3 id="71-lmcache-mp-blend">7.1 LMCache MP 的 blend：服务端只找片段、搬运、补位置</h3>
+<p>四个基线中，只有 LMCache MP 有非前缀复用的服务端实现，入口是 <code>--engine-type blend</code>；MP 的 <code>--engine-type</code> 只有 default 和 blend 两个取值（N06）。按请求顺序看，它做三件事：</p>
+<ol>
+<li><strong>STORE 时登记指纹</strong>：worker 0 在 L1 提交之后，按流顺序登记指纹（N01，文档描述）。指纹表按<strong>存入序列自己的 chunk 网格</strong>，把序列切成互不重叠的 256 token 窗口（N01）。</li>
+<li><strong>lookup 分三条腿</strong>：prefix 腿走普通前缀查询；指纹匹配腿二选一，要么由本地匹配器在<strong>查询序列的任意偏移</strong>上滚动探测，要么走 coordinator，以 <code>BlendNamespace(model_name, cache_salt, world_size, tags)</code> 区分命名空间（N02）；sparse 腿把 prefix 覆盖范围之外的候选一次性预取。匹配用的 chunk hash 是原上下文里的链式 hash，所以取回的 KV 带着原上下文的交叉注意力，也就是带着上下文误差（推导）。</li>
+<li><strong>retrieve</strong>：H2D 拷贝 → 只对发生位移的部分重做 K 的 RoPE → 逐 token scatter 写回。全部成功才算成功；建不出计划时，整个请求退回全量重算（N03）。这一步只修了 §1 里的位置误差。</li>
+</ol>
+<p>上下文误差由谁修？设计文档写的是“the forward recomputes the holes”。引擎侧负责重算的是运营组件注入的 <code>lmcache-cacheblend</code> vLLM 插件，运营文档把它的镜像标为私有（N04）。所以重算哪些 token、是否按论文的 HKVD 逐层筛选，用基线无法核实。用户文档写的是“在 chunk 边界选择性重算一小部分 token”（N05），这种措辞更接近 EPIC 的边界重算，而不是 CacheBlend 的 HKVD（推导）。与论文相比还有一个差别：论文按 chunk 查 hash 表，这里用 256 token 窗口的滚动指纹。</p>
+<p>本地匹配器只有一张全局表，不区分 salt 和模型，只校验 64 位 poly hash（N10）。它对多租户的影响见<a href="security-and-isolation.html#8-复用越强共享面越大">安全页 §8</a>；需要按命名空间隔离时，应走 coordinator 路径。源码细节见 <a href="implementations/lmcache/internals.html#9-5-mp-里的-cacheblend">LMCache 内部机制 §9.5</a>。</p>
+
+<h3 id="72-多长的文档才能被复用">7.2 多长的文档才能被复用（推导）</h3>
+<p>跨过文档边界的窗口包含文档前面的内容，在新请求里不会出现，所以只有完全落在文档内部、并且对齐原序列 chunk 网格的窗口才可能命中。设 chunk 大小为 C，文档长 L，它在原序列中距下一个网格边界 a 个 token：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>n</mi><mtext>win</mtext></msub><mo>=</mo><mrow><mo>⌊</mo><mfrac><mrow><mi>L</mi><mo>−</mo><mi>a</mi></mrow><mi>C</mi></mfrac><mo>⌋</mo></mrow><mo>,</mo><mspace width="1em"/><mn>0</mn><mo>≤</mo><mi>a</mi><mo>≤</mo><mi>C</mi><mo>−</mo><mn>1</mn></math></div>
+<p>要对任意 a 都保证至少命中一个窗口，需要最坏情况 a = C − 1 也成立：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>L</mi><mo>−</mo><mo>(</mo><mi>C</mi><mo>−</mo><mn>1</mn><mo>)</mo><mo>≥</mo><mi>C</mi><mspace width="0.5em"/><mo>⇔</mo><mspace width="0.5em"/><mi>L</mi><mo>≥</mo><mn>2</mn><mi>C</mi><mo>−</mo><mn>1</mn><mo>=</mo><mn>511</mn><mspace width="0.5em"/><mo>(</mo><mi>C</mi><mo>=</mo><mn>256</mn><mo>)</mo></math></div>
+<p>所以 C = 256 时，文档要有 511 token 才能保证命中至少一个窗口；不到 256 token 的文档永远不会命中；256 到 510 token 之间，能否命中取决于它在原序列里落在网格的什么位置。chunk 大小可以经协商变大（见 <a href="implementations/lmcache/internals.html#4-key-chunk-和-group">LMCache 内部机制 §4</a>），门槛随之提高。</p>
+
+<h3 id="73-其余三个基线">7.3 其余三个基线</h3>
+<ul>
+<li><strong>vLLM</strong>：核心代码里没有非前缀复用（N08）。树内旧版 LMCache 适配器的 <code>enable_blending</code> 路径还在，但它 import 的 <code>lmcache.v1.compute.blend</code> 在 LMCache <code>bcafb03140</code> 里不存在（N07）。由此可以推出，与基线 LMCache 搭配时这条路径无法使用，而且它不属于 MP 架构。</li>
+<li><strong>SGLang</strong>：<code>python/sglang/srt</code> 里没有 CacheBlend 类实现（N08）。</li>
+<li><strong>Mooncake</strong>：只是存储层，没有复用逻辑（未专门检索）。</li>
+<li><strong>KVLink、DroidSpeak、CacheSlide</strong>：四个基线的 Python 代码里都没有找到（N08，有限检索）。</li>
+</ul>
+
+<h2 id="8-选型取舍">8. 选型取舍：复用范围 × 对齐代价 × 安全面</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>方法</th><th>复用范围</th><th>修正哪项误差</th><th>改不改模型</th><th>在线额外计算（§3 算例口径）</th><th>额外的安全面</th></tr></thead>
+<tbody>
+<tr><td>前缀缓存</td><td>同前文、同位置</td><td>不需要修正</td><td>不改</td><td>0</td><td>可按前缀逐 token 验证（安全页 §1）</td></tr>
+<tr><td>只修位置</td><td>任意位置</td><td>位置</td><td>不改</td><td>约 6×10<sup>−6</sup>（§1 算例二）</td><td>—；质量损失大</td></tr>
+<tr><td>CacheBlend</td><td>RAG 文档 chunk</td><td>上下文（HKVD 选择性重算）</td><td>不改</td><td>首层全量 + 每层约 15%，算例约 19.7%</td><td>任意窗口可单独测试，可做文档级成员推断</td></tr>
+<tr><td>EPIC（转引）</td><td>同上</td><td>块边界处的上下文</td><td>不改</td><td>每块 64 token，算例约 8.7%（是否有首层全量未核）</td><td>同上</td></tr>
+<tr><td>KVLink</td><td>独立编码的文档</td><td>位置 + 跨文档注意力（link token）</td><td>联合微调</td><td>link token + 新 token，算例约 2.9%</td><td>文档 KV 长期存库，静态存储暴露</td></tr>
+<tr><td>CacheSlide</td><td>agent 固定段</td><td>位置（CCPE）+ 固定段与更新段的注意力</td><td>CoPE 适配器持续预训练</td><td>约 26% token 逐层重算</td><td>资料未述</td></tr>
+<tr><td>DroidSpeak</td><td>同前缀、跨模型</td><td>跨模型的 KV 偏差</td><td>不改，每个模型对离线 profile</td><td>连续关键层组（平均约 11% 的层）+ E cache 传输</td><td>持有基座权重的人可尝试反推</td></tr>
+</tbody></table></div>
+<p>这张表可以读成三条取舍（推导）：</p>
+<ul>
+<li>复用范围越大，要修的误差越多：前缀不用修；换位置要修位置；换前文要修上下文；换模型要修跨模型偏差。</li>
+<li>不想付在线重算的代价，就得付训练的代价：KVLink、CacheSlide 的在线开销最低，但模型必须换。</li>
+<li>复用范围越大，共享面越大：可单独测试的窗口、长期存库的文档、跨模型的读者，都是前缀缓存没有的暴露面（安全页 §8）。</li>
+</ul>
+<p>另外，KV 混淆（KV-Cloak）在块内混合 token，与按 token 补位置、按 token scatter 写回冲突（安全页 §3.2）。</p>
+
+<h2 id="练习">练习</h2>
+<ol>
+<li>
+<p><strong>（代入计算）</strong>(a) 若 LMCache 协商后的 chunk 为 512，文档至少要多长才能保证命中一个窗口？(b) C = 256、L = 600 时，分别求 a = 0 和 a = 100 的可命中窗口数和可复用 token 占比。</p>
+<details><summary>参考答案</summary>
+<p>(a) L ≥ 2 × 512 − 1 = 1,023。(b) a = 0：⌊600/256⌋ = 2 个窗口，512 token，占 85.3%；a = 100：⌊500/256⌋ = 1 个窗口，256 token，占 42.7%。同一份文档的复用率取决于它在原序列里落在网格的什么位置；而且命中的窗口带着原上下文的交叉注意力，仍需要引擎侧重算来修上下文误差。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入计算）</strong>8 篇各 500 token 的文档，加 200 token 的问题，模型 32 层。按 §3、§4 的口径，求 CacheBlend（15%）、EPIC（每块 64、不加首层全量）、KVLink（每篇 5 个 link token）各要重算多少 token·层、占全量多少。与 §3 的算例相比，哪种方法的相对开销上升了，为什么？还有哪些代价没有计入？</p>
+<details><summary>参考答案</summary>
+<p>全量：32 × 4,200 = 134,400。CacheBlend：首层 4,200 + 31 × (0.15 × 4,000 + 200) = 4,200 + 31 × 800 = 29,000，约 21.6%。EPIC：32 × (8 × 64 + 200) = 32 × 712 = 22,784，约 17.0%。KVLink：32 × (8 × 5 + 200) = 7,680，约 5.7%。EPIC 从约 8.7% 升到约 17.0%，因为它的开销按块数计，文档变短、变多后，固定的 64 token 占比变大；问题段变长也抬高了三者的比例。没有计入的有：注意力随长度增长的部分、加载时间及其与重算的重叠、KVLink 的微调成本，以及首层挑选 token 之外的调度开销。</p>
+</details>
+</li>
+<li>
+<p><strong>（推导判断）</strong>某系统把文档 KV 搬到新位置后，只对 K 乘 R(Δ)，不重算任何 token。(a) 第 0 层的 KV（k<sup>(0)</sup> 与 v<sup>(0)</sup>）与重算相比误差是多少？(b) 第 10 层的 KV 呢？(c) V 要不要补转？</p>
+<details><summary>参考答案</summary>
+<p>(a) 第 0 层的输入只取决于 token，h<sup>(0)</sup><sub>new</sub> = h<sup>(0)</sup><sub>old</sub>，补转后 k<sup>(0)</sup> 的误差为 0，v<sup>(0)</sup> 本来就没有误差。但要注意，第 0 层的注意力输出 h<sup>(1)</sup> 需要文档 token 与新前文交互；不重算就得不到新的 h<sup>(1)</sup>，误差从这里开始出现。(b) 第 10 层的输入已经吸收了前文，补转只消除了位置项，剩下 R(p<sub>new</sub>)W<sub>k</sub>(h<sub>new</sub> − h<sub>old</sub>) 这一项上下文误差。(c) 不用补转，V 不带位置编码；但 V 同样有上下文误差 W<sub>v</sub>(h<sub>new</sub> − h<sub>old</sub>)。LMCache MP 的 retrieve 也只对 K 重做 RoPE，上下文误差交给引擎侧插件。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入计算）</strong>一个 70B 模型：80 层、8 个 KV 头、<code>head_dim</code> 128、隐藏维 8192、BF16。上下文 10,000 token。求整段 KV 的大小、一个 transition 层的 E cache 大小，以及 E cache 与该层 KV 的比值。</p>
+<details><summary>参考答案</summary>
+<p>每 token 整段 KV：80 × 2 × 8 × 128 × 2 B = 327,680 B = 320 KiB，× 10,000 = 3,200,000 KiB = 3,125 MiB ≈ 3.05 GiB。E cache 每层每 token 8192 × 2 B = 16 KiB，× 10,000 = 160,000 KiB = 156.25 MiB。该层 KV 每 token 4 KiB，10,000 token 共 39.06 MiB，比值为 4。</p>
+</details>
+</li>
+</ol>
+
+<h2 id="源码证据与验证边界">源码证据与验证边界</h2>
+<p>定位格式与性质分类同<a href="security-and-isolation.html#源码证据与验证边界">安全页</a>。全部结论来自静态阅读，不是实测。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>N01</td><td>STORE 后 worker 0 按流顺序登记指纹；按存入序列的 chunk 网格切成互不重叠的 256 token 窗口</td><td>LMCache <code>bcafb03140</code> · <code>docs/design/v1/multiprocess/modules/blend.md:88-99</code>；<code>lmcache/v1/multiprocess/modules/blend/matcher.py:50-128</code></td><td>登记时序为文档描述；窗口切分为实现事实</td></tr>
+<tr><td>N02</td><td>本地匹配器在查询序列任意偏移上滚动探测，命中槽位后比对完整 poly hash；coordinator 路径用 <code>BlendNamespace(model_name, cache_salt, world_size, tags)</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/multiprocess/modules/blend/matcher.py:141-202</code>；<code>lmcache/v1/multiprocess/modules/blend/lookup.py:786-795</code></td><td>实现事实；“取回的 KV 带原上下文”为推导</td></tr>
+<tr><td>N03</td><td>retrieve：H2D → 只对位移部分重做 K 的 RoPE → 逐 token scatter；全部成功才算成功，建不出计划回退全量重算</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/multiprocess/modules/blend/retrieve.py:2</code>、<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:481-491</code>、<code>lmcache/v1/multiprocess/modules/blend/retrieve.py:578-579</code>；<code>docs/design/v1/multiprocess/modules/blend.md:194-204</code></td><td>实现事实</td></tr>
+<tr><td>N04</td><td>“the forward recomputes the holes”；引擎侧 <code>lmcache-cacheblend</code> vLLM 插件由运营组件注入、镜像标为私有；在四个基线中检索 <code>cb_retrieve_pre_computed</code>，只出现在 LMCache 服务端与客户端传输层</td><td>LMCache <code>bcafb03140</code> · <code>docs/design/v1/multiprocess/modules/blend.md:125</code>；<code>docs/source/mp/operator.rst:1143-1159</code>、<code>docs/source/mp/operator.rst:1194-1196</code></td><td>文档描述；HKVD 是否实现未核；检索结论限于四个基线</td></tr>
+<tr><td>N05</td><td>用户文档写“在 chunk 边界选择性重算”</td><td>LMCache <code>bcafb03140</code> · <code>docs/source/kv_cache_optimizations/cacheblend.rst:4-7</code></td><td>文档描述；“更接近 EPIC”为推导</td></tr>
+<tr><td>N06</td><td>MP 的 <code>--engine-type</code> 只有 default 与 blend</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/multiprocess/config.py:481-487</code></td><td>实现事实</td></tr>
+<tr><td>N07</td><td>树内旧版适配器的 <code>enable_blending</code> 路径 import <code>lmcache.v1.compute.blend</code>；LMCache 基线中不存在 <code>lmcache/v1/compute/</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:17</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:515-517</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:626-631</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/lmcache_integration/vllm_v1_adapter.py:872-880</code>；LMCache <code>bcafb03140</code> · <code>lmcache/v1/compute/</code>（检索无结果）</td><td>实现事实；“无法使用”为推导</td></tr>
+<tr><td>N08</td><td>vLLM 核心无非前缀复用；SGLang 无 CacheBlend；四个基线的 Python 代码中没有 KVLink、DroidSpeak、CacheSlide</td><td>vLLM <code>dadf740edf</code> · <code>vllm/</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/srt/</code>；四个基线全部 <code>*.py</code>（检索）</td><td>实现事实，范围限于检索</td></tr>
+<tr><td>N09</td><td>§1 的误差分解与两个算例；§3、§4、§6 的 token·层与 E cache 算例；§7.2 的 511 token 门槛</td><td>由公式与注明的假设算出</td><td>推导</td></tr>
+<tr><td>N10</td><td>本地 blend 匹配器全局一张表，不区分 salt 和模型，只比 64 位 poly hash（同安全页 S25）</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/multiprocess/modules/blend/module.py:153-155</code>；<code>lmcache/v1/multiprocess/modules/blend/matcher.py:22-48</code>、<code>lmcache/v1/multiprocess/modules/blend/matcher.py:141-202</code></td><td>实现事实</td></tr>
+<tr><td>N11</td><td>第 0 层的 KV 只有位置误差；上下文误差从第 0 层注意力输出（第 1 层输入 h<sup>(1)</sup>）开始出现；因此挑 token 前要先完整算首层</td><td>由 §1 公式推出，与 R7P13 p.4、p.9 和 R7P05 p.4 的做法一致</td><td>推导</td></tr>
+<tr><td>N12</td><td>vLLM MooncakeStore 连接器 <code>cache_prefix</code> 默认 <code>""</code>，<code>"auto"</code> 按模型配置隔离</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py:219-252</code>；<code>docs/features/mooncake_store_connector_usage.md:366-375</code></td><td>实现事实</td></tr>
+</tbody></table></div>
+
+<h2 id="论文来源">论文来源</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>论文</th><th>会议 / 版本</th><th>本页用到的内容</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr><td>R7P01</td><td>KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse</td><td>NeurIPS'25（arXiv 2502.16002）</td><td>独立编码拼接的相对下降（p.2–3，转述）；机制与微调（p.3–5）；基线设置（p.5）；Table 1（p.6）；Table 2（p.8）；TTFT 设置（p.6–8）；存储量（p.4）；CacheBlend 复现比例 18%（p.5）</td><td>作者自报；精度提升是 KVLink<sub>5</sub> 相对表内最强基线 BlockAttention 的百分点差；NQ 的 6.6% 与 Table 1 不符（只核了 Table 1 与 p.2）；TTFT 为 KV 在 CPU 内存、对照全量编码；TTFT 实验的 GPU 型号本页未摘录；附录未读；开源仓库 UCSB-NLP-Chang/KVLink，许可证未核</td></tr>
+<tr><td>R7P02</td><td>DroidSpeak（NSDI 版改题为 across fine-tuned model variants）</td><td>NSDI'26（印刷页 322–330）</td><td>动机（p.322）、关键层（p.323）、连续层组与容差（p.324、p.328）、实现（p.326）、结果（p.326–328）、边界（p.329–330）</td><td>作者自报；两台 8×A100 VM、200 Gbps HDR IB；论文内部 profiling 时长有出入；“1.2GB”实为 GiB</td></tr>
+<tr><td>R7P03</td><td>DroidSpeak（arXiv 2411.02820）</td><td>arXiv</td><td>链接为双盲匿名化（p.2）</td><td>第 2 页之后与 NSDI 版的差异未核</td></tr>
+<tr><td>R7P13</td><td>CacheSlide</td><td>FAST'26（印刷页 83–95）</td><td>RPDC（p.2–3）；CKSim 观察（p.6）；CCPE、加权修正、SLIDE（p.7–10）；结果（p.11–14）；EPIC 的转引描述（p.4、p.11）；CacheBlend 首层挑选（p.4）</td><td>作者自报；A100、vLLM 0.8.5；摘要倍数对应的基线未核清；开源仓库 SJTU-Storage-Lab/CacheSlide</td></tr>
+<tr><td>EPIC</td><td>EPIC（位置无关的上下文缓存）</td><td>原文未取到</td><td>每块边界前后各 32 token</td><td>全部转引自 R7P13</td></tr>
+<tr><td>R7P05</td><td>Shadow in the Cache</td><td>NDSS'26（arXiv 版）</td><td>首层代数求逆（p.4）</td><td>见安全页</td></tr>
+<tr><td>CacheBlend</td><td>CacheBlend</td><td>EuroSys'25</td><td>首层全量 + HKVD、r* = 15%</td><td>完整数字见业界方案 §5 卡片；本页未重读原文</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-位置误差与上下文误差">1. 前缀复用为什么要求位置和前文都一致</a><a class="level-2" href="#2-只修位置够不够">2. 只修位置够不够</a><a class="level-2" href="#3-免训练的选择性重算">3. 免训练的选择性重算：CacheBlend 与 EPIC</a><a class="level-2" href="#4-训练耦合kvlink">4. 训练耦合：KVLink</a><a class="level-2" href="#5-改位置编码cacheslide">5. 改位置编码：CacheSlide</a><a class="level-2" href="#6-跨模型droidspeak">6. 跨模型：DroidSpeak</a><a class="level-2" href="#7-lmcache-mp-的实际实现">7. 四个基线里实际实现了什么</a><a class="level-3" href="#71-lmcache-mp-blend">7.1 LMCache MP 的 blend：服务端只找片段、搬运、补位置</a><a class="level-3" href="#72-多长的文档才能被复用">7.2 多长的文档才能被复用（推导）</a><a class="level-3" href="#73-其余三个基线">7.3 其余三个基线</a><a class="level-2" href="#8-选型取舍">8. 选型取舍：复用范围 × 对齐代价 × 安全面</a><a class="level-2" href="#练习">练习</a><a class="level-2" href="#源码证据与验证边界">源码证据与验证边界</a><a class="level-2" href="#论文来源">论文来源</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

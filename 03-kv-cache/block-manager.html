@@ -41,6 +41,8 @@
 <a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -55,6 +57,7 @@
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -197,6 +200,7 @@
 <li>驱动不支持 VMM。</li>
 </ul>
 <p>用户显式开启 <code>enable_extensible_kv_cache</code> 而环境不支持时，直接报错，不会悄悄回退。</p>
+<p>extensible 用的也是 CUDA 虚拟内存（VMM），但它和论文 vAttention 不是一回事。这里是整个 KV 池先预留地址、warmup 后按实测剩余显存提交物理页，块仍是分页的块，kernel 照样查块表。vAttention 则让每个请求每层的 K、V 在虚拟地址上连续，物理页按请求长度映射（原生 2 MB 粒度），kernel 不必查块表，代价是页粒度上的浪费，以及前缀共享要做多重映射。两者的取舍见<a href="../04-storage/memory-tiering-and-ssd.html#2-先把-hbm-用满">内存分层与 SSD 第 2 节</a>。</p>
 
 <h3 id="22-每块多少字节">2.2 每块多少字节</h3>
 <p>有了可用字节，块数就是一次整除；设了 <code>num_gpu_blocks_override</code> 时直接用设定值（<code>vllm/v1/core/kv_cache_planning.py:583-623</code>）：</p>
@@ -354,7 +358,7 @@
 <ul>
 <li><strong>hash 函数</strong>：配置字段 <code>prefix_caching_hash_algo</code>，默认 <code>"sha256"</code>，即先 pickle 序列化再算 SHA-256。可选 <code>sha256_cbor</code>（规范 CBOR 序列化，可跨语言复现）、<code>xxhash</code>、<code>xxhash_cbor</code>（<code>vllm/config/cache.py:270-285</code>）。</li>
 <li><strong>初始值 <code>NONE_HASH</code> 的种子</strong>：设了 <code>PYTHONHASHSEED</code> 就用它。否则，加密类算法用固定值 <code>"vllm-none-hash"</code>，不同进程天然一致；xxhash 类每个进程随机生成种子并打警告，这时跨进程、跨实例的 hash 对不上（<code>vllm/v1/core/kv_cache_utils.py:104-156</code>）。</li>
-<li><strong>额外 key</strong>（<code>extra_keys</code>）：把会改变 KV、却不体现在 token 上的因素也算进去（<code>vllm/v1/core/kv_cache_utils.py:512-624</code>）。
+<li><strong>额外 key</strong>（<code>extra_keys</code>）：把会改变 KV、却不体现在 token 上的因素也算进去（各项的生成在 <code>vllm/v1/core/kv_cache_utils.py:512-624</code>，按块组装成元组在 <code>vllm/v1/core/kv_cache_utils.py:627-665</code>）。
 <ul>
 <li>LoRA：<code>("lora", lora_name, lora_path)</code>。同一个 LoRA 名称改指向另一份 adapter 时，不会误复用。</li>
 <li>多模态：每个与本块相交的输入记一条 <code>("mm", identifier, 相对块首的 offset)</code>。</li>
@@ -730,7 +734,7 @@
 <li><strong>读取</strong>：<code>sync_load_budget_bytes</code> 默认 0，所以有命中就走异步加载。加载失败的请求标为 <code>load_failed</code>，此后不再从下沉层加载（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:916-1012, 1526-1534</code>）。</li>
 <li><strong>释放 GPU 源块</strong>：<code>request_finished</code> 返回 False，不推迟释放。connector 改为登记“延迟 fence”：如果一个仍有在途 store 的 GPU 块在后续 step 被重新分配，就把对应的 job 放进 <code>jobs_to_flush</code>，由 worker 先等它完成（<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py:1368-1391, 1577-1630</code>）。</li>
 </ul>
-<p>和 LMCache 的分工：原生 offload 只管本机 CPU（以及 <code>vllm/v1/kv_offload/tiering/</code> 里的多级后端），以 chunk 和组为单位；LMCache 走 <code>LMCacheMPConnector</code>，容量和跨实例共享由外部进程管理。<code>vllm/v1/kv_offload/tiering/</code> 里 fs、obj、p2p 等后端的层间提升与降级语义本页未读；整个下沉链路的通用视角见<a href="../04-storage/tiered-offload.html">KV 分层卸载</a>。</p>
+<p>和 LMCache 的分工：原生 offload 只管本机 CPU（以及 <code>vllm/v1/kv_offload/tiering/</code> 里的多级后端），以 chunk 和组为单位；LMCache 走 <code>LMCacheMPConnector</code>，容量和跨实例共享由外部进程管理。<code>vllm/v1/kv_offload/tiering/</code> 里 <code>fs</code> 后端的文件粒度、O_DIRECT 探测、C 扩展与 Python 两条 I/O 路径和线程模型见<a href="../04-storage/memory-tiering-and-ssd.html#10-四个框架的盘路径">内存分层与 SSD 第 10 节</a>；fs、obj、p2p 等后端的层间提升与降级语义本页未读；整个下沉链路的通用视角见<a href="../04-storage/tiered-offload.html">KV 分层卸载</a>。</p>
 
 <h3 id="103-cuda-graph-下的块表与-slot-mapping">10.3 CUDA Graph 下的块表与 slot mapping</h3>
 <p>CUDA Graph 回放时，kernel 读写的张量地址必须和捕获时相同；每轮的块表和 slot mapping 却都在变。解决办法是：用持久的 GPU 缓冲承载它们，每轮只改内容，不换地址。</p>
@@ -849,7 +853,7 @@
 <tr><td>B13</td><td><code>KVCacheBlock</code> 字段；空闲队列操作（<code>prepend_n</code> 保持传入顺序）</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:159-214</code>、<code>vllm/v1/core/kv_cache_utils.py:248-509</code>（<code>prepend_n</code> 428-447）</td><td>实现事实</td></tr>
 <tr><td>B14</td><td>null 块；hash 表存块号且不去重；分配、命中、可写判定、释放、unpin、evict、reset 的行为</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/block_pool.py:38-104</code>、<code>vllm/v1/core/block_pool.py:164-165</code>、<code>vllm/v1/core/block_pool.py:681-901</code></td><td>实现事实</td></tr>
 <tr><td>B15</td><td><code>evict_first</code> 的两个调用方</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/simple_kv_offload/manager.py:1238-1241</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/umbp/scheduler.py:96-113</code></td><td>实现事实</td></tr>
-<tr><td>B16</td><td>hash 链的构成、默认算法、<code>NONE_HASH</code> 种子规则、额外 key 的组成</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:104-156</code>、<code>vllm/v1/core/kv_cache_utils.py:512-624</code>、<code>vllm/v1/core/kv_cache_utils.py:697-727</code>、<code>vllm/config/cache.py:270-285</code></td><td>实现事实；<code>cache_salt</code> 只加在首块的组装代码未逐行跟</td></tr>
+<tr><td>B16</td><td>hash 链的构成、默认算法、<code>NONE_HASH</code> 种子规则、额外 key 的组成；<code>cache_salt</code> 只在 <code>start_token_idx == 0</code> 时追加</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:104-156</code>、<code>vllm/v1/core/kv_cache_utils.py:512-624</code>、<code>vllm/v1/core/kv_cache_utils.py:627-665</code>（首块追加 salt 在 <code>:649-653</code>）、<code>vllm/v1/core/kv_cache_utils.py:697-727</code>、<code>vllm/config/cache.py:270-285</code></td><td>实现事实</td></tr>
 <tr><td>B17</td><td>hash 在请求创建和追加 token 时计算；在 <code>allocate_slots</code> 中、forward 之前登记，上限截到 <code>num_tokens</code>；已登记块不重复处理；PD 下推迟登记</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/request.py:300-303, 333-334</code>、<code>vllm/v1/core/block_pool.py:203-278</code>（已登记即返回 238-240，创建时计算的说明 218-219）、<code>vllm/v1/core/kv_cache_manager.py:631-645</code></td><td>实现事实；126/127 的例子为推导；“同一步内被其他请求命中仍然安全”依赖 MRV2 内的执行顺序，未核</td></tr>
 <tr><td>B18</td><td>块内细粒度命中的启用条件：align Mamba 组块大于 hash 粒度（DCP &gt; 1 时不小于）；其余有效块大小不等于 hash 粒度的可缓存组必须支持细粒度查找</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:752-788</code>、<code>vllm/v1/core/block_pool.py:459-578</code></td><td>实现事实；Mamba align 模式的检查点粒度未核</td></tr>
 <tr><td>B19</td><td>命中上界与 <code>prefix_cache_hit_limit</code>；有上限时跳过外部命中</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/request.py:352-377</code>、<code>vllm/v1/core/kv_cache_manager.py:250-252, 317-328</code>、<code>vllm/v1/core/sched/scheduler.py:1149-1155</code></td><td>实现事实</td></tr>

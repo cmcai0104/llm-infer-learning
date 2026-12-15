@@ -40,6 +40,8 @@
 <a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -266,6 +269,8 @@
 <tr><td>引擎里的块怎样分配、命中、释放和淘汰（带动态演示）</td><td><a href="block-manager.html">块管理器深入</a></td></tr>
 <tr><td>MLA、滑窗、混合状态、MoE、KV 量化、多模态</td><td><a href="model-variants.html">复杂模型与 KV 存储</a></td></tr>
 <tr><td>多池、状态与前缀树在固定版本实现里怎样落地</td><td><a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV</a></td></tr>
+<tr><td>共享缓存怎样泄露信息、命名空间在哪一层丢失、配额与加密边界</td><td><a href="security-and-isolation.html">KV 安全与租户隔离</a></td></tr>
+<tr><td>前缀不同还想复用：位置/上下文误差与各家修法</td><td><a href="non-prefix-reuse.html">非前缀复用</a></td></tr>
 <tr><td>数据进入共享存储之后</td><td><a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解</a></td></tr>
 </tbody></table></div>
 <p>本页定位：<a href="compression-and-selection.html">KV 压缩、量化与选择性保留</a>回答“能不能少存、少存之后还能不能复用”——字节账、精度条件与前缀复用规则的冲突；<a href="model-variants.html">复杂模型与 KV 存储</a>回答“这类模型要存什么”。压缩改变每 token 的字节数与可复用性，不改变前面的复用判定。</p>

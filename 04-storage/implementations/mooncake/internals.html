@@ -41,6 +41,8 @@
 <a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../../../03-kv-cache/non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -55,6 +57,7 @@
 <a href="../../kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../../systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="architecture.html">Mooncake：知识地图与设计图</a>
 <a href="internals.html" aria-current="page">Mooncake：Store 内核与源码路线</a>
@@ -412,7 +415,7 @@ git grep -n 'submitTransfer' -- mooncake-transfer-engine
 <li>DFS、NVMe-oF、对象存储等各有不同地址描述、恢复和 I/O 路径。</li>
 <li>某个写操作成功的含义要看其后端：内存成功、文件写完成、<code>fsync</code>、跨节点复制是不同保证。</li>
 </ul>
-<p>有 SSD 文件不代表服务重启后必能重建所有 key 与可读位置。恢复还依赖元数据、客户端资源重新注册和后端一致性。</p>
+<p>有 SSD 文件不代表服务重启后必能重建所有 key 与可读位置。恢复还依赖元数据、客户端资源重新注册和后端一致性。SSD offload 在本基线默认关闭；开启后后端描述符要怎样写全名、bucket 的默认参数，以及写路径是否用 io_uring、O_DIRECT，见<a href="../../memory-tiering-and-ssd.html#10-四个框架的盘路径">内存分层与 SSD 第 10 节</a>。</p>
 <h2 id="9-transfer-engine把对象访问落成字节移动">9. Transfer Engine：把对象访问落成字节移动</h2>
 <p>Store 负责 key 语义，TE 面向地址、长度、segment 和操作，不知道 token、模型或前缀是什么。</p>
 <p>注册、批量传输、RDMA、NUMA 和零拷贝的详细解释已归入<a href="../../../05-transfer/implementations/mooncake/transfer-engine.html">Transfer Engine 实现专题</a>。阅读 Store 时重点关注：如何保护源/目标空间，如何处理传输完成或失败，以及何时发布对象和回收资源。</p>

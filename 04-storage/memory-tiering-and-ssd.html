@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details><summary>03 KV Cache 管理</summary>
+<a href="../03-kv-cache/index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="../03-kv-cache/semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="../03-kv-cache/capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="../03-kv-cache/block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../03-kv-cache/non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
+<a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="../03-kv-cache/implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="../03-kv-cache/implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="../03-kv-cache/implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="../03-kv-cache/implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="../03-kv-cache/implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details open><summary>04 分布式存储</summary>
+<a href="index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="memory-tiering-and-ssd.html" aria-current="page">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
+<a href="implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">04 分布式存储 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</h1>
+<p><a href="index.html">分布式存储主题</a> · <a href="tiered-offload.html">KV 分层卸载</a> · <a href="systems-landscape.html">业界方案横向对比</a></p>
+<p><strong>本页定位</strong>：<a href="tiered-offload.html">KV 分层卸载</a>跟着一份 KV 讲它怎样下沉、怎样被提升、异步保存与加载怎样失败。本页不重讲这些，而是回答它没有展开的五件事：每一层有多大、实际能跑多快，从哪一层加载才比重算快；HBM 自身怎样用满，也就是虚拟内存预留和按需提交；DRAM 这一层除了“把 KV 搬回 GPU”，还能不能把计算搬过去；SSD 读路径上时间花在哪一段，各篇论文分别修哪一段；vLLM、LMCache、SGLang HiCache、Mooncake 四个框架的盘路径实际用什么 I/O 方式。另外三块内容只链接不重算：层间重叠的判据与 buffer 算例见<a href="tiered-offload.html#load-and-overlap">分层卸载第 4 节</a>，远端加载的交叉点见<a href="tiered-offload.html#load-vs-prefill-crossover">第 4.2 节</a>，SSD 写寿命见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4</a>。</p>
+<p>源码基线：vLLM <code>dadf740edf</code>、SGLang <code>8f44124e60</code>、LMCache <code>bcafb03140</code>（只讲 MP 架构）、Mooncake <code>7a34af83f8</code>，路径都相对仓库根。论文写作“ID p.页码”，页码按 PDF 页序计，不是期刊页码；论文名、会议和适用边界列在页末来源表里。论文数字一律是作者自报，只在其注明的硬件、模型和基线下成立。本页没有任何 GPU、SSD 或 RDMA 实测，标为“推导”的数字都是按来源参数或注明的假设做的算术。</p>
+
+<h2 id="1-从哪一层取回才划算">1. 命中了，但从哪一层取回来才划算</h2>
+<p>设一条请求带着 8,192 token 的前缀到达，前缀缓存报告全部命中。命中只说明这段 KV 在系统里，它可能在 HBM，也可能在主机内存、本地 NVMe、远端 DRAM 或远端 SSD。除了 HBM，其余各层都要先把字节搬回 GPU。如果搬运比重新 prefill 还慢，这次命中就是负收益。所以先要知道每层的容量和有效带宽，再用一个门槛来判断。</p>
+
+<h3 id="11-层次表">1.1 层次表：容量、有效带宽和粒度</h3>
+<p>下表集中列出本页来源里能找到的各层数字。“有效带宽”指在给定传输大小和调用方式下实际测到的带宽，通常明显低于链路标称值。GB 与 GiB、GB/s 与 GiB/s 按原文口径分开写。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>层</th><th>容量量级（作者自报）</th><th>带宽（作者自报，口径照抄）</th><th>访问粒度与对齐</th></tr></thead>
+<tbody>
+<tr><td>HBM</td><td>GH200 96 GB HBM3（R7P11 p.11）；B200 180 GB HBM3e（R7P10 p.8）</td><td>3–4 TB/s（R7P11 p.2）</td><td>kernel 直接访问；PagedAttention 页 1–32 token（R7P12 p.4）</td></tr>
+<tr><td>主机 DRAM ↔ GPU，经 PCIe 5.0 ×16</td><td>H200 节点 1.6 TB（R7P12 p.9）；B200 节点 3 TB（R7P10 p.8）</td><td>理论单向 64 GB/s（R7P12 p.9）。B200 上 <code>cudaMemcpyAsync</code> 读 46–48 GiB/s、写 32–34 GiB/s（R7P10 Table 3，p.8）。页大小 32、加载 8,192 token 时只用到理论值约 22%（R7P12 p.4–5）；1–2 MB 级的传输才能到 75–80%（R7P12 p.4）</td><td>按 DMA 描述符；GPU 辅助 I/O 以 128 B 粒度即可高效（R7P12 p.6）</td></tr>
+<tr><td>主机内存 ↔ GPU，经 NVLink-C2C（GH200）</td><td>464 GB LPDDR5X（R7P12 p.9）</td><td>900 GB/s 是双向合计，每方向 450 GB/s（R7P11 p.4–5）；CPU 侧内存 384 GB/s（R7P12 p.9）；同样的 8,192 token 拷贝只用到约 5%（R7P12 p.5）</td><td>零拷贝时每个 SM 约以 100 KB 的 tile 并发访问（R7P11 p.4）</td></tr>
+<tr><td>主机 DRAM 供 CPU 计算</td><td>—</td><td>x86 服务器约 200 GB/s；对照 A10G 显存 600 GB/s（R7P08 p.3）</td><td>—</td></tr>
+<tr><td>CXL 内存</td><td colspan="3">本页来源中没有 CXL 的测量，不列数字</td></tr>
+<tr><td>本地 NVMe 单盘</td><td>1 TB 990 PRO（R7P17 p.10）</td><td>990 PRO 最高 7.5 GB/s、1.2M IOPS；KIOXIA BG6 5.0 GB/s（R7P17 p.12）；Intel P5510 7 GB/s（R7P12 p.9）</td><td>4 KiB LBA；随机小块读远低于顺序读（R7P17 Fig.1b，p.4）</td></tr>
+<tr><td>本地 NVMe 阵列 + GDS</td><td>8 × 3.84 TB PM9A3 组 RAID0（R7P10 Table 3）</td><td>cuFile 读 19.3 GiB/s、写 21.3 GiB/s（R7P10 Table 3，p.8）</td><td>cuFile 要求 4 KiB 对齐（R7P10 p.7）；LMCache 单次 GDS DMA 不超过 16 MiB（T15）</td></tr>
+<tr><td>SATA SSD 阵列</td><td>4 盘 RAID-5（R7P15 p.11）</td><td>1.5 GB/s（R7P15 p.11）</td><td>—</td></tr>
+<tr><td>远端 DRAM</td><td>—</td><td>GPUDirect RDMA 读 31–33 GiB/s（R7P10 Table 3）；Mooncake 论文 4 × 200 Gbit/s 时 87 GB/s（见<a href="systems-landscape.html#paper-cards">对比页 Mooncake 卡</a>）</td><td>—</td></tr>
+<tr><td>远端 SSD</td><td>—</td><td>由 owner 读盘后经 RDMA 送出，读 6.3 GiB/s（R7P10 Table 3）</td><td>—</td></tr>
+</tbody></table></div>
+<p>表里几乎没有单次时延，因为来源本身就很少给。可用的只有两处：SolidAttention 在 batch = 1 时从 SSD 加载 1k token 的 KV 约 40 ms（R7P17 p.5）；Strata 报告 1k token 输入的 cache resolve time 为数百毫秒到数秒（R7P12 p.12），但这个量包含 prefill 和调度时间，不是 I/O 时延。本页因此不给各层的微秒级时延，判断加载还是重算，用带宽就够了。G1–G4 的层次定义和“带宽是消息大小的函数”见<a href="tiered-offload.html#tiers-and-paths">分层卸载第 1 节</a>与<a href="tiered-offload.html#bandwidth-vs-message-size">第 2.2 节</a>。</p>
+
+<h3 id="12-带宽门槛">1.2 加载比重算快的门槛（推导）</h3>
+<p>记命中 token 数为 <var>L</var>，每 token 的 KV 字节为 <var>b</var>，该层到 GPU 的有效带宽为 <var>B</var>，一次加载的固定开销（查找、提交、按对象计的主机侧开销）为 <var>t</var><sub>0</sub>，本机 prefill 吞吐为 <var>P</var>（token/s）。不考虑重叠时，加载比重算快的条件是：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>t</mi><mn>0</mn></msub><mo>+</mo><mfrac><mrow><mi>L</mi><mo>·</mo><mi>b</mi></mrow><mi>B</mi></mfrac><mo>&lt;</mo><mfrac><mi>L</mi><mi>P</mi></mfrac><mspace width="1em"/><mo>⟺</mo><mspace width="1em"/><mi>B</mi><mo>&gt;</mo><mfrac><mrow><mi>b</mi><mo>·</mo><mi>P</mi></mrow><mrow><mn>1</mn><mo>−</mo><msub><mi>t</mi><mn>0</mn></msub><mi>P</mi><mo>/</mo><mi>L</mi></mrow></mfrac></math>
+</div>
+<p>右式只在 <var>t</var><sub>0</sub><var>P</var> &lt; <var>L</var> 时有意义。<var>L</var> ≤ <var>t</var><sub>0</sub><var>P</var> 时，光是固定开销就超过了整段重算的时间，带宽再高也赢不了。令 <var>t</var><sub>0</sub> → 0，就得到带宽门槛：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>B</mi><mo>*</mo></msup><mo>=</mo><mi>b</mi><mo>·</mo><mi>P</mi></math>
+</div>
+<p>代入 Llama-3.1-8B（32 层、8 个 KV head、head_dim 128、BF16）：<var>b</var> = 2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB，算式见<a href="tiered-offload.html#layout-and-block-size">分层卸载 2.1</a>。<var>P</var> 取本库教学值 20,000 token/s/GPU（与 <a href="kv-cache-storage.html">KV Cache 存储详解</a>的算例一致，不是实测）：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>B</mi><mo>*</mo></msup><mo>=</mo><mn>131072</mn><mtext>&#160;B</mtext><mo>×</mo><mn>20000</mn><mtext>&#160;/s</mtext><mo>=</mo><mn>2.62</mn><mo>×</mo><msup><mn>10</mn><mn>9</mn></msup><mtext>&#160;B/s</mtext><mo>≈</mo><mn>2.62</mn><mtext>&#160;GB/s</mtext><mo>≈</mo><mn>2.44</mn><mtext>&#160;GiB/s</mtext></math>
+</div>
+<p>再用 8,192 token 的命中逐层算耗时。数据量是 8,192 × 128 KiB = 1 GiB = 1.074 × 10<sup>9</sup> B，重算是 8,192 ÷ 20,000 = 409.6 ms。注意各层带宽取自不同论文的不同平台，这张表只用来比较量级，不代表同一台机器：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>来源层（有效带宽，出处）</th><th>加载 1 GiB</th><th>相对重算 409.6 ms</th></tr></thead>
+<tbody>
+<tr><td>本地 DRAM，46 GiB/s（B200，R7P10）</td><td>1 ÷ 46 s ≈ 21.7 ms</td><td>快约 19 倍</td></tr>
+<tr><td>本地 NVMe RAID0 + GDS，19.3 GiB/s（R7P10）</td><td>1 ÷ 19.3 s ≈ 51.8 ms</td><td>快约 7.9 倍</td></tr>
+<tr><td>单块 PCIe 4.0 NVMe，7.5 GB/s（990 PRO 标称峰值，R7P17）</td><td>1.074 × 10<sup>9</sup> ÷ 7.5 × 10<sup>9</sup> s ≈ 143.2 ms</td><td>快约 2.9 倍</td></tr>
+<tr><td>远端 SSD，6.3 GiB/s（R7P10）</td><td>1 ÷ 6.3 s ≈ 158.7 ms</td><td>快约 2.6 倍</td></tr>
+<tr><td>SATA RAID-5，1.5 GB/s（R7P15）</td><td>1.074 × 10<sup>9</sup> ÷ 1.5 × 10<sup>9</sup> s ≈ 715.8 ms</td><td><strong>慢约 1.75 倍，重算更划算</strong></td></tr>
+</tbody></table></div>
+<p>门槛 2.62 GB/s 只是加载能赢的必要条件。实际使用时有三处修正，方向各不相同（推导）：</p>
+<ol>
+<li><strong>重算不是线性的。</strong>注意力的计算量随前缀长度超线性增长，长前缀的实际 <var>P</var> 会下降，门槛 <var>B</var><sup>*</sup> 随之降低，所以长上下文更偏向加载。LMCache 报告“32 Gbit/s 下只有超过 256K token 才值得加载”，方向与此一致（<a href="tiered-offload.html#load-vs-prefill-crossover">分层卸载 4.2</a>）。</li>
+<li><strong><var>B</var> 必须用有效带宽。</strong>页大小 32 时 PCIe 只用到约 22%（R7P12），这时 <var>B</var> 应按 0.22 × 64 GB/s ≈ 14 GB/s 估，而不是 64 GB/s。这种小传输从本地 DRAM 加载仍高于门槛，但已经不是表里的 19 倍。</li>
+<li><strong>重叠只减少暴露时间，不改变门槛。</strong>层间流水能把加载藏进计算里，但能藏多少取决于本轮新算的 token 有多少，判据见<a href="tiered-offload.html#load-and-overlap">分层卸载第 4 节</a>。</li>
+</ol>
+<p>固定开销 <var>t</var><sub>0</sub> 对短前缀影响最大。假设 <var>t</var><sub>0</sub> = 5 ms（纯教学假设，不是任何一层的实测时延），<var>P</var> = 20,000 token/s，则 <var>t</var><sub>0</sub><var>P</var> = 100 token。对 8,192 token 的命中，分母是 1 − 100/8,192 ≈ 0.988，门槛几乎不变；对 256 token 的命中，分母是 1 − 100/256 ≈ 0.61，门槛升到 2.62 ÷ 0.61 ≈ 4.3 GB/s；不到 100 token 的命中，无论从哪一层取都输给重算。很多实现给外部命中设最小长度，这是原因之一。</p>
+<p>70B 级模型不必用假设的 <var>P</var> 另算，Mooncake 论文给过门槛：LLaMA3-70B、前缀 8,192 时，8 × A800 需要约 6 GB/s，8 × H800 需要约 19 GB/s，见<a href="systems-landscape.html#paper-cards">对比页 Mooncake 卡</a>。</p>
+
+<h3 id="13-写入侧">1.3 写入侧的对偶算式（推导）</h3>
+<p>读的门槛是 <var>b</var>·<var>P</var>，写的速率也是 <var>b</var>·<var>P</var>：如果每算完一段 KV 都写透（write-through）到 SSD，单卡的持续写入速率就等于 KV 的生成速率。记卡数为 <var>n</var>、实际被写下去的比例为 <var>f</var>：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>W</mi><mtext>盘</mtext></msub><mo>=</mo><mi>n</mi><mo>·</mo><mi>b</mi><mo>·</mo><mi>P</mi><mo>·</mo><mi>f</mi></math>
+</div>
+<p>8 卡、<var>f</var> = 1 时，<var>W</var> = 8 × 2.62 GB/s ≈ 20.97 GB/s ≈ 19.5 GiB/s，已经占到上表 8 盘 RAID0 写带宽 21.3 GiB/s 的约 92%。这还是假设 8 张卡一直以 <var>P</var> 做 prefill；而且盘的带宽不只用于写入，还要服务命中读。所以在本地盘上“全部写透”几乎没有余量。选择性写入（write-through-selective）、淘汰时才写（Mooncake 的 <code>offload_on_evict</code>）、写入时就决定介质，这几类设计都是为了压低 <var>f</var>，第 9 节展开。写入量还要算寿命账，见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4</a>。</p>
+
+<h2 id="2-先把-hbm-用满">2. 先把 HBM 用满：虚拟内存预留与按需提交</h2>
+<p>往下层卸载之前，先要问 HBM 本身有没有浪费。PagedAttention 用小块消除了碎片，代价是 kernel 必须查块表，KV 在地址上不连续。另一条路线借助 CUDA 的虚拟内存管理（VMM，Virtual Memory Management）：先只预留一段连续的虚拟地址，物理页按需映射进来。这样虚拟地址连续，物理内存按需分配。</p>
+
+<h3 id="21-vattention">2.1 vAttention：每个请求的每层 KV 在虚拟地址上连续</h3>
+<p>vAttention（ASPLOS'25）针对的是 PagedAttention 要改写 kernel 的问题。作者测到 vLLM 的 paged decode kernel 延迟最多是 FlashAttention-2 的 2.8 倍（Yi-6B，R7P07 p.11）。按一次请求的分配顺序，它这样工作（R7P07 p.5–7）：</p>
+<ol>
+<li>启动时为每层的 K 和 V 各预留一段虚拟 buffer，共 2 × <var>N</var> 段（<var>N</var> 为层数）。每段大小是“最大 batch × 单请求单层 K 或 V 的最大字节”。</li>
+<li>请求被调度时分得一个 reqId，它的 K/V 在虚拟张量里的偏移是 reqId × 单请求最大字节。</li>
+<li>每轮迭代前调用 <code>step()</code>，按各请求当前长度映射物理页；分配与计算重叠，完成的请求延迟回收，直接把物理页给新请求复用（p.7、p.12）。</li>
+<li>CUDA VMM 原生只支持 2 MB 页，作者改了开源 UVM 驱动，加入 64 KB 页（p.2）。</li>
+</ol>
+<p>虚拟空间可以大得惊人：Yi-34B、TP-2、最大长度 200K 时单请求单层是 200 MB，batch 上限 500 时每段 100 GB，60 层的 K 与 V 共 120 段，合计 12 TB 虚拟空间（p.6），但这只是地址，不占物理内存。代价在物理粒度上。Llama-3-8B、TP-1 时每层每 token 的 K 是 8 × 128 × 2 B = 2 KiB，一个 2 MB 页（按表中 1024 token 复算即 2 MiB）装 2 MiB ÷ 2 KiB = 1,024 个 token，与论文 Table 8 一致（p.13）。</p>
+<p>用一个 1,500 token 的请求算一下粒度造成的浪费（推导）。2 MiB 页时每段要 ⌈1500/1024⌉ = 2 页，可装 2,048 token，空出 548 token × 2 KiB = 1,096 KiB；全模型 32 层 × K、V 共 64 段，合计约 68.5 MiB。PagedAttention 块大小 16 时只要 ⌈1500/16⌉ = 94 块，空出 4 token × 128 KiB = 512 KiB。64 KB 页时每页装 32 token，空出的同样是 4 token，即 512 KiB。这就是作者要改驱动加 64 KB 页的原因。论文在 OpenChat 动态 trace（7 QPS）上测到，2 MB 页时 Yi-6B / Llama-3-8B / Yi-34B 的 batch 最多为 187 / 203 / 56，64 KB 页时为 240 / 258 / 68（p.13）。</p>
+
+<h3 id="22-ellm">2.2 eLLM：KV 和激活在物理层互相借页</h3>
+<p>eLLM（DAC'26）看的是另一种浪费：激活预留。MTP-30B 的上下文从 2K 调到 200K 时，激活预留占显存的比例从 0.3% 升到 30.8%；decode 时激活的利用率只有约 1%（R7P09 p.1–2）。它的做法是逻辑上分开管理、物理上共用一个池（p.3–4）：</p>
+<ul>
+<li>KV 部分（KV eTensor）预留最大上下文的虚拟空间，写入时才映射物理页；激活部分沿用 PyTorch 的 BFC 分配器。</li>
+<li>KV 不够时触发 inflation：轻量 GC 回收不活跃的激活物理块，只转移所有权，再映射进 KV 的虚拟地址；deflation 惰性归还。</li>
+<li>第二级弹性是在 prefill 时把部分请求的 KV 主动卸到 CPU DRAM，decode 时取回，用逐层流水把传输藏进 prefill。</li>
+<li>映射开销用三招藏住：decode 时投机预映射（额外内存不到 50 MB）、异步解映射、eTensor 池化复用映射。作者自报 VMM 调用占执行时间 1–5%（8 × A100 80GB、基于 vLLM v0.5.5，p.6）。</li>
+</ul>
+
+<h3 id="23-三种布局的取舍">2.3 三种做法的取舍</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>维度</th><th>PagedAttention</th><th>vAttention</th><th>eLLM</th></tr></thead>
+<tbody>
+<tr><td>虚拟布局</td><td>不连续，kernel 查块表</td><td>每请求每层连续，可直接用未改造的 kernel（R7P07 p.2，FA3 开箱可用）</td><td>KV 部分沿用分页思路，激活走 BFC</td></tr>
+<tr><td>物理粒度</td><td>块大小，常见 16–64 token</td><td>2 MB（Llama-3-8B 每层约 1,024 token）；改驱动后 64 KB（32 token）</td><td>物理 chunk</td></tr>
+<tr><td>前缀共享</td><td>块级共享，直接</td><td>需要把同一物理页映射到多个虚拟地址，论文提到统一内存缺少 aliasing 会妨碍去重（p.13）；共享粒度等于页粒度，2 MB 页时为 1,024 token（推导）；论文<strong>没有评测前缀共享</strong></td><td>资料未述</td></tr>
+<tr><td>运行时开销</td><td>kernel 查表</td><td>映射走驱动，有微秒级系统调用（R7P07 Table 3）</td><td>VMM 调用占 1–5%</td></tr>
+<tr><td>对卸载 I/O 的影响</td><td>块碎，传输小，要靠布局合并</td><td>一请求一层连续，天然是大块，相当于极端的 layer-first（推导，论文未讨论卸载）</td><td>CPU 溢出 buffer 受 PCIe 带宽限制（推导）</td></tr>
+</tbody></table></div>
+
+<h3 id="24-框架现状">2.4 两个框架用 VMM 做了什么</h3>
+<p>两个基线框架都已经用上 VMM，但用途是池级定容和休眠，既没有做 per-request 连续，也没有做运行时的 KV↔激活互借。</p>
+<p><strong>vLLM <code>dadf740edf</code></strong>：</p>
+<ul>
+<li><strong>extensible KV cache</strong>：整个 KV 池先预留 <code>num_blocks</code> 个块的地址，warmup 和 CUDA Graph 捕获之后再按实测剩余显存提交物理页；块偏移固定，所以已捕获的 CUDA Graph 始终有效。<code>commit</code> 默认只增不减，sleep 时释放物理页、醒来重新提交（T01）。<code>enable_extensible_kv_cache</code> 默认 <code>None</code>，在 CUDA/ROCm 上自动开启。定容公式与关闭条件见<a href="../03-kv-cache/block-manager.html#21-两条定容路径">块管理器 2.1</a>。这里的块仍是 PagedAttention 的块，和 vAttention 不是一回事（推导）。</li>
+<li><strong>sleep mode</strong>：<code>enable_sleep_mode</code> 默认 <code>False</code>，<code>sleep_mode_backend</code> 默认 <code>"cumem"</code>；在 CUDA 类平台上开启 sleep 时，若没开 <code>enable_cumem_allocator</code> 会自动打开它。<code>CuMemAllocator</code> 是基于 cuMem 驱动 API（<code>cuMemAddressReserve</code>、<code>cuMemCreate</code>、<code>cuMemMap</code>）的 PyTorch 可插拔分配器，sleep 时带指定 tag 的张量卸到 CPU，其余丢弃；KV 以 <code>tag="kv_cache"</code> 分配（T02）。</li>
+<li><strong>expandable_segments</strong>：vLLM 不默认打开，只提供读写 PyTorch 分配器配置的工具，并在需要的代码段临时关掉（T03）。</li>
+<li>运行时 KV↔激活互借：在 <code>extensible_kv_cache.py</code> 全文与 <code>gpu_worker.py</code> 的引用里没有找到，<code>commit</code> 只在 warmup 定容与 sleep/wake 时调用（T04，有限搜索）。</li>
+</ul>
+<p><strong>SGLang <code>8f44124e60</code></strong>：</p>
+<ul>
+<li><strong>memory saver</strong>：<code>enable_memory_saver</code> 默认 <code>False</code>，提供 <code>release_memory_occupation</code>/<code>resume_memory_occupation</code>（T05）。</li>
+<li><strong>post-capture KV 定容</strong>：和 vLLM extensible 同类，但默认关闭，由环境变量 <code>SGLANG_ENABLE_POST_CAPTURE_KV_SIZING</code>（默认 False）打开。是否计划走这条路径由 <code>post_capture_kv_sizing_planned()</code> 判定，以下条件要同时满足：没开 KV sharding；环境变量已打开；设备是 CUDA；DCP = 1，或开了统一内存；非 MLA，或开了统一内存；没开 <code>prefill_only_disable_kv_cache</code>；没开 memory saver；没有设 <code>SGLANG_MOONCAKE_CUSTOM_MEM_POOL</code>；不是“PD 传输后端为 Mooncake 且协议为 EFA”；非 prefill 实例的 decode CUDA Graph 没有关闭；非 decode 实例的 prefill CUDA Graph 已开启、<code>chunked_prefill_size</code> 大于 0，且最大 prefill 缓冲 token 数不超过已捕获的最大 prefill batch；模型不是压缩 KV 注意力或 MiniMax 稀疏注意力（T06）。这个函数服务于显存比例的启发式估计，docstring 要求运行时不会做 post-capture 定容的配置都必须返回 False。实现 <code>KvVmmArena</code> 默认预留 256 GiB 虚拟空间，按 buffer 提交；运行时调用它的条件本页只读到 <code>memory_pool.py</code> 的调用点，没有与上面各条逐一对照。</li>
+<li>per-request 连续或运行时互借：在 <code>mem_cache/</code> 中 <code>kv_vmm</code> 的引用里没有找到（有限搜索）。</li>
+</ul>
+
+<h2 id="3-搬数据还是搬计算">3. DRAM 层与互联：搬数据还是搬计算</h2>
+<p>HBM 用满之后，KV 溢出到主机 DRAM。常规做法是“只卸载存储”：KV 放在 DRAM，要用时再搬回 GPU。如果这个请求还在 decode，它每一步都要把整段上下文的 KV 重新搬一遍，瓶颈在互联。另外两种做法分别改变了“计算放在哪”和“GPU 怎样读”。</p>
+
+<h3 id="31-neo">3.1 NEO：把一部分 decode 注意力留在 CPU</h3>
+<p>NEO 的出发点是 decode 注意力在 GPU 和 CPU 上都受内存带宽限制：A10G 显存 600 GB/s，x86 服务器内存约 200 GB/s，带宽只差约 3 倍；算力则是 125 对 1.2 TFLOPS，差约 100 倍（R7P08 p.3）。注意力主要吃带宽，于是可以把一部分请求的 decode 注意力连同它的 KV 一起留在 CPU，跨 PCIe 的只剩每层的 Q、新 K/V 和注意力输出。</p>
+<p>它每轮迭代形成两个不对称的子批（R7P08 p.4–6）。batch-0 是 prefill、GPU decode 请求加少量 CPU 请求，线性层阶段长；batch-1 主要是 CPU decode 请求，注意力阶段长、线性层阶段短。两批的 GPU 线性层与 CPU 注意力交替重叠，新算出的 KV 逐层换出。调度目标是最大化“迭代时间分之 batch 大小”，约束是每个 CPU 注意力阶段都要被另一批的 GPU 阶段盖住；各项时间来自离线 profiling 加线性插值。每轮还同时算一个纯 GPU 方案，选估计吞吐更高的那个。</p>
+<p>每一步跨互联的字节可以直接算（推导）。以 Llama-3.1-8B 一个 CPU 请求的一步 decode 为例，32 个 Q head、8 个 KV head、head_dim 128：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mtable columnalign="left">
+<mtr><mtd><msub><mtext>字节</mtext><mtext>NEO</mtext></msub><mo>=</mo><mn>32</mn><mtext>&#160;层</mtext><mo>×</mo><mo>(</mo><mn>4096</mn><mo>+</mo><mn>1024</mn><mo>+</mo><mn>1024</mn><mo>+</mo><mn>4096</mn><mo>)</mo><mo>×</mo><mn>2</mn><mtext>&#160;B</mtext><mo>=</mo><mn>640</mn><mtext>&#160;KiB</mtext></mtd></mtr>
+<mtr><mtd><msub><mtext>字节</mtext><mtext>只卸载存储</mtext></msub><mo>=</mo><mi>L</mi><mo>×</mo><mi>b</mi><mo>=</mo><mn>4096</mn><mo>×</mo><mn>128</mn><mtext>&#160;KiB</mtext><mo>=</mo><mn>512</mn><mtext>&#160;MiB</mtext></mtd></mtr>
+</mtable></math>
+</div>
+<p>括号里依次是 Q、新 K、新 V 和注意力输出 O 的元素数。上下文 4,096 时两者相差 512 MiB ÷ 640 KiB ≈ 819 倍。NEO 这一项与上下文长度无关，上下文越长，差距越大。</p>
+<p>代价转到了 CPU 内存带宽上。这一步要在 CPU 侧读 512 MiB 的 KV，按 200 GB/s 计约 536,870,912 ÷ (2 × 10<sup>11</sup>) s ≈ 2.68 ms；同样的读在 A10G 显存上约 0.89 ms。所以 batch-1 里每多放一个这样的请求，GPU 线性层阶段就要多提供约 2.68 ms 的掩护（推导，忽略 CPU 计算与线程调度）。</p>
+<p>适用条件。作者在 AWS g4dn.4xlarge（T4）、g5.4xlarge（A10G）和一台 8 × H100 SXM 服务器上评测，模型是 LLaMa-2-7B、LLaMa-3.1-8B、LLaMa-3.1-70B，实现基于 SwiftLLM（R7P08 p.6–7）。论文承认收益由 CPU 内存带宽决定，而不是核数：A10G 配 g5.2x / 4x / 8x / 16xlarge 四档实例时，吞吐相对纯 GPU 的 SwiftLLM 最多提升 12.2% / 13.3% / 29.7% / 79.3%（p.9）。输出短时可能略差于基线（p.8）；它依赖大容量 CPU 内存，并假设权重全部驻留 GPU（p.10）；2 卡实验的 CPU 资源被限制在一个 NUMA 节点，即总内存与带宽的 1/4（p.7）。在合成负载上，相对纯 GPU 的 SwiftLLM，T4 + LLaMa-2-7B、A10G + LLaMa-3.1-8B、2 × H100 + LLaMa-3.1-70B 三种配置的吞吐最多提升 750% / 26% / 14%（p.8；摘要把 T4 一项写作 7.5×）。本页读到的是 arXiv“under review”版本，MLSys'25 正式版没有取到，两版差异未核。由此还可以推出（推导）：PD 分离的 decode 实例或显存充足时，NEO 会退回纯 GPU 方案，收益接近 0；它只作用于 decode，与前缀缓存的“加载还是重算”不是同一个问题。</p>
+
+<h3 id="32-directkv">3.2 DirectKV：GPU 直接读 CPU 内存里的 KV</h3>
+<p>DirectKV（OSDI'26）不搬计算，也不先把 KV 拷进 HBM，而是让 attention kernel 用设备可见指针直接读 <code>cudaHostAlloc</code> 分配的 pinned 内存（R7P11 p.11）。它针对的是 swap 式卸载的三个问题：要占 HBM 做缓冲；互联流量翻倍；<code>cudaMemcpyAsync</code> 的地址动态变化，CUDA Graph 无法原样重放（p.4）。</p>
+<p>朴素的零拷贝很慢。作者自报，在 PCIe 平台上比基线慢 20 倍以上（1,122 ms 对 56 ms），在 NVLink-C2C 上慢约 2 倍（106 ms 对 52 ms），L2 命中率降到 32.3%（p.5）。三项改动把它救回来（p.5–7）：一是按 CPU 访问特点做 tiling，让一个 tile 常驻共享内存（SMEM），CPU→GPU 流量从 33.5 GB 降到 0.4 GB，代价是 HBM 流量约增至 2 倍；二是 warp 级流水，HBM 吞吐从 0.3 TB/s 升到 1.3 TB/s；三是投影与注意力融合，延迟从 85 ms 降到 57 ms。SMEM 预留比例 80%，2 级流水。</p>
+<p>前提是 GH200/GB200 的 NVLink-C2C，且 KV 不被 CPU 并发修改，因此不需要一致性协议（p.13）。论文承认：纯 PCIe 平台上主要是扩容，吞吐收益有限；访问一旦落到 pageable 内存或盘上，零拷贝的收益就消失；跨服务器的通信量不减（p.13–14）。作者自报（GH200、CUDA 12.4，Llama-3.1-8B、OPT-13B/30B）显存占用 47 GB，比 Neo / Pie / FlexGen 的 86 / 88 / 74 GB（均值 82.7 GB）低 43%；平均加速 1.2 倍（p.12），摘要写的是“up to 1.2×”，与正文口径不一致（推导）。所以 DirectKV 属于 DRAM 层与互联的改动，不是 SSD 路线。</p>
+
+<h3 id="33-四象限">3.3 计算在哪 × 数据在哪</h3>
+<p>把上面几种做法和后几节的 SSD 路线放进同一张表（本页归纳）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th></th><th>数据在 HBM</th><th>数据在 CPU DRAM</th><th>数据在 SSD</th></tr></thead>
+<tbody>
+<tr><td>GPU 计算</td><td>常规</td><td>先拷进 HBM：vLLM 原生卸载、LMCache、HiCache；零拷贝：DirectKV</td><td>经 host 中转：Mooncake、vLLM <code>fs</code>、HiCache <code>file</code>；直达 GPU：LMCache GDS L1、FlatCake</td></tr>
+<tr><td>CPU 计算</td><td>—</td><td>NEO</td><td>—</td></tr>
+<tr><td>GPU 只读一个子集</td><td>—</td><td>vLLM HiSparse（源码自述有 resident/host/hot-cache 数据面，机制本页未读，T26）</td><td>SolidAttention（第 4、6 节）</td></tr>
+</tbody></table></div>
+<p>NEO 式 CPU decode 注意力和 DirectKV 式零拷贝 attention 在四个基线里都没有找到对应（T27，关键词搜索，不是系统搜索）。</p>
+
+<h2 id="4-ssd-读路径上时间花在哪">4. SSD 读路径上时间花在哪</h2>
+<p>一次 SSD 命中从盘到 GPU，可以拆成六段：文件系统与页缓存 → host 中转 → I/O 大小 → 布局 → 调度与准入 → 写入。写入不在读的关键路径上，但它决定盘上有什么、盘还剩多少带宽，所以一并列入。下表每一行是一个“现象 → 手段”的对应，后面各节按段展开。从表里也能看出，没有哪一篇论文把六段都修了，每篇只修其中一两段。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>段</th><th>现象（作者自报，条件见所引页）</th><th>手段</th><th>论文 / 实现</th><th>本页</th></tr></thead>
+<tbody>
+<tr><td>① 文件系统 / 页缓存</td><td>内核页缓存的采样 LRU 认不出“读一次就不再读”的流量（R7P16 p.3，对象是模型权重）</td><td>用户态可编程页缓存</td><td>PPC</td><td>§5</td></tr>
+<tr><td>① 同上</td><td>CPU 介入提交、经过文件系统层</td><td>绕过文件系统：主机 CPU 线程经 posix、io_uring 或 NVMe passthrough 直写裸设备；或由加速器 kernel 直接驱动 NVMe 队列</td><td>LMCache <code>raw_block</code>（前者，CPU 提交）；MFlashKV（后者，只有 README）</td><td>§5</td></tr>
+<tr><td>① 同上</td><td>页缓存热时读计数为 0，是假象</td><td>O_DIRECT</td><td>vLLM <code>fs</code>、LMCache <code>raw_block</code>（默认开）、FlatCake</td><td>§5</td></tr>
+<tr><td>② host 中转</td><td>staging 内存按“上下文 × 并发”增长；并发高时撤销预取改为重算；Mooncake 排队从 0.2 s 升到 5.0 s，占 TTFT 41%（R7P10 p.4）</td><td>GDS 直接读进有界的 GPU 窗口，再用 kernel 散射到分页 KV</td><td>FlatCake；LMCache GDS L1</td><td>§7</td></tr>
+<tr><td>② 同上（DRAM 层）</td><td>HBM staging 占显存，互联流量翻倍</td><td>零拷贝</td><td>DirectKV</td><td>§3.2</td></tr>
+<tr><td>③ 小 I/O / 随机读</td><td>稀疏注意力的细粒度随机读撞上偏好顺序读的 SSD；batch = 1 加载 1k token 约 40 ms（R7P17 p.4–5）</td><td>32 token 合成一块、K/V 按 token 交错；块选择约 81% 相似，可以投机预取</td><td>SolidAttention</td><td>§6</td></tr>
+<tr><td>③ 同上</td><td>一次加载拿到数十万个块描述符</td><td>按 (file, offset) 排序合并，空洞小于 64 KiB 就连着读</td><td>FlatCake（R7P10 p.6–7）</td><td>§7</td></tr>
+<tr><td>④ 布局</td><td>GPU 是 layer-first，一个逻辑页散成 <var>L</var> 片</td><td>在 I/O kernel 里做 layer-first ↔ page-first 转换</td><td>Strata；SGLang 默认 <code>page_first</code></td><td>§6</td></tr>
+<tr><td>④ 同上</td><td>page-major 整页读要等最后一页到齐才能算第 0 层；按淘汰顺序写使同一 session 散布全盘</td><td>按 session 连续、层优先落盘，读次数从 O(层 × 块) 降为 O(层)</td><td>FlatCake</td><td>§6</td></tr>
+<tr><td>⑤ 调度</td><td>加载时间的变异系数超过 90%，长 KV 请求堵住短的（R7P15 p.5）</td><td>ready / preparing 双队列 + disk-HRRN</td><td>Bidaw；FlatCake</td><td>§8</td></tr>
+<tr><td>⑤ 同上</td><td>多个请求等同一份在途 KV；加载受限的批；流水气泡</td><td>推迟、均衡组批、用 decode 批填泡</td><td>Strata</td><td>§8</td></tr>
+<tr><td>⑤ 淘汰与准入</td><td>80% 的重用距离超过 200 GB 性能层（R7P15 p.5–6）；53–94% 的块只访问一次（R7P10 Table 1）</td><td>按回复长度预测重用距离；写入时按信号直接定介质</td><td>Bidaw；FlatCake</td><td>§8、§9</td></tr>
+<tr><td>⑥ 写入量</td><td>写透写得太多；DRAM→SSD 的淘汰写；SSD 磨损</td><td>访问计数达阈值才写；写入时定介质、不迁移；每层写缓冲合并</td><td>Strata、SGLang selective；FlatCake；SolidAttention</td><td>§9</td></tr>
+</tbody></table></div>
+<p>表外还有一类瓶颈不在单机读路径上，而在跨节点的存储网络。AITURBO（FAST'26）在存储网络（作者自报每节点 100 Gbit/s）不够用时借计算网络（每 XPU 200 Gbit/s）补位，并用 group I/O 接口去重或广播。它在华为云生产使用的是训练 checkpoint 场景，推理 KV 扩展仍在进行（R7P14 p.2）。KV 部分作者自报在 Qwen-14B、8 XPU 上 TTFT 比 Mooncake 低 23%，但作为对照的 Mooncake 没有走 group 接口（p.13–14）。</p>
+
+<h2 id="5-文件系统与页缓存">5. 文件系统与页缓存</h2>
+<p>普通的缓冲 I/O（buffered I/O）读文件时，数据先进内核页缓存（page cache），再由 CPU 拷进用户缓冲区；对 KV 来说，用户缓冲区通常是 pinned 的 host 池，之后再 DMA 进 GPU。这条路有两个副作用。第一，同一份字节在 DRAM 里同时占页缓存和 host 池两份空间：8 个并发的 1 GiB 命中读，就可能额外占约 8 GiB 页缓存（推导，实际取决于内核回收）。第二，页缓存热的时候盘上根本没有读，块层计数器是 0，看起来很快；页缓存一旦被挤掉，同一条路径立刻出现真实的盘读。<a href="tiered-offload.html#observability">分层卸载第 7 节</a>的 flush 实验就是这个现象。</p>
+<p>O_DIRECT 让读写绕过页缓存，盘直接 DMA 到用户缓冲区。成本从隐藏变成显式而稳定，代价有两条：偏移、长度和缓冲区地址都要按设备逻辑块对齐，通常是 4 KiB；页缓存原本能白送的命中没有了，被反复读的小对象每次都要真读盘。Llama-3.1-8B 每 token 128 KiB，是 4 KiB 的整数倍，任意 token 数的整段 KV 都天然对齐；每 token 字节不是 4 KiB 整数倍的模型，就得按块凑整或补齐。四个框架在这一点上的选择各不相同：</p>
+<ul>
+<li>vLLM <code>fs</code> 层启动时用一次对齐写探测 O_DIRECT，失败就退回缓冲 I/O 并打警告；探测结果作为 <code>use_o_direct</code> 同时传给 C 扩展路径和 Python 回退路径（T08、T09）。</li>
+<li>LMCache <code>fs</code> 默认 <code>use_odirect=False</code>，被拒绝时退回缓冲 I/O；<code>raw_block</code> 默认 <code>use_odirect=True</code>（T11、T13）。</li>
+<li>SGLang <code>file</code> 用 <code>open(..., buffering=0)</code> 加 <code>readinto</code>，这只关掉了 Python 层的缓冲，<strong>没有 O_DIRECT</strong>，是否命中内核页缓存取决于内核（T16）。</li>
+<li>Mooncake bucket 后端用环境变量 <code>MOONCAKE_OFFLOAD_BUCKET_DIRECT_WRITE</code> 控制<strong>写</strong>路径：设为 <code>aligned</code> 时 bucket 数据文件以 O_DIRECT 写入，每个 value 从文件的 4 KiB 边界开始，这样写出的文件在关掉该选项后仍可读；读路径是否用 O_DIRECT 本页未核（T23）。</li>
+</ul>
+<p>页缓存为什么认不出这种流量，PPC/MAIO（FAST'26）给了一个旁证，但它的对象是模型权重加载，不是 KV。作者测到内核采样 LRU 在缓存缩到模型大小的 45% 时延迟恶化 38%，预取只用到 17% 带宽（R7P16 p.3）。与 KV 相关的只有一条：PreCache 一类做法会占内存，挤掉 KV 容量（p.12）。</p>
+<p>再往下一步是连文件系统也不要。LMCache <code>raw_block</code> 由主机 CPU 线程直接读写裸块设备，自己做元数据 checkpoint，可选 io_uring、NVMe passthrough（<code>use_uring_cmd</code>）和 FDP（Flexible Data Placement，NVMe 灵活数据放置）放置（T13）。MFlashKV 走得更远，但只有 README（R7D07）：由加速器 kernel 直接驱动 NVMe I/O 队列读写 4 KiB 块，目标端内核模块独占 NVMe 控制器，接管期间 Linux 不能访问这些盘的块设备，写操作会覆盖原盘数据；README 里没有 KV 语义，也没有性能数字。绕过文件系统换来更短的路径，代价是失去文件系统提供的命名、权限、恢复工具，以及与其他进程共享设备的能力，整块盘要专用。</p>
+
+<h2 id="6-布局决定-io-大小">6. 布局决定 I/O 大小</h2>
+<p>同一段 KV 在 GPU、host 和盘上可以有不同的字节排列，排列决定每次 I/O 有多大、要发多少次。GPU 计算逐层进行，所以 GPU 内存天然是 layer-first，即同一层的所有 token 放在一起。以 Llama-3.1-8B、页大小 32 token、一次命中 8,192 token（256 页）为例，算三种布局下的读取单位（推导）：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>布局</th><th>一次读的单位</th><th>读几次（共 1 GiB）</th><th>对哪段链路友好</th></tr></thead>
+<tbody>
+<tr><td>layer-first，K、V 分开（GPU 原生）</td><td>一页一层的 K 或 V：32 × 2 KiB = 64 KiB</td><td>256 页 × 32 层 × 2 = 16,384 次</td><td>GPU 计算；对盘和 PCIe 都是小块</td></tr>
+<tr><td>page-first（同一页的所有层连续）</td><td>一整页：32 × 128 KiB = 4 MiB</td><td>256 次</td><td>host↔盘的大块 I/O；host→GPU 要再拆成逐层小片（<a href="tiered-offload.html#page-first-tradeoff">分层卸载 2.4</a>）</td></tr>
+<tr><td>按 session 层优先（FlatCake）</td><td>整段前缀的一层：8,192 × 4 KiB = 32 MiB</td><td>32 次</td><td>读次数降到 O(层)，第 0 层读完就能开始算</td></tr>
+</tbody></table></div>
+<p>页大小 32、8,192 token 只用到 PCIe 5.0 理论带宽约 22%（R7P12 p.4–5），对应的正是第一行那种 64 KiB 级的传输。Strata 的做法是 GPU 保持 layer-first，host 和外部存储用 page-first，转换放进 GPU 辅助 I/O 的 kernel 里做（R7P12 p.7）。OSDI 版有一组盘上实验：H20 + Intel P5510 NVMe + DeepSeek-V3，page-first 使 TTFT 降 2.1 倍、吞吐升 1.3 倍（R7P12 p.13，作者自报）。SGLang HiCache 默认的 <code>page_first</code> host 布局是同一思路（第 10 节）。</p>
+<p>FlatCake 认为 page-first 落到盘上还不够。page-major 整页读必须等最后一页到齐，才能开始算第 0 层；按淘汰顺序写盘又会把同一 session 散到全盘各处（R7P10 p.6–7）。它给每个 session 预分配一个单 extent 文件，写入时按层追加，读的时候一层就是一段连续字节，也就是上表第三行。</p>
+<p>SolidAttention 面对的是另一种访问：PC 上 batch = 1、动态稀疏注意力，每步只读被选中的一部分 token，细碎的随机读撞上偏好顺序读的 SSD。它把 32 个 token 合成一块，同一块里 K、V 按 token 交错存放，因为两者形状相同，注意力对 KV 的顺序又没有约束（R7P17 p.6–9）。若按 Llama-3.1-8B 每层每 token K+V 共 4 KiB 代入（假设的模型），一块在一层就是 128 KiB 的连续读，是逐 token 4 KiB 随机读的 32 倍（推导）。</p>
+<p>这几种布局都是在“对 GPU 计算友好”和“对传输友好”之间选位置，没有一种对所有链路都最好。vLLM 把一个逻辑块的全部层连续存放、HiCache 的 <code>page_first_direct</code> 也都属于这类折中，见<a href="tiered-offload.html#layout-and-block-size">分层卸载 2.1</a>与 <a href="tiered-offload.html#page-first-tradeoff">2.4</a>。</p>
+
+<h2 id="7-绕过-host">7. 绕过 host：GDS 与 GPU 发起的 I/O</h2>
+<p>常规路径是盘 → host 缓冲 → GPU，每次命中都要先在 host 准备一块与数据等大的 staging 缓冲。GDS（GPUDirect Storage，经 cuFile 接口调用）让 NVMe 直接 DMA 到 GPU 内存，省掉这一跳和这块缓冲。FlatCake 指出 host staging 的代价会随负载放大：staging 内存按“上下文 × 并发”增长，并发高时系统撤销预取改为重算；在其测试中 Mooncake 的排队从 0.2 s 升到 5.0 s，占 TTFT 的 41%（R7P10 p.4，作者自报，基线 Mooncake v0.3.13）。</p>
+<p>用 Llama-3.1-8B 算一下量级（推导）。一个 64K token 的命中，整段 staging 是 65,536 × 128 KiB = 8 GiB，8 个并发就是 64 GiB host 内存。FlatCake 把 GDS 读进一个 2 层大小的 GPU 双缓冲窗口，再用 kernel 散射到 256 token 的分页 KV 里（R7P10 p.6–7）；同样 64K token，一层是 65,536 × 4 KiB = 256 MiB，窗口为 512 MiB，只随单层大小增长，不随层数增长。这里假设每个在途加载各占一个窗口，窗口怎样在并发请求间分配，本页没有核。FlatCake 读之前还把数十万个块描述符按 (file, offset) 排序合并，空洞小于 64 KiB 就连着读，用 <code>cuFileBatchIOSubmit</code> 批量提交。</p>
+<p>LMCache MP 的 GDS L1 是开源实现里最接近的一种：它把 L1 介质换成 NVMe slab，与 pinned DRAM 的 L1 二选一；后端可选 cuFile/hipFile（auto）、uGDS（裸字符设备）或 phx；GPU staging buffer 与 slab 之间直接 DMA，不经 host（T15）。默认 <code>use_direct_io=True</code>、<code>align_bytes=4096</code>，单次 DMA 不超过 16 MiB。一个 256 token 的 chunk 在 Llama-3.1-8B 上是 32 MiB，要拆成 2 次 DMA（推导）。slab 启动时清空，<strong>不跨重启持久</strong>，所以它是一个更大、更便宜的 L1，不是持久层。</p>
+<p>GDS 直读也不总是赢。FlatCake 自己报告，Mooncake-GDS 在 16K 上下文时与它追平（2.31 s 对 2.32 s），128K 时吞吐反超（8.0K 对 6.4K token/s）（R7P10 p.11）。可见去掉 host 一跳之后，盘上布局和读放大同样关键：作者自报 Mooncake 的读放大为 1.24–2.07 倍，FlatCake 为 1.00 倍（p.10–11）。FlatCake 还批评 Tutti 用的 page-major 盘上布局存在第 6 节说的那个问题。</p>
+<p>框架这一侧，vLLM 基线的 <code>kv_offload/</code> 下没有 cuFile 后端，“所有数据流经 host”仍是当前已注册实现的设计原则，GDS 作为主层的 RFC 仍 open，见<a href="tiered-offload.html#tiers-and-paths">分层卸载第 1 节末</a>；Mooncake 基线也没有 cuFile 实现，只在 offset_allocator 的盘上格式里为将来的 DMA 写者预留了 4 KiB 对齐（T24）。</p>
+
+<h2 id="8-调度为-io-让路">8. 调度为 I/O 让路</h2>
+<p>前几节都在缩短一次加载。另一个问题是加载时间本身差异很大：Bidaw 测到加载时间的变异系数超过 90%（R7P15 p.5）。如果调度器按到达顺序把请求直接放进 GPU 批，一个要从 SATA 盘读 4 GB 的请求，会让后面所有只读几十 MB 的请求一起等。</p>
+<p>Bidaw（FAST'26）的做法是拆成两个队列：KV 已在 DRAM 的请求进 ready 队列，等盘读的进 preparing 队列；preparing 队列按 disk-HRRN（Highest Response Ratio Next，最高响应比优先）排序，KV 读完后按原到达时间插回 ready 队列（R7P15 p.7）。响应比是：</p>
+<div class="math block">
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>R</mi><mo>=</mo><mn>1</mn><mo>+</mo><mfrac><mtext>已等待时间</mtext><mtext>KV 大小</mtext></mfrac></math>
+</div>
+<p>KV 大小在这里相当于预计服务时间。分母换单位只会让所有请求的比值同乘一个常数，排序不变。代入一组假设数字：请求 A 要读 4 GB、已等 2 s，<var>R</var> = 1 + 2/4 = 1.5；请求 B 要读 0.5 GB、已等 0.5 s，<var>R</var> = 1 + 0.5/0.5 = 2.0，所以先读 B。B 读完后又过了 3 s，A 已等 5 s，<var>R</var> = 1 + 5/4 = 2.25；这时新到一个 0.5 GB、已等 0.2 s 的请求 D，<var>R</var> = 1.4，A 排在 D 前面。小请求优先，但大请求的响应比随等待时间线性增长，不会被无限推后。FlatCake 的 DRAM-ready / SSD-preparing 双队列用的是同一个公式（R7P10 p.6）。</p>
+<p>Bidaw 的另一半在淘汰。它的性能层是 200 GB DRAM，而 80% 访问的加权重用距离超过 200 GB，现有淘汰策略只命中约 20%（R7P15 p.5–6）。它用上一轮回复的长度预测下一次访问的重用距离，再用 ghost cache 估计各类条目的命中率，据此决定留谁（R7P15，机制所在页码本页未逐条核）。前提是请求能按用户归因、带真实时间戳；ShareGPT 没有时间戳，这种淘汰在其上失效（p.12）。</p>
+<p>Strata 处理的是另一种等待：多个请求在第一次 miss 还没加载完时就要同一份 KV，即 delay hit。它在 HiRadixTree 上加 transient 节点，标记“在队列中”或“在途”；请求在 transient 节点上匹配超过 100 token 就推迟到下一轮。它还按 <code>loading_bound</code>（批的加载量与计算量之比，默认阈值 100）做均衡组批，把等同一份在途 KV 的请求打包（bundle hit），并用 decode 批填流水气泡（R7P12 p.7–8）。动机数据是：作者在 Mooncake tool-agent trace 中统计到，38% 的请求在 1 s 窗口内与另一请求共享至少 6k token 的前缀，所以 delay hit 很可能发生（p.5）。这个 38% 不是测得的冲突率。</p>
+<p>调度为 I/O 让路的代价落在个别请求的时延上。Strata 论文承认调度偏重总效率，可能伤害个别请求的 SLO；预取只能藏在排队时间里，盘越慢能藏的越少（R7P12 p.14）。四个基线里，SGLang <code>sglang/srt</code> 下没有找到 delay hit、bundle hit、loading_bound 的实现（T20）；双队列 + HRRN 在基线调度器中也未见（未系统搜索）。</p>
+
+<h2 id="9-写什么写多少">9. 写什么、写多少</h2>
+<p>1.3 节算过，8 卡全部写透会占掉 8 盘 RAID0 约 92% 的写带宽。写入策略要回答两件事：哪些块值得写下去，什么时候写。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>策略</th><th>什么时候写</th><th>得失</th><th>出处</th></tr></thead>
+<tbody>
+<tr><td>write-through</td><td>进入上层时立刻往下层复制</td><td>下层副本最全，写得最多</td><td>SGLang <code>hicache_write_policy</code> 默认 <code>"write_through"</code>（T19）</td></tr>
+<tr><td>write-through-selective</td><td>访问计数达到阈值（2）才写</td><td>过滤掉只访问一次的块</td><td>Strata 论文默认，阈值 2（R7P12 p.9）；SGLang 可选 <code>write_through_selective</code>，阈值 2（T19）</td></tr>
+<tr><td>write-back</td><td>从上层淘汰时才写</td><td>写得晚，淘汰路径变长；对命中贡献很小的块也会被写</td><td>SGLang 可选 <code>write_back</code>；Mooncake <code>offload_on_evict=true</code> 时改为淘汰时写（T21）</td></tr>
+<tr><td>写入时定介质</td><td>第一次写就按信号决定放 DRAM 还是 SSD，之后不迁移</td><td>省掉 DRAM→SSD 的迁移写；放错了也不再纠正</td><td>FlatCake</td></tr>
+</tbody></table></div>
+<p>选择性写入能省多少，取决于负载里一次性访问的块占多少。FlatCake 统计 8 条生产 trace，对话和 API 类负载中有 53.2–94.0% 的块只访问一次（R7P10 Table 1，p.3）。若每个被访问至少两次的块只写一次，且它在第二次访问前一直留在 DRAM，写入比例 <var>f</var> 就是 6%–46.8%，8 卡写入量从 20.97 GB/s 降到约 1.26–9.81 GB/s（推导）。Claude Code 类负载只有 16.6% 是一次性块（p.3），选择性写入在那里省得少。</p>
+<p>FlatCake 的“写入时定介质”（FC-GVA）用一个 64 位地址编码介质类型、节点号和偏移。放置规则是：共享前缀（引用数大于 1）和短写（小于 τ = 8K token）进 DRAM；session 长度达到 <var>L</var><sub>agent</sub> = 64K、写得长或 DRAM 满时进 SSD；之后永不迁移（R7P10 Table 2，p.5）。作者自报，在 Claude Code trace 上 Mooncake 写入 SSD 的量是 FlatCake 的 1.44–1.55 倍（p.10）。由此可以推出（推导）：DRAM 里的块永不降级，DRAM 被早期短写占满之后，后来的写只能全部落到 SSD。</p>
+<p>写什么还包括写哪种张量。Bidaw 选择性缓存“归一化后的激活”（论文记为 tensor 6）而不是 KV，因为它在 MHA 模型上更省（R7P15 p.10，作者给的成本效率为 51.0，KV 为 30.5）。原因可以算出来（推导）：OPT-13B（MHA，hidden 5120）每层每 token 的 KV 是 2 × 5120 × 2 B = 20 KiB，激活是 5120 × 2 B = 10 KiB，只有 KV 的一半；Llama-3.1-8B（GQA）每层每 token 的 KV 是 2 × 8 × 128 × 2 B = 4 KiB，激活是 4096 × 2 B = 8 KiB，反而是 KV 的两倍。论文自己也写明 GQA 下这个选择不再划算。</p>
+<p>写入粒度也影响盘的磨损。SolidAttention 每层用 32 KB 写缓冲合并小写（R7P17 p.9）。Mooncake 开启 offload 后默认在 <code>PutEnd</code> 时写盘；<code>promotion_on_hit</code> 默认 false，从盘上读到的数据默认不回填 DRAM，开启后才异步提升，并带 CountMinSketch 准入阈值（T21）。写入量对应的 SSD 寿命预算见 <a href="kv-cache-storage.html#64-写寿命">KV Cache 存储详解 6.4</a>。</p>
+
+<h2 id="10-四个框架的盘路径">10. 四个框架的盘路径</h2>
+<p>四个框架都已有本地盘路径，但 I/O 方式差别很大。最后一列对应第 4 节瓶颈表的段号，说明这条路径在哪一段做了选择。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>框架 · 路径</th><th>盘上组织</th><th>I/O 方式与默认值</th><th>证据</th><th>落在哪一段</th></tr></thead>
+<tbody>
+<tr><td>vLLM · <code>fs</code> 二级层</td><td>每个文件装一个 chunk（<code>blocks_per_file = blocks_per_chunk</code>；<code>blocks_per_chunk</code> 默认 1 个 GPU 块，可在 <code>kv_connector_extra_config</code> 里用 <code>blocks_per_chunk</code> 或 <code>block_size</code> 二选一放大）；文件名是内容 hash，多个实例共享同一 <code>root_dir</code> 默认即可互通，用非密码学前缀 hash 算法时要求各实例 <code>PYTHONHASHSEED</code> 一致</td><td>批量入口 <code>batch_store_block</code>/<code>batch_load_block</code> 有两条实现：构建了 C 扩展 <code>vllm.fs_io_C</code> 时，由它在释放 GIL 后对整批逐块调用同步 <code>write</code>/<code>read</code>；没有 C 扩展时退回 Python 逐块 <code>os.write</code>/<code>os.readv</code>。两条路径都不用 io_uring，语义一致：目标已存在就跳过；先写临时文件再 rename 发布，rename 报 EEXIST 视为已有别人写好；短读视为损坏并删除文件；遇到第一个错误即抛出，加载失败时报告已成功的块数以便保留。O_DIRECT 启动时探测，失败退回缓冲 I/O。线程池为读优先、写优先各 16 个线程，各自先取本组队列，空了再取另一组。没有 GDS，数据只经主层 CPU 内存</td><td>T07–T10</td><td>① O_DIRECT；② 经 host 是设计选择；③ 对象数按 chunk 计</td></tr>
+<tr><td>LMCache · <code>fs</code> L2</td><td>每个 <code>ObjectKey</code> 一个 <code>.data</code> 文件，文件名可反解出 key</td><td>aiofiles 异步；<code>use_odirect=False</code>，被拒绝时退回缓冲 I/O；按设备逻辑块大小做对齐检查</td><td>T11</td><td>①②</td></tr>
+<tr><td>LMCache · <code>fs_native</code> L2</td><td>C++ connector</td><td><code>num_workers=4</code>、<code>num_read_workers=256</code>；<code>read_max_bytes_in_flight</code> 为 0 时取 1536 MiB；<code>use_odirect=False</code></td><td>T12</td><td>②③</td></tr>
+<tr><td>LMCache · <code>raw_block</code> L2</td><td>直接写裸设备，元数据 checkpoint，可选 FDP 放置</td><td>由主机 CPU 线程提交：<code>use_odirect=True</code>、<code>block_align=4096</code>、<code>io_engine="posix"</code>（可选 <code>io_uring</code>，队列深度 256，可开 <code>use_uring_cmd</code> 走 NVMe passthrough）、<code>enable_zero_copy=True</code>；store / lookup / load 线程 2 / 1 / 4</td><td>T13</td><td>① 绕过文件系统；③ 批量 io_uring</td></tr>
+<tr><td>LMCache · <code>nixl_store</code> L2</td><td>文件类后端预先创建固定数量的文件，切成页槽，页 <var>i</var> 映射到文件 <var>i</var> // <code>pages_per_file</code> 中的偏移</td><td>NIXL 后端 GDS / GDS_MT / POSIX / HF3FS / OBJ / AZURE_BLOB；<code>use_direct_io</code> 默认 <code>"false"</code></td><td>T14</td><td>④ 同一前缀按分配顺序散布（推导，分配策略未核）；选 GDS 后端时涉及 ②</td></tr>
+<tr><td>LMCache · GDS L1</td><td>L1 换成 NVMe slab，与 pinned DRAM L1 二选一；启动时清空，不跨重启持久</td><td>后端 cuFile/hipFile（auto）、uGDS、phx；GPU staging buffer ↔ slab 直接 DMA；<code>use_direct_io=True</code>、<code>align_bytes=4096</code>、单次 DMA ≤ 16 MiB</td><td>T15</td><td>② 不经 host</td></tr>
+<tr><td>SGLang HiCache · <code>file</code></td><td>每页一个 <code>&lt;key&gt;.bin</code>；默认目录 <code>/tmp/hicache</code>，可由环境变量或 <code>file_storage_path</code> 覆盖</td><td>读：<code>open(..., buffering=0)</code> + <code>readinto</code>，无 O_DIRECT；写：<code>numpy.tofile</code> 写临时文件再 <code>os.replace</code></td><td>T16</td><td>① 走页缓存；② host 池中转</td></tr>
+<tr><td>SGLang HiCache · <code>fast_file</code></td><td>盘上格式与 <code>file</code> 相同</td><td>readv/writev，直接在 page-first host 池与文件之间传输；读线程默认 1；后台 LRU 按 0.95 / 0.85 双水位淘汰；以 close + rename 为完成，不 fsync</td><td>T17</td><td>①②</td></tr>
+<tr><td>SGLang HiCache · <code>hf3fs</code></td><td>没有配置文件时，每 rank 一个 <code>/data/hicache.{rank}.bin</code>、大小 1 TiB（<code>1 &lt;&lt; 40</code>）的文件，按 <code>bytes_per_page</code> 切成页槽；有配置文件时大小取自配置</td><td>经 USRBIO 客户端读写；按 host 布局计算 <code>bytes_per_page</code>。数据面拷贝与零拷贝条件见<a href="systems-landscape.html">对比页</a> §2 HF3FS 行与 <a href="implementations/hicache/backend-contracts.html#8-内置后端清单">HiCache 后端契约第 8 节</a></td><td>T18</td><td>②</td></tr>
+<tr><td>Mooncake · SSD offload</td><td>默认关闭（master 与 real client 的 <code>--enable_offload</code> 都默认 false）。开启后由 <code>MOONCAKE_OFFLOAD_STORAGE_BACKEND_DESCRIPTOR</code> 选后端，取值必须写全名：默认 <code>bucket_storage_backend</code>，可选 <code>file_per_key_storage_backend</code>、<code>offset_allocator_storage_backend</code>、<code>distributed_storage_backend</code>、<code>nvme_kv_storage_backend</code>；写成其他值（包括省掉 <code>_storage_backend</code> 后缀的简写）只打一条 ERROR 日志，后端保持 bucket。bucket 256 MiB / 500 key，桶淘汰默认 NONE（可选 FIFO/LRU）</td><td><code>storage_filepath</code> 默认 <code>/data/file_storage</code>（逗号分多盘）、<code>local_buffer_size</code> 1280 MiB、<code>total_size_limit</code> 2 TiB、盘水位 0.90 / 0.80；<code>use_uring</code> 默认 false。bucket 写路径由 <code>MOONCAKE_OFFLOAD_BUCKET_DIRECT_WRITE</code> 控制：默认 <code>0</code>（缓冲写）；<code>aligned</code> 为 4 KiB 对齐的 O_DIRECT 写；<code>packed</code>（或 <code>true</code>/<code>1</code>）为 packed direct write，还要 liburing 构建并设 <code>MOONCAKE_OFFLOAD_USE_URING=true</code>，否则打警告并退回缓冲写；其他取值让后端初始化失败（INVALID_PARAMS）。无 cuFile</td><td>T21–T24</td><td>② 读路径经客户端本地 buffer（推导，未逐行读）；④⑤ 按 offload 批次打包、按桶回收</td></tr>
+</tbody></table></div>
+<p>表里有两处值得和论文对照。FlatCake 批评 Mooncake“共享固定大小的 FIFO 桶、淘汰顺序打散 session”，它评测的是 v0.3.13（R7P10 p.8）。基线 <code>7a34af83f8</code> 的桶淘汰默认已是 NONE，FIFO/LRU 为可选；但桶仍按 offload 批次而不是按 session 打包（推导，桶分配逻辑未逐行核）。AITURBO 写“Mooncake（commit 206d52e1）从存储读出的 KV 不回填”（R7P14 p.13），基线里回填要显式开 <code>promotion_on_hit</code>，默认仍不回填，两者一致（推导）。Mooncake 的 LOCAL_DISK 冷层与客户端 <code>enable_ssd_prefetch</code> 见 <a href="implementations/mooncake/internals.html#8-淘汰与分层存储">Mooncake 内核第 8 节</a>。</p>
+<p>选型时可以先问三件事：要不要跨重启持久（GDS L1 不持久）；能不能独占设备（<code>raw_block</code> 与 MFlashKV 一类要独占）；有没有可用的 GDS。</p>
+
+<h3 id="101-读论文数字先问四件事">10.1 读这些论文数字时先问四件事</h3>
+<ol>
+<li><strong>基线是哪个版本。</strong>Strata 对比的是 vLLM v0.8.5 + LMCache v0.2.1、页 32；FlatCake 对比的是 Mooncake v0.3.13；vAttention 的公共框架是 vLLM v0.2.7。这些数不代表各框架新基线的表现。</li>
+<li><strong>硬件是什么。</strong>同一个方案在 PCIe 平台和 NVLink-C2C 平台上的结论可能相反，DirectKV、Strata 都是例子；本页 1.2 节的表也拼合了不同平台的带宽。</li>
+<li><strong>指标和对照是什么。</strong>Strata 的“5×”在 arXiv 早期版写作 TTFT 最多低 5 倍，在 OSDI'26 版改成同 TTFT 下吞吐最多 5 倍，而且出现在 Llama-70B + LooGLE 的最优点，ReviewMT 上是 1.7–2.3 倍（R7P12 p.10）。NEO 的合成负载提升是相对它自己的纯 GPU 版本，在线负载才是相对 vLLM。同一篇论文不同版本的数字可能整体不同，引用时要写明用的是哪一版。</li>
+<li><strong>基线是不是作者自实现的。</strong>Strata 的 SGLang-HiCache 与 TRT-LLM-HiCache 基线是作者自己实现的；Bidaw 的“最多降 3.58 倍”是相对“不同模型上的现有方法”，不是相对某一个固定版本的框架（R7P15 p.11–12）。</li>
+</ol>
+
+<h2 id="练习">练习</h2>
+<p><strong>题 1（带宽门槛与固定开销）</strong>　某模型每 token KV 为 64 KiB，本机 prefill 吞吐假设为 30,000 token/s。<br />
+(a) 求带宽门槛 <var>B</var><sup>*</sup>。1.5 GB/s 的 SATA 阵列加载 4,096 token 的命中，比重算快还是慢？各要多久？<br />
+(b) 改用 7.5 GB/s 的 NVMe，并假设每次加载有 5 ms 固定开销。命中至少多少 token，加载才比重算快？</p>
+<p><strong>题 2（写入侧）</strong>　4 张卡跑 Llama-3.1-8B（每 token 128 KiB），每卡以 20,000 token/s 持续 prefill，本地盘写带宽 10 GiB/s。<br />
+(a) 全部写透时盘的写带宽占用是多少？<br />
+(b) 若改用阈值为 2 的选择性写入，且负载中 70% 的块只访问一次，写入占用变成多少？这个估算依赖哪两个假设？</p>
+<p><strong>题 3（搬计算还是搬数据）</strong>　Llama-3.1-8B 的一个 decode 请求上下文为 16,384 token，KV 在主机 DRAM。<br />
+(a) 若“只卸载存储”，每步要跨互联搬多少字节？若按 NEO 的方式在 CPU 上算注意力，每步跨互联多少字节？<br />
+(b) CPU 内存带宽按 200 GB/s，假设 batch-0 的 GPU 线性层阶段为 30 ms。忽略 CPU 计算与调度开销，batch-1 里最多能放几个这样的请求？</p>
+<p><strong>题 4（布局与 I/O 次数）</strong>　Llama-3.1-8B，块大小 64 token，一次命中 16,384 token。<br />
+(a) 分别按 layer-first（K、V 分开）、page-first、按 session 层优先三种布局，算每次读的大小和读的次数。<br />
+(b) 若按 session 层优先布局，并按 LMCache GDS L1 那种“单次 DMA ≤ 16 MiB”的限制读，一共要几次 DMA？<br />
+(c) 哪种布局能最早开始第 0 层的计算？为什么？</p>
+<p><strong>题 5（HRRN）</strong>　时刻 10 s 时 preparing 队列里有三个请求：A 在 4 s 到达，要读 6 GB；B 在 9 s 到达，要读 0.5 GB；C 在 9.5 s 到达，要读 2 GB。<br />
+(a) 按 disk-HRRN 排序。<br />
+(b) 与先来先服务、短作业优先相比，各自的问题是什么？</p>
+
+<h2 id="参考答案">参考答案</h2>
+<details><summary>题 1</summary>
+<p><strong>(a)</strong>　<var>B</var><sup>*</sup> = 65,536 B × 30,000 /s ≈ 1.97 × 10<sup>9</sup> B/s ≈ 1.97 GB/s。1.5 GB/s 低于门槛，加载更慢：数据量 4,096 × 64 KiB = 268,435,456 B，加载 268,435,456 ÷ (1.5 × 10<sup>9</sup>) s ≈ 179.0 ms；重算 4,096 ÷ 30,000 s ≈ 136.5 ms。</p>
+<p><strong>(b)</strong>　条件是 <var>t</var><sub>0</sub> + <var>L</var>·<var>b</var>/<var>B</var> &lt; <var>L</var>/<var>P</var>，即 <var>L</var>(1/<var>P</var> − <var>b</var>/<var>B</var>) &gt; <var>t</var><sub>0</sub>。1/<var>P</var> ≈ 33.33 µs/token，<var>b</var>/<var>B</var> = 65,536 ÷ (7.5 × 10<sup>9</sup>) s ≈ 8.74 µs/token，差 24.6 µs/token；<var>L</var> &gt; 5 ms ÷ 24.6 µs ≈ 203.3，所以至少 204 token。<br /><em>说明</em>：<var>P</var>、<var>t</var><sub>0</sub> 都是本题假设；实际 <var>P</var> 随前缀变长而下降，会让长前缀更偏向加载。</p>
+</details>
+<details><summary>题 2</summary>
+<p><strong>(a)</strong>　单卡 131,072 B × 20,000 /s = 2.62 GB/s，4 卡 10.49 GB/s ≈ 9.77 GiB/s，占 10 GiB/s 的约 97.7%，几乎没有余量留给命中读。</p>
+<p><strong>(b)</strong>　<var>f</var> = 0.3，写入 9.77 × 0.3 ≈ 2.93 GiB/s，约占 29.3%。两个假设：每个被访问至少两次的块只写一次；块在第二次访问之前一直留在上层（否则第二次访问时它已被淘汰，只能重算，也就不会被写）。一次性块的比例因负载而异，FlatCake 统计的对话 / API 类为 53.2–94.0%，Claude Code 类只有 16.6%。</p>
+</details>
+<details><summary>题 3</summary>
+<p><strong>(a)</strong>　只卸载存储：16,384 × 128 KiB = 2 GiB/步。NEO：仍是 32 × (4096 + 1024 + 1024 + 4096) × 2 B = 640 KiB/步，与上下文长度无关；两者相差 2 GiB ÷ 640 KiB = 3,276.8 倍。</p>
+<p><strong>(b)</strong>　CPU 每步读 2 GiB = 2,147,483,648 B，按 200 GB/s 约 10.74 ms。2 个请求共 21.5 ms ≤ 30 ms，3 个请求共 32.2 ms &gt; 30 ms，所以最多 2 个。<br /><em>说明</em>：30 ms 是假设；NEO 实际用离线 profiling 估计各阶段时间，并同时比较纯 GPU 方案。</p>
+</details>
+<details><summary>题 4</summary>
+<p><strong>(a)</strong>　每层每 token 的 K 为 2 KiB、K+V 为 4 KiB，16,384 token 共 2 GiB、256 个块。layer-first：一块一层的 K 或 V 为 64 × 2 KiB = 128 KiB，共 256 × 32 × 2 = 16,384 次。page-first：一整块 64 × 128 KiB = 8 MiB，共 256 次。按 session 层优先：一层 16,384 × 4 KiB = 64 MiB，共 32 次。三者合计都是 2 GiB。</p>
+<p><strong>(b)</strong>　每层 64 MiB ÷ 16 MiB = 4 次，32 层共 128 次 DMA。</p>
+<p><strong>(c)</strong>　按 session 层优先：读完第一个 64 MiB 就拿到第 0 层的全部 KV，可以开始算，后面的层边读边算。page-first 的每一块都包含所有层，要等全部 256 块读完才凑齐第 0 层，除非再在 host 做一次重排。layer-first 读到第 0 层的全部 256 × 2 片也能开始算，但每片只有 128 KiB，有效带宽低。</p>
+</details>
+<details><summary>题 5</summary>
+<p><strong>(a)</strong>　A 已等 6 s，<var>R</var> = 1 + 6/6 = 2.0；B 已等 1 s，<var>R</var> = 1 + 1/0.5 = 3.0；C 已等 0.5 s，<var>R</var> = 1 + 0.5/2 = 1.25。顺序是 B、A、C。</p>
+<p><strong>(b)</strong>　先来先服务会先读 A 的 6 GB，B、C 一起等，短请求的时延被大请求拖长。短作业优先会排成 B、C、A；如果不断有小请求到达，A 可能一直排不上，即饿死。HRRN 让 A 的响应比随等待线性增长，最终总能排到前面。</p>
+</details>
+
+<h2 id="来源与证据">来源与证据</h2>
+<p>论文来源如下。页码按 PDF 页序计；数字均为作者自报，只在其注明的硬件、模型和基线下成立。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>ID</th><th>论文</th><th>会议或状态</th><th>本页用到</th><th>边界</th></tr></thead>
+<tbody>
+<tr><td>R7P07</td><td>vAttention</td><td>ASPLOS'25</td><td>§2.1、§2.3：2×N 段虚拟 buffer、<code>step()</code>、2 MB / 64 KB 页、12 TB 虚拟空间、1,024 token/页、batch 187/203/56 对 240/258/68、paged kernel 最多慢 2.8 倍</td><td>Yi-6B 用 1 张 A100，Llama-3-8B 与 Yi-34B 用 2 张 NVLink 互联的 A100（TP-2）；公共框架 vLLM v0.2.7，FlashAttention-2 v2.5.9、FlashInfer v0.4.0；FA3 实验用 1–2 张 H100。前缀共享未评测；64 KB 页需改 UVM 驱动；碎片算例为本页推导</td></tr>
+<tr><td>R7P08</td><td>NEO</td><td>arXiv 预印本（under review）；MLSys'25 正式版未取得</td><td>§3.1：不对称双子批、带宽与算力对比、各档提升</td><td>AWS g4dn.4xlarge（T4）、g5.2x–16xlarge（A10G）、8 × H100 SXM；LLaMa-2-7B、LLaMa-3.1-8B、LLaMa-3.1-70B；合成负载与 CPU 档位实验的基线是作者的纯 GPU 版本 SwiftLLM，在线负载基线是 vLLM（开 chunked prefill，版本未写）。与正式版差异未核；640 KiB 对 512 MiB 及 2.68 ms 为本页推导</td></tr>
+<tr><td>R7P09</td><td>eLLM</td><td>DAC'26</td><td>§2.2：激活预留比例、inflation/deflation、VMM 开销 1–5%</td><td>8 × A100 80GB、1 TB RAM、vLLM v0.5.5；摘要中的 2.32× 具体配置未核</td></tr>
+<tr><td>R7P10</td><td>FlatCake</td><td>arXiv 2610.38355，预印本</td><td>§1.1 Table 3 带宽；§4、§6、§7、§9：staging 问题、GPU 窗口、合并读、FC-GVA、FC-MAS、写放大与读放大</td><td>4/8 张 B200、3 TB DRAM、8 × PM9A3 RAID0，SGLang v0.5.19、Mooncake v0.3.13、GDS 1.16.1；单机评测；以本页取得的 PDF 版本为准</td></tr>
+<tr><td>R7P11</td><td>DirectKV</td><td>OSDI'26</td><td>§1.1 HBM 与 NVLink-C2C；§3.2 机制与数字</td><td>GH200、CUDA 12.4；纯 PCIe 只扩容；1.2× 的摘要与正文口径不一致</td></tr>
+<tr><td>R7P12</td><td>Strata</td><td>OSDI'26（arXiv 2508.18572 为早期版本）</td><td>§1.1 PCIe 利用率与容量；§6 布局与盘上实验；§8 delay hit 与组批；§9 写策略</td><td>H200 × 8（PCIe 5.0 ×16）、H20 + P5510、GH200；基线 vLLM v0.8.5 + LMCache v0.2.1 与作者自实现的 HiCache 基线；只覆盖稠密 KV</td></tr>
+<tr><td>R7P14</td><td>AITURBO</td><td>FAST'26</td><td>§4 末：借计算网络、group I/O、KV TTFT −23%</td><td>生产使用的是训练场景；对照的 Mooncake 未走 group 接口</td></tr>
+<tr><td>R7P15</td><td>Bidaw</td><td>FAST'26</td><td>§1.1 SATA 带宽；§8 双队列、disk-HRRN 与按回复长度预测重用距离；§9 tensor 6</td><td>A800 80GB、200 GB DRAM、SATA RAID-5 1.5 GB/s；需要按用户归因与真实时间戳；MHA 前提；淘汰机制所在页码未逐条核</td></tr>
+<tr><td>R7P16</td><td>PPC / MAIO</td><td>FAST'26</td><td>§5：页缓存对一次性流量失效</td><td>对象是模型权重加载，不是 KV</td></tr>
+<tr><td>R7P17</td><td>SolidAttention</td><td>FAST'26</td><td>§1.1 单盘带宽与 40 ms；§6 交错布局；§9 写缓冲</td><td>RTX 4070 Laptop 8 GB + 990 PRO、batch = 1、动态稀疏注意力（有损）</td></tr>
+<tr><td>R7D07</td><td>MFlashKV</td><td>仓库 README</td><td>§5：加速器驱动 NVMe 队列、独占控制器</td><td>没有论文，没有 KV 语义与性能数字</td></tr>
+</tbody></table></div>
+<p>源码证据。定位格式是“仓库 短 SHA · 相对仓库根的路径:起-止行”。性质一列：<strong>实现事实</strong>是源码可直接读出的；<strong>推导</strong>是由源码组合或代入参数算出的，未运行验证；<strong>未核</strong>是没有取得完整证据或只做了有限搜索的。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>T01</td><td>extensible KV cache：池级预留、warmup 后提交、默认只增不减、sleep 释放与重提交；<code>enable_extensible_kv_cache</code> 默认 None，CUDA/ROCm 自动开启</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/worker/extensible_kv_cache.py:77-87, 195-222, 367-375</code>、<code>vllm/config/cache.py:397-410</code></td><td>实现事实；“与 vAttention 不是一回事”为推导</td></tr>
+<tr><td>T02</td><td>sleep mode 默认关、后端 <code>"cumem"</code>；CUDA 类平台开 sleep 时自动打开 cumem 分配器；sleep 时带 tag 的张量卸到 CPU；KV 以 <code>tag="kv_cache"</code> 分配；C 实现用 cuMem 驱动 API 预留地址、创建并映射物理内存</td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/model.py:385-387, 394-398, 410, 686-693</code>、<code>vllm/device_allocator/cumem.py:4-10, 62-91</code>、<code>vllm/v1/worker/gpu_worker.py:419-435, 944</code>、<code>csrc/cumem_allocator.cpp:52-61, 153-169, 245-249</code></td><td>实现事实</td></tr>
+<tr><td>T03</td><td>expandable_segments 不默认打开，只提供配置读写并在需要处临时关闭</td><td>vLLM <code>dadf740edf</code> · <code>vllm/device_allocator/alloc_conf.py:1-17, 33, 124-135</code></td><td>实现事实</td></tr>
+<tr><td>T04</td><td>运行时 KV↔激活互借未找到</td><td>vLLM <code>dadf740edf</code> · 搜索范围 <code>vllm/v1/worker/extensible_kv_cache.py</code> 全文与 <code>vllm/v1/worker/gpu_worker.py</code> 中的引用</td><td>未核（有限搜索）</td></tr>
+<tr><td>T05</td><td><code>enable_memory_saver</code> 默认 False，提供释放 / 恢复占用接口</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/exec_.py:82-85</code></td><td>实现事实</td></tr>
+<tr><td>T06</td><td>post-capture KV 定容默认关；<code>post_capture_kv_sizing_planned()</code> 的完整条件（含 <code>prefill_only_disable_kv_cache</code>、Mooncake EFA、CUDA Graph 与 chunked prefill、压缩 KV / MiniMax 稀疏）；<code>KvVmmArena</code> 默认预留 256 GiB</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/environ.py:680-681</code>、<code>python/sglang/srt/arg_groups/overrides.py:2047-2110</code>、<code>python/sglang/srt/mem_cache/kv_vmm_backing.py:24, 27-64, 69-90</code>、<code>python/sglang/srt/mem_cache/memory_pool.py:2806-2813</code></td><td>实现事实；运行时调用点与判定函数的逐条对应未核；per-request 连续未找到为有限搜索</td></tr>
+<tr><td>T07</td><td>注册的二级层类型 <code>example</code>、<code>fs</code>、<code>p2p</code>、<code>obj</code>、<code>kvcr</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_offload/tiering/factory.py:146-174</code></td><td>实现事实</td></tr>
+<tr><td>T08</td><td><code>fs</code> 层：每文件一个 chunk（<code>blocks_per_file = blocks_per_chunk</code>）；<code>blocks_per_chunk</code> 默认 1，<code>blocks_per_chunk</code> 与 <code>block_size</code> 只能设其一；内容 hash 文件名与 <code>PYTHONHASHSEED</code> 要求；O_DIRECT 探测与回退；读写优先线程各 16 个，各自先取本组队列、空了取另一组</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_offload/tiering/fs/manager.py:85-104, 114-115, 176-181, 192-208</code>、<code>vllm/v1/kv_offload/tiering/fs/thread_pool.py:60-66, 162-173</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py:106-120</code></td><td>实现事实</td></tr>
+<tr><td>T09</td><td>批量读写的两条实现：有 <code>vllm.fs_io_C</code> 时走 C 扩展（释放 GIL，逐块同步 <code>write</code>/<code>read</code>），否则走 Python <code>os.write</code>/<code>os.readv</code>；两条路径都跳过已存在目标、临时文件 + rename、EEXIST 视为完成、短读删除文件、首错即抛并报告已成功块数；无 io_uring</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_offload/tiering/fs/io.py:11-21, 41-66, 90-177, 180-239</code>、<code>csrc/fs_io.cpp:14-15, 44-87, 96-116, 213-265, 287-317, 345</code></td><td>实现事实；默认安装包是否带 <code>fs_io_C</code> 未核</td></tr>
+<tr><td>T10</td><td><code>kv_offload/</code> 下无 cuFile 后端；<code>FSOffloadingWorker</code>/<code>ThreadPoolFSWorker</code> 有定义但在 <code>vllm/</code> 中无使用者</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/kv_offload/fs/worker.py:59, 98, 229</code></td><td>实现事实（“无使用者”为全包搜索结果）</td></tr>
+<tr><td>T11</td><td>LMCache <code>fs</code> L2：aiofiles、每 key 一个 <code>.data</code>、<code>use_odirect=False</code> 与回退、逻辑块对齐检查</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/l2_adapters/fs_l2_adapter.py:1-8, 60-106, 178-193, 596-641, 866</code></td><td>实现事实</td></tr>
+<tr><td>T12</td><td><code>fs_native</code> 默认 worker 数、256 个读线程、1536 MiB 在途上限、<code>use_odirect=False</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/l2_adapters/fs_native_l2_adapter.py:36-40, 57-93, 127, 135</code>、<code>csrc/storage_backends/fs/connector.cpp:324-338</code></td><td>实现事实</td></tr>
+<tr><td>T13</td><td><code>raw_block</code> 由主机线程提交；默认 O_DIRECT、4096 对齐、posix 引擎（可选 io_uring 与 NVMe passthrough）、零拷贝、线程数</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/l2_adapters/raw_block_l2_adapter.py:221-253, 1404</code>、<code>lmcache/v1/distributed/l2_adapters/raw_block/io_engine.py:22-23, 166-197</code></td><td>实现事实</td></tr>
+<tr><td>T14</td><td><code>nixl_store</code> 后端列表、预创建文件与页槽映射、<code>use_direct_io</code> 默认 <code>"false"</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/l2_adapters/nixl_store_l2_adapter.py:153-174, 240-289, 939-961</code></td><td>实现事实；“同一前缀被散布”为推导，页槽分配策略未核</td></tr>
+<tr><td>T15</td><td>GDS L1：NVMe slab 作 L1、后端选择、GPU↔slab 直接 DMA、启动清空不持久、<code>use_direct_io=True</code>、<code>align_bytes=4096</code>、单次 DMA ≤ 16 MiB</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/config.py:333-366</code>、<code>lmcache/v1/distributed/memory_manager/gds_l1_memory_manager.py:24-39</code>、<code>lmcache/v1/gpu_connector/gds_context.py:36-37, 106-136, 310-338</code></td><td>实现事实；32 MiB chunk 拆 2 次为推导</td></tr>
+<tr><td>T16</td><td><code>HiCacheFile</code> 默认目录 <code>/tmp/hicache</code>、<code>buffering=0</code> + <code>readinto</code> 无 O_DIRECT、<code>tofile</code> + <code>os.replace</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/hicache_storage.py:894-899, 1050-1060, 1099-1120</code></td><td>实现事实</td></tr>
+<tr><td>T17</td><td><code>fast_file</code>：readv/writev、读线程 1、0.95/0.85 双水位、不 fsync</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/fast_file/fast_file_store.py:4-43, 78-79</code></td><td>实现事实</td></tr>
+<tr><td>T18</td><td><code>hf3fs</code>：按 host 布局计算 <code>bytes_per_page</code>；无配置文件时每 rank 一个 <code>/data/hicache.{rank}.bin</code>、<code>file_size=1 &lt;&lt; 40</code>，有配置文件时取配置；页数 = 文件大小 // 每页字节；经 USRBIO 客户端</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/backend_factory.py:196-199</code>、<code>python/sglang/srt/mem_cache/storage/hf3fs/storage_hf3fs.py:164-169, 223, 316-328, 369</code></td><td>实现事实；数据面拷贝细节转引对比页 §2 与 HiCache 后端契约第 8 节</td></tr>
+<tr><td>T19</td><td><code>hicache_write_policy</code> 默认 <code>"write_through"</code>、<code>hicache_io_backend</code> 默认 <code>"kernel"</code>、预取策略默认 <code>"timeout"</code>；selective 阈值 2</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/memory.py:132-145, 184-190</code>、<code>python/sglang/srt/mem_cache/unified_radix_cache.py:636-638</code></td><td>实现事实；阈值的比较方式与非 unified 树的实现未核</td></tr>
+<tr><td>T20</td><td>delay hit、bundle hit、loading_bound、transient 节点未找到</td><td>SGLang <code>8f44124e60</code> · 搜索范围 <code>python/sglang/srt/</code></td><td>未核（关键词搜索）</td></tr>
+<tr><td>T21</td><td><code>enable_offload</code>、<code>offload_on_evict</code>、<code>promotion_on_hit</code> 默认 false；淘汰时写与命中提升的行为</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-store/src/master.cpp:243-282</code>、<code>mooncake-store/src/real_client_main.cpp:28</code>、<code>mooncake-store/src/master_service.cpp:653-663, 677-714</code></td><td>实现事实</td></tr>
+<tr><td>T22</td><td>后端描述符必须写全名（<code>*_storage_backend</code>），默认 <code>bucket_storage_backend</code>，未知值打 ERROR 并保持 bucket；可选后端枚举；盘路径与容量默认值；<code>use_uring</code> 默认 false</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-store/src/config/file_storage_config.cpp:69-91</code>、<code>mooncake-store/include/storage_backend.h:179-185, 232-279</code></td><td>实现事实；<code>MOONCAKE_OFFLOAD_USE_URING</code> 的解析行未读，变量名取自 T23 的警告文本</td></tr>
+<tr><td>T23</td><td>bucket 256 MiB / 500 key / 淘汰默认 NONE；<code>MOONCAKE_OFFLOAD_BUCKET_DIRECT_WRITE</code>：默认 <code>0</code>，<code>aligned</code> 为 O_DIRECT 写，<code>packed</code>/<code>true</code>/<code>1</code> 为 packed direct write（无 liburing 构建或未设 <code>MOONCAKE_OFFLOAD_USE_URING=true</code> 时警告并退回缓冲写），其他取值初始化失败</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-store/include/config/bucket_backend_config.h:13-41, 80-87</code>、<code>mooncake-store/src/storage_backend.cpp:2144-2187</code></td><td>实现事实；读路径是否 O_DIRECT 未核；按 offload 批次打包为推导</td></tr>
+<tr><td>T24</td><td>offset_allocator record v3 的 value 区 4 KiB 对齐，注释称供将来 GDS 等 DMA 写者共享布局；无 cuFile 实现</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-store/include/storage_backend.h:217, 1470-1520</code></td><td>实现事实</td></tr>
+<tr><td>T25</td><td>SSD 读路径为 SSD → 客户端本地 buffer → Transfer Engine</td><td>Mooncake <code>7a34af83f8</code> · 由 <code>local_buffer_size</code>（<code>mooncake-store/include/storage_backend.h:232-279</code>）与 client 设计推出</td><td>推导，restore 链路未逐行读</td></tr>
+<tr><td>T26</td><td>vLLM HiSparse 自述 resident/host/hot-cache 数据面</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/hisparse/runtime.py:3</code></td><td>未核（只读了模块说明）</td></tr>
+<tr><td>T27</td><td>NEO 式 CPU decode 注意力、DirectKV 式零拷贝 attention 在基线中未找到</td><td>vLLM <code>dadf740edf</code> · <code>vllm/</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/srt/</code>；关键词 <code>cpu_decode_attention|attention_on_cpu|offload_attn</code></td><td>未核（有限搜索）</td></tr>
+<tr><td>D01</td><td>门槛 <var>B</var><sup>*</sup> = <var>b</var>·<var>P</var>、8B 代入表、<var>t</var><sub>0</sub> 修正、写入侧对偶算式与 92%</td><td>本页 §1.2–§1.3</td><td>推导；<var>P</var> = 20,000 token/s 为本库教学值，<var>t</var><sub>0</sub> = 5 ms 为教学假设，各层带宽来自不同平台</td></tr>
+<tr><td>D02</td><td>vAttention 碎片算例、NEO 每步字节与 CPU 读时间、三种布局的读次数、GPU 窗口与 staging 量级、选择性写入比例、tensor 6 字节账</td><td>本页 §2.1、§3.1、§6、§7、§9</td><td>推导；注明的模型与比例为假设</td></tr>
+</tbody></table></div>
+<p>本页没有 GPU、SSD 或 RDMA 实测；所有“推导”数值都是按上表来源给定的参数或注明的假设做的算术，换了环境就不再成立。</p>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-从哪一层取回才划算">1. 命中了，但从哪一层取回来才划算</a><a class="level-3" href="#11-层次表">1.1 层次表：容量、有效带宽和粒度</a><a class="level-3" href="#12-带宽门槛">1.2 加载比重算快的门槛（推导）</a><a class="level-3" href="#13-写入侧">1.3 写入侧的对偶算式（推导）</a><a class="level-2" href="#2-先把-hbm-用满">2. 先把 HBM 用满：虚拟内存预留与按需提交</a><a class="level-3" href="#21-vattention">2.1 vAttention：每个请求的每层 KV 在虚拟地址上连续</a><a class="level-3" href="#22-ellm">2.2 eLLM：KV 和激活在物理层互相借页</a><a class="level-3" href="#23-三种布局的取舍">2.3 三种做法的取舍</a><a class="level-3" href="#24-框架现状">2.4 两个框架用 VMM 做了什么</a><a class="level-2" href="#3-搬数据还是搬计算">3. DRAM 层与互联：搬数据还是搬计算</a><a class="level-3" href="#31-neo">3.1 NEO：把一部分 decode 注意力留在 CPU</a><a class="level-3" href="#32-directkv">3.2 DirectKV：GPU 直接读 CPU 内存里的 KV</a><a class="level-3" href="#33-四象限">3.3 计算在哪 × 数据在哪</a><a class="level-2" href="#4-ssd-读路径上时间花在哪">4. SSD 读路径上时间花在哪</a><a class="level-2" href="#5-文件系统与页缓存">5. 文件系统与页缓存</a><a class="level-2" href="#6-布局决定-io-大小">6. 布局决定 I/O 大小</a><a class="level-2" href="#7-绕过-host">7. 绕过 host：GDS 与 GPU 发起的 I/O</a><a class="level-2" href="#8-调度为-io-让路">8. 调度为 I/O 让路</a><a class="level-2" href="#9-写什么写多少">9. 写什么、写多少</a><a class="level-2" href="#10-四个框架的盘路径">10. 四个框架的盘路径</a><a class="level-3" href="#101-读论文数字先问四件事">10.1 读这些论文数字时先问四件事</a><a class="level-2" href="#练习">练习</a><a class="level-2" href="#参考答案">参考答案</a><a class="level-2" href="#来源与证据">来源与证据</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

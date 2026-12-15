@@ -40,6 +40,8 @@
 <a href="../../../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../../../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../../../03-kv-cache/non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../../../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../../../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../../../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../../kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../../systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -271,7 +274,7 @@
 <tr><td>用量</td><td><code>get_usage()</code></td><td>基类通过 <code>_notify_keys_stored</code>/<code>_deleted</code> 维护聚合字节数，以及按 <code>cache_salt</code> 统计的字节数；容量参数为 0 时，<code>usage_fraction</code> 返回 <code>-1.0</code>，作为“没有淘汰信号”的哨兵值（<code>lmcache/v1/distributed/l2_adapters/base.py:126-149</code>、<code>lmcache/v1/distributed/l2_adapters/base.py:416-451</code>）</td></tr>
 </tbody></table></div>
 <p>这里有两条贯穿性要求。第一，<strong>写操作只有整任务成败，读和查有逐 key 位图</strong>（错误模型见 <code>lmcache/v1/distributed/l2_adapters/base.py:112-119</code>）。推论是：一次 store 中只要有一个 key 失败，整批都会记为失败，而已经写到后端的对象不会被回滚。接口没有承诺回滚，上层 <code>lmcache/v1/distributed/storage_controllers/store_controller.py:793-809</code> 也只记录一条 warning，不重试。第二，<strong>线程安全是契约的一部分</strong>：同一个 adapter 会被写回线程（StoreController）和预取线程（PrefetchController）并发调用（<code>lmcache/v1/distributed/l2_adapters/base.py:121-123</code>）。</p>
-<p>注册与发现刻意做得很轻。配置类通过 <code>register_l2_adapter_type(name, cfg_cls)</code> 注册（<code>lmcache/v1/distributed/l2_adapters/config.py:58-75</code>），工厂通过 <code>register_l2_adapter_factory</code> 注册，签名固定为 <code>(配置, L1MemoryDesc | None) → L2AdapterInterface</code>（<code>lmcache/v1/distributed/l2_adapters/factory.py:39-44</code>）。包的 <code>__init__.py</code> 用 <code>pkgutil.iter_modules</code> 把所有 <code>*_l2_adapter</code> 模块登记为“待导入”，只有真正请求某个类型时才 import 对应模块（<code>lmcache/v1/distributed/l2_adapters/__init__.py:32-34</code>）。因此，即使某个第三方 SDK 没有安装，也不会拖垮启动。本基线在 <code>lmcache/v1/distributed/l2_adapters/</code> 下共注册了 <strong>21 个类型名</strong>。统计口径是全仓代码中 <code>register_l2_adapter_type</code> 的模块级调用；不计 <code>docs/</code> 与 <code>csrc/storage_backends/README.md</code> 里的示例，也排除测试中的 <code>borrowing_mock</code>（<code>tests/v1/distributed/borrowing_mock.py:269</code>）。注意，<code>native_connector_l2_adapter.py</code> 不注册自己的类型名，它是桥接器；<code>resp</code>、<code>fs_native</code>、<code>native_plugin</code> 各自在自己的模块里注册。</p>
+<p>注册与发现刻意做得很轻。配置类通过 <code>register_l2_adapter_type(name, cfg_cls)</code> 注册（<code>lmcache/v1/distributed/l2_adapters/config.py:58-75</code>），工厂通过 <code>register_l2_adapter_factory</code> 注册，签名固定为 <code>(配置, L1MemoryDesc | None) → L2AdapterInterface</code>（<code>lmcache/v1/distributed/l2_adapters/factory.py:39-44</code>）。包的 <code>__init__.py</code> 用 <code>pkgutil.iter_modules</code> 把所有 <code>*_l2_adapter</code> 模块登记为“待导入”，只有真正请求某个类型时才 import 对应模块（<code>lmcache/v1/distributed/l2_adapters/__init__.py:32-34</code>）。因此，即使某个第三方 SDK 没有安装，也不会拖垮启动。本基线在 <code>lmcache/v1/distributed/l2_adapters/</code> 下共注册了 <strong>21 个类型名</strong>。统计口径是全仓代码中 <code>register_l2_adapter_type</code> 的模块级调用；不计 <code>docs/</code> 与 <code>csrc/storage_backends/README.md</code> 里的示例，也排除测试中的 <code>borrowing_mock</code>（<code>tests/v1/distributed/borrowing_mock.py:269</code>）。注意，<code>native_connector_l2_adapter.py</code> 不注册自己的类型名，它是桥接器；<code>resp</code>、<code>fs_native</code>、<code>native_plugin</code> 各自在自己的模块里注册。这些类型里与本地盘有关的 <code>fs</code>、<code>fs_native</code>、<code>raw_block</code>、<code>nixl_store</code>，以及把 L1 换成 NVMe slab 的 GDS L1（它不是 L2 类型），各用什么 I/O 方式、默认是否走 O_DIRECT，汇总在<a href="../../memory-tiering-and-ssd.html#10-四个框架的盘路径">内存分层与 SSD 第 10 节</a>。</p>
 <details>
 <summary>21 个类型名与注册位置（基线 <code>bcafb031</code>，路径相对仓库根）</summary>
 <div class="table-scroll"><table>

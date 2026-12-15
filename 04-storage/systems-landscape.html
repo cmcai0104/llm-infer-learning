@@ -40,6 +40,8 @@
 <a href="../03-kv-cache/model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../03-kv-cache/hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../03-kv-cache/compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../03-kv-cache/non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../03-kv-cache/implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="../03-kv-cache/implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
 <a href="../03-kv-cache/implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="systems-landscape.html" aria-current="page">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -296,7 +299,7 @@
 
 <p><strong>块 hash 链</strong>是最常见的做法。第 i 块的 key 由第 i 块的 token 和第 i−1 块的 key 一起算出，所以一个 key 代表“从开头到这一块为止的整段前缀”。查找从第 0 块开始逐块比，第一次不匹配就停。几家的具体写法：</p>
 <ul>
-<li><strong>vLLM</strong>：对外发布的 <code>BlockStored</code> 事件带 <code>parent_block_hash</code>，每块还有一个 <code>extra_keys</code> 元组，依次是 LoRA 名、多模态的 <code>(mm_identifier, offset)</code>、<code>cache_salt</code> 和 prompt embedding 摘要（<code>vllm/distributed/kv_events.py:31-150</code>（<code>dadf740edf</code>））。这几项就是 vLLM 认为会改变字节、必须混进块 hash 的额外条件。</li>
+<li><strong>vLLM</strong>：对外发布的 <code>BlockStored</code> 事件带 <code>parent_block_hash</code>，每块还有一个 <code>extra_keys</code> 元组，依次是 LoRA 名、多模态的 <code>(mm_identifier, offset)</code>、<code>cache_salt</code> 和 prompt embedding 摘要（<code>vllm/distributed/kv_events.py:31-150</code>（<code>dadf740edf</code>））。事件里发布的只有 LoRA 名；块 hash 里的 LoRA 项是 <code>("lora", lora_name, lora_path)</code>，还包含 adapter 路径（<code>vllm/v1/core/kv_cache_utils.py:580-597</code>、<code>:668-694</code>（<code>dadf740edf</code>））。这几项就是 vLLM 认为会改变字节、必须混进块 hash 的额外条件。</li>
 <li><strong>KVBM</strong>：用 <code>sequence_hash</code>，salt 经 <code>init_sequence(salt_hash)</code> 带入（Dynamo KVBM 设计文档 v1.4.1）。</li>
 <li><strong>SGLang HF3FS 后端</strong>：按页算 <code>get_hash_str(token_ids, prior_hash, page_size)</code>；命名空间种子由 <code>extra_key</code> 与 <code>cache_salt</code> 经 SHA-256 加长度前缀派生（<code>python/sglang/srt/mem_cache/utils.py:95-118</code>（<code>8f44124e60</code>））。</li>
 </ul>
@@ -733,10 +736,22 @@
 <tr><td>Pensieve（EuroSys'25）</td><td>○ 会话粒度</td><td>● GPU+CPU，按代价与空闲时间、从前端淘汰</td><td>● 逐层换入；提前换出；换入优先</td><td></td><td>○ 挂起最晚到达的请求</td><td></td><td>从前端淘汰与前缀 hash 链/radix 的连续性冲突</td></tr>
 <tr><td>RAGCache（arXiv 2404.12457）</td><td>● 按文档序列建前缀树</td><td>● GPU/host 分段，PGDSF</td><td>○ 只换出一次</td><td></td><td>● 缓存感知重排、推测流水</td><td>○ knowledge tree</td><td>单机、以文档为节点；按代价/大小淘汰，不是 LRU</td></tr>
 <tr><td>IMPRESS（FAST'25）</td><td></td><td>● 盘为主，GPU/CPU 互斥缓存，按重要性打分</td><td></td><td>● probe head 选重要 KV，节点内重排</td><td></td><td>○ 节点内 mapping list</td><td>有损，只加载部分 KV</td></tr>
-<tr><td>Strata（arXiv 2508.18572）</td><td></td><td>○ GPU layer-first 与 host page-first 布局解耦</td><td>● GPU 辅助 I/O，逐层重叠</td><td></td><td>● delay hit、负载均衡的批组建、填泡</td><td>○ HiRadixTree 加 transient 节点</td><td>把 PCIe 带宽当作一等调度资源；对比的是 LMCache v0.2.1</td></tr>
+<tr><td>Strata（OSDI'26）</td><td></td><td>○ GPU layer-first 与 host page-first 布局解耦；写策略三种（默认 selective，阈值 2）</td><td>● GPU 辅助 I/O，逐层重叠</td><td></td><td>● delay hit、负载均衡的批组建、填泡</td><td>○ HiRadixTree 加 transient 节点</td><td>把 PCIe 带宽当作一等调度资源；对比的是 LMCache v0.2.1</td></tr>
+<tr><td>FlatCake（arXiv 2610.38355）</td><td>○ 按 session 组织盘上数据</td><td>● 写入时定 DRAM 或 SSD，之后不迁移</td><td>● GDS 读进 GPU 双缓冲窗口再散射；合并读</td><td></td><td>● DRAM-ready / SSD-preparing 双队列 + HRRN</td><td>○ 64 位全局地址编码介质、节点与偏移</td><td>对比 Mooncake v0.3.13：不用 host staging 与 FIFO 桶；DRAM 中的块不降级</td></tr>
+<tr><td>DirectKV（OSDI'26）</td><td></td><td>○ KV 常驻 CPU pinned 内存</td><td>● attention kernel 零拷贝直读 CPU 内存</td><td></td><td></td><td></td><td>改的是 DRAM 层的访问方式，不是存储系统；依赖 NVLink-C2C</td></tr>
+<tr><td>NEO（arXiv 预印本）</td><td></td><td>○ 部分请求的 KV 留在 CPU</td><td></td><td></td><td>● 不对称双子批，CPU 算 decode 注意力</td><td></td><td>搬计算而不是搬 KV；只作用于 decode，与前缀复用无关</td></tr>
+<tr><td>eLLM（DAC'26）</td><td></td><td>● KV 与激活共享物理池，可溢出到 CPU</td><td>○ 逐层流水取回</td><td></td><td></td><td></td><td>单实例 HBM 管理，不涉及跨实例共享</td></tr>
+<tr><td>vAttention（ASPLOS'25）</td><td></td><td>● 每请求每层虚拟连续，物理页按需映射</td><td></td><td></td><td></td><td></td><td>改的是 HBM 内的地址布局；前缀共享未评测</td></tr>
+<tr><td>SolidAttention（FAST'26）</td><td></td><td>● 全量 KV 在 SSD，内存只放预算内子集</td><td>● 投机预取 + 微任务调度</td><td>● 动态稀疏注意力（有损）</td><td></td><td></td><td>单用户 batch = 1 的 PC 场景，不是跨请求复用</td></tr>
+<tr><td>Bidaw（FAST'26）</td><td>○ 按用户归因请求</td><td>● DRAM + SATA SSD 两级，按回复长度预测重用距离</td><td></td><td>○ 缓存归一化激活代替 KV（MHA 下才划算）</td><td>● 双队列 + disk-HRRN</td><td>○ ghost cache 估命中率</td><td>计算与两级存储互相感知；只公开 trace</td></tr>
 <tr><td>MemServe（arXiv 2406.17565）</td><td>○ 按 token ID 建索引</td><td>○ 实例内 HBM+DRAM 池</td><td>○ 按请求聚合块</td><td></td><td>● 全局前缀树路由、传输/重算代价模型</td><td>● 全局树 + TTL 处理陈旧</td><td>把 PD 分离和缓存放进同一个池化 API；未实现 RDMA</td></tr>
 <tr><td>CacheGen（SIGCOMM'24）</td><td></td><td>○ 远端存储</td><td>● 逐 chunk 流式 + 解码流水</td><td>● 有损编码，按带宽选级别，可退回发文本</td><td></td><td></td><td>改变的是 KV 的传输表示，不是存储系统本身</td></tr>
-<tr><td>CacheBlend（EuroSys'25）</td><td>● 非前缀 chunk 复用</td><td>○ 单层 RAM 或 SSD，按代价选设备</td><td>● 逐层加载与重算重叠</td><td>● 选择性重算 HKVD token</td><td></td><td></td><td>LMCache 新基线 blend 写的是“chunk 边界重算”，与论文机制不能等同</td></tr>
+<tr><td>CacheBlend（EuroSys'25）</td><td>● 非前缀 chunk 复用</td><td>○ 单层 RAM 或 SSD，按代价选设备</td><td>● 逐层加载与重算重叠</td><td>● 选择性重算 HKVD token</td><td></td><td></td><td>LMCache MP：服务端做指纹匹配加重做 RoPE，重算交给引擎插件（用户文档的措辞是“chunk 边界”），与论文机制不能等同</td></tr>
+<tr><td>PromptPeek（NDSS'25）</td><td>○ 共享前缀缓存被当作信道</td><td></td><td></td><td></td><td>● LPM 调度把命中变成返回先后</td><td></td><td>风险在引擎调度策略与命中计数接口；SGLang 新基线默认 fcfs</td></tr>
+<tr><td>Shadow in the Cache / KV-Cloak（NDSS'26）</td><td></td><td>○ KV 离开 TEE 后的存储与传输</td><td></td><td>○ KV-Cloak：可逆混淆，融合进权重</td><td></td><td></td><td>四个基线都没有 KV 混淆；最接近的是 LMCache L2 AES-GCM，只覆盖 L2</td></tr>
+<tr><td>KVLink（NeurIPS'25）</td><td>● 文档独立编码后非前缀拼接</td><td></td><td>○ 拼接后只对 link token 前向</td><td></td><td></td><td></td><td>要联合微调模型；四个基线中没有实现</td></tr>
+<tr><td>DroidSpeak（NSDI'26）</td><td>● 同前缀、跨模型（同基座微调变体）</td><td></td><td>● E cache 传输与重算流水</td><td>○ 重算连续关键层组</td><td></td><td>○ key 为上下文文本 hash + LLM</td><td>原型基于 LMCache 0.1.4；与按模型隔离命名空间方向相反</td></tr>
+<tr><td>CacheSlide（FAST'26）</td><td>● 位置漂移的固定段复用（agent）</td><td>○ SSD 写回脏页感知</td><td>● SLIDE 层内加载与写入解耦</td><td>● 约 26% token 加权修正重算</td><td></td><td></td><td>要 CoPE 适配器持续预训练；四个基线中没有实现</td></tr>
 <tr><td>Mooncake（FAST'25）</td><td>○ 前缀 hash 块</td><td>● 集群分离式池 + 热点复制</td><td>○ 逐层流式传到 decode</td><td></td><td>● TTFT 估计、阈值判断、429 拒绝</td><td>○ 块 key → 地址</td><td>资料库已深讲，这里作参照</td></tr>
 <tr><td>LMCache 技术报告（arXiv 2510.09665）</td><td>○ 256 token chunk</td><td>● 多后端</td><td>● 批量 chunk、逐层流水、异步预取</td><td>○ 提供压缩 API</td><td>○ 可让请求回等待队列</td><td>● 中心化控制器</td><td>描述的是 v0.3.6 旧版架构，不是新基线</td></tr>
 </tbody>
@@ -863,37 +878,139 @@
 <p><strong>开源对应</strong>：代码地址资料未述；基线中没有发现对应（未系统搜索）。</p>
 </details>
 
-<details><summary><strong>Strata</strong>（arXiv 2508.18572；清单标为 OSDI'26，PDF 正文没有会议信息）</summary>
+<details><summary><strong>Strata</strong>（OSDI'26，pp.1–16；arXiv 2508.18572 为早期版本）</summary>
+<p>以下按 OSDI'26 正式版写，与 arXiv 早期版不同的地方逐条注明。布局与调度在<a href="memory-tiering-and-ssd.html#6-布局决定-io-大小">内存分层与 SSD 第 6、8 节</a>有展开。</p>
 <p><strong>问题与动机数据</strong>：</p>
 <ul>
 <li>LooGLE 负载下用 SGLang 卸载到 CPU，74% 的 prefill 时间卡在 KV 传输上，吞吐最多降 4 倍（Qwen2.5-14B）。</li>
-<li>页大小为 32 时加载 8192 token，只达到 PCIe 5.0 理论带宽的约 22%；在 GH200 上低到 5%。</li>
-<li>40 GB HBM 只能放约 30 万 token 的 Llama-8B KV：每 token 32 × 8 × 128 × 2 × 2 B = 131,072 B，40×10⁹ ÷ 131,072 ≈ 30.5 万（推导）。</li>
+<li>页大小为 32 时加载 8192 token，只达到 PCIe 5.0 理论带宽的约 22%；在 GH200 上低到 5%。即使用了优化过的 I/O，加载停顿仍最多占 prefill 的 24%。</li>
+<li>40 GB HBM 只能放约 30 万 token 的 Llama-8B KV：每 token 32 × 8 × 128 × 2 × 2 B = 131,072 B，40×10⁹ ÷ 131,072 ≈ 30.5 万（推导；这一前提出自 arXiv 早期版的动机段，OSDI 版是否保留未逐段对照）。</li>
 </ul>
 <p><strong>核心观察</strong>：按 Little 定律，吞吐</p>
 <div>
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>X</mi><mo>=</mo><mfrac><mrow><mi>C</mi><mo>&#183;</mo><mi>S</mi></mrow><mi>L</mi></mfrac></math>
 </div>
-<p>其中 C 是并发、S 是每次传输的大小、L 是延迟，最现实的杠杆是增大 S。但大页会降低命中率：页从 1 增到 1024 token 时，TTFT 均值最多升 2 倍（Mistral-24B、ShareGPT、H200）。另外，多个请求会在首次 miss 还没解决时排队等同一份 KV（delay hit）。</p>
+<p>其中 C 是并发、S 是每次传输的大小、L 是延迟，最现实的杠杆是增大 S。但大页会降低命中率：OSDI 版写的是页从 1 增到 512 token 时，平均 TTFT 最多升 2 倍、P90 升 2.9 倍；arXiv 早期版写的是从 1 增到 1024 token、均值最多升 2 倍（Mistral-24B、ShareGPT、H200）。另外，多个请求会在首次 miss 还没解决时排队等同一份 KV（delay hit）：作者在 Mooncake tool-agent trace 中统计到，38% 的请求在 1 s 窗口内与另一请求共享至少 6k token 的前缀，所以 delay hit 很可能发生。这个 38% 不是测得的冲突率。</p>
 <p><strong>机制</strong>：</p>
 <ul>
 <li>GPU 保持适合计算的 layer-first 布局，host 和外部存储用适合传输的 page-first 布局，布局转换放在 I/O kernel 里做。</li>
-<li>用 CUDA kernel 搬数据：2 个 1024 线程的 block 可达约 50 GB/s，对 prefill 的干扰小于 5%、对 decode 小于 10%（H200）。</li>
+<li>用 CUDA kernel 搬数据：加载用 2 个 block（1024 线程），备份用 1 个 block，H200 上 48 GB/s（arXiv 版写约 50 GB/s），对 prefill 的干扰小于 5%、对 decode 小于 10%。</li>
 <li>HiRadixTree 加 transient 节点，标记“在队列中”或“在途”。</li>
-<li>调度侧：请求在 transient 节点上匹配的 token 数超过阈值（默认 100）时推迟到下一轮；批的加载量与计算量之比超过阈值时，相关请求降优先级。</li>
+<li>调度侧：请求在 transient 节点上匹配的 token 数超过阈值（默认 100）时推迟到下一轮；按 <code>loading_bound</code>（批的加载量与计算量之比，默认 100）均衡组批，并把等同一份 KV 的请求打包（bundle hit）；用 decode 批填流水气泡。</li>
+<li>存储预取默认 best-effort，可配 wait-complete 或 timeout；写策略有三种：write-back、write-through、selective-write-through（默认，访问计数阈值 2）；各层默认 LRU。</li>
 </ul>
 <p><strong>赢与输的条件</strong>：</p>
 <ul>
-<li>论文承认的：所有端到端基准都没有用盘；局部性完美时不需要分层缓存；只改 I/O 在 GH200 上仍不如完整的 Strata，还需要调度配合。</li>
-<li>推导：GPU 线程搬数据会占用 SM；PD 分离下的效果资料未述。</li>
+<li>论文承认的：GPU 线程搬数据占用 SM，是干扰源；调度偏重总效率，可能伤害个别请求的 SLO；预取只能藏在排队时间里，慢盘能藏的有限；只覆盖稠密 KV，不含 hybrid/sparse；局部性完美时不需要分层缓存；只改 I/O 在 GH200 上仍不如完整的 Strata，还需要调度配合。</li>
+<li>盘：OSDI 版 §5.3.5 有盘上实验，H20 + Intel P5510 NVMe（7 GB/s）+ DeepSeek-V3，page-first 使 TTFT 降 2.1 倍、吞吐升 1.3 倍；arXiv 早期版的端到端基准没有用盘。</li>
+<li>推导：PD 分离下未评测；极短上下文没有收益。</li>
 </ul>
 <p><strong>关键数字（自报）</strong>：</p>
 <ul>
-<li>设置：8×H200，每 GPU 经 PCIe 5.0×16 连 CPU；基线是 vLLM v0.8.5 + LMCache v0.2.1（chunk 256、vLLM 页 32）、TRT-LLM v0.17.0、SGLang v0.4.5。</li>
-<li>TTFT 相对 vLLM+LMCache 最多快 5 倍，相对 TRT-LLM 最多快 3.75 倍。</li>
+<li>设置：8×H200，每 GPU 经 PCIe 5.0×16（峰值 64 GB/s）连 CPU；另有 H20 + P5510 与 GH200 两套平台。基线是 vLLM v0.8.5 + LMCache v0.2.1（chunk 256、vLLM 页 32）、TRT-LLM v0.17.0，以及作者自实现的 SGLang-HiCache（v0.4.5，页 32）与 TRT-LLM-HiCache。</li>
+<li>指标在两个版本间变了：arXiv 早期版写 TTFT 相对 vLLM+LMCache 最多低 5 倍、相对 TRT-LLM 最多低 3.75 倍；OSDI 版改为<strong>同 TTFT 下的吞吐</strong>。LooGLE、Llama-70B 上相对 SGLang-HiCache / vLLM-LMCache / TRT-LLM-HiCache 为 5× / 5× / 3.75×；Llama-8B 为 3.2× / 2.6× / 1.9×；ReviewMT、Llama-8B 为 1.7× / 2.3× / 2.3×。</li>
+<li>warm cache 下相对 vLLM-LMCache 为 2.3× / 2.6× / 2.5×（8B / 14B / 70B）；GH200 上持续带宽从 40 GB/s 升到 150 GB/s；<code>cudaMemcpyBatchAsync</code> 38 GB/s，GPU kernel 48 GB/s。</li>
 <li>这些对比数字不代表 LMCache 新基线的表现。</li>
 </ul>
-<p><strong>开源对应</strong>：SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>（<code>python/sglang/srt/arg_groups/fields/memory.py:139-160</code>），<code>python/sglang/srt/mem_cache/pool_host/mha.py:67-91</code> 引入了 <code>transfer_kv_per_layer_pf_lf</code> 与 <code>transfer_kv_all_layer_lf_pf</code> 两组 kernel，与论文 §4.2 的机制一致。但论文只在致谢中提到 SGLang 社区，不能据此说这些代码就是 Strata 的实现。delay hit、bundle hit、loading-bound 等调度部分在 <code>sglang/srt</code> 下没有找到。</p>
+<p><strong>开源对应</strong>：SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>（<code>python/sglang/srt/arg_groups/fields/memory.py:139-160</code>），<code>python/sglang/srt/mem_cache/pool_host/mha.py:67-91</code> 引入了 <code>transfer_kv_per_layer_pf_lf</code> 与 <code>transfer_kv_all_layer_lf_pf</code> 两组 kernel，与论文 §4.2 的机制一致。写策略可选 <code>write_through_selective</code>，阈值 2，与论文一致，但默认策略是 <code>"write_through"</code>（<code>python/sglang/srt/arg_groups/fields/memory.py:132-138</code>；<code>python/sglang/srt/mem_cache/unified_radix_cache.py:636-638</code>）；存储预取默认 <code>"timeout"</code>，论文默认是 best-effort（<code>python/sglang/srt/arg_groups/fields/memory.py:184-190</code>）。论文正文写明实现与 SGLang 相关：arXiv 版写“builds upon SGLang”，OSDI 版写“integrated into SGLang and deployed in production at several leading AI companies”，但没有给仓库地址。即便如此，也不能把某段具体的上游代码等同于论文实现：delay hit、bundle hit、loading-bound 等调度部分在 <code>sglang/srt</code> 下没有找到，只能逐项写“机制一致”或“未找到”。</p>
+</details>
+
+<details><summary><strong>FlatCake</strong>（arXiv 2610.38355，预印本）</summary>
+<p>GPU 窗口、合并读与写入时定介质在<a href="memory-tiering-and-ssd.html#7-绕过-host">内存分层与 SSD 第 7、9 节</a>展开，这里只留横向对比需要的部分。以下按本页取得的 PDF 版本。</p>
+<p><strong>问题与动机数据</strong>：</p>
+<ul>
+<li>8 条生产 trace 中，对话与 API 类负载 53.2–94.0% 的块只访问一次；Qwen to-B API 的重用距离均值 2,550、P99 54,728。</li>
+<li>Claude Code trace 只有 16.6% 是一次性块，无限容量命中率 98.31%，但请求平均 218,922 token，中位每 rank 528 MiB（DeepSeek-V4-Flash FP8、TP8）。</li>
+<li>Mooncake 高负载下 TTFT 12.3 s，其中非计算部分 10.3 s（84%），排队 5.0 s。</li>
+</ul>
+<p><strong>核心观察</strong>：KV 块写一次、不再修改、整个 session 一起复用，所以写入时就能决定介质和布局。</p>
+<p><strong>机制</strong>：</p>
+<ul>
+<li>写入时定介质：共享前缀与短写进 DRAM，session 长度达到 64K、写得长或 DRAM 满时进 SSD，之后永不迁移。</li>
+<li>DRAM-ready 与 SSD-preparing 双队列，HRRN = 1 + 等待时间 / KV 大小，按原到达时间重排。</li>
+<li>每 session 一个预分配的单 extent 文件，层优先追加；排序合并读，空洞小于 64 KiB 就连着读；<code>cuFileBatchIOSubmit</code> 读进 2 层大小的 GPU 双缓冲窗口，再散射到 256 token 的页。</li>
+</ul>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：Mooncake-GDS 在 16K 时追平（2.31 s 对 2.32 s），128K 时吞吐反超（8.0K 对 6.4K token/s）。</li>
+<li>推导：单机评测；DRAM 中的块永不降级，DRAM 被早期短写占满后只能全部写 SSD；没有质量实验（理论上不影响输出）。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：4/8 张 B200、3 TB DRAM、8 × PM9A3 RAID0；外部缓存预算 512 GiB DRAM + 2 TiB SSD；基线 SGLang v0.5.19、Mooncake v0.3.13，GDS 1.16.1。</li>
+<li>Claude Code 上命中率 91.6%，三个 SSD 基线为 71.1%；接近拐点时 TTFT 比最快的基线低 1.40–2.42 倍；吞吐相对 Tutti 最多 2.16 倍；Mooncake 读放大 1.24–2.07 倍，FlatCake 为 1.00 倍。</li>
+<li>本地 DRAM 读 46–48 GiB/s，本地 SSD 19.3 GiB/s，相差 2.4–2.5 倍。</li>
+</ul>
+<p><strong>开源对应</strong>：论文未提开源，约 14K 行 C++/CUDA 加 7K 行 Python，接在 SGLang 的 <code>HiCacheStorage</code>（exists/get/put）后面。四个基线里没有对应；机制相近的是 LMCache MP 的 GDS L1（SSD 直达 GPU，但没有 DRAM 对等层与 session 布局）和 Mooncake offset_allocator 的 4 KiB 对齐预留。</p>
+</details>
+
+<details><summary><strong>DirectKV</strong>（OSDI'26）</summary>
+<p>机制与适用条件在<a href="memory-tiering-and-ssd.html#32-directkv">内存分层与 SSD 3.2</a>。它改的是 DRAM 层的访问方式，不是 SSD 路线。</p>
+<ul>
+<li><strong>问题</strong>：swap 式卸载要占 HBM 缓冲、互联流量翻倍，<code>cudaMemcpyAsync</code> 地址动态变化使 CUDA Graph 无法原样重放。</li>
+<li><strong>核心观察</strong>：朴素零拷贝在 PCIe 上比基线慢 20 倍以上（1,122 ms 对 56 ms），在 NVLink-C2C 上慢约 2 倍（106 ms 对 52 ms），L2 命中率降到 32.3%；用 SMEM 重排访问可以救回来。</li>
+<li><strong>机制</strong>：KV 放在 pinned 内存，attention kernel 直接访问；按 CPU 访问特点做 tiling、warp 级流水、投影与注意力融合；SMEM 预留 80%，2 级流水。</li>
+<li><strong>赢与输的条件</strong>：赢在 HBM 放不下时。论文承认纯 PCIe 只扩容；KV 落到 pageable 内存或盘上就失效；跨服务器通信不减。</li>
+<li><strong>关键数字（自报）</strong>：GH200、CUDA 12.4；Llama-3.1-8B、OPT-13B/30B。显存 47 GB，比 Neo / Pie / FlexGen 的 86 / 88 / 74 GB（均值 82.7 GB）低 43%；平均加速 1.2 倍，摘要写“up to 1.2×”，口径与正文不一致（推导）；传输量相对朴素零拷贝最多降 50%。</li>
+<li><strong>开源对应</strong>：论文脚注给出 github.com/shutianluo/DirectKV，许可证未核。四个基线里没有找到对应（未系统搜索）。</li>
+</ul>
+</details>
+
+<details><summary><strong>NEO</strong>（arXiv 预印本；MLSys'25 正式版未取得）</summary>
+<p>每步跨互联字节的推导在<a href="memory-tiering-and-ssd.html#31-neo">内存分层与 SSD 3.1</a>。</p>
+<ul>
+<li><strong>问题</strong>：GPU 显存限制 batch，算力闲置。</li>
+<li><strong>核心观察</strong>：decode 注意力在 GPU 和 CPU 上都受带宽限制；A10G 显存 600 GB/s，x86 内存约 200 GB/s；算力 125 对 1.2 TFLOPS。</li>
+<li><strong>机制</strong>：每轮两个不对称子批，GPU 线性层与 CPU 注意力交替重叠；新算出的 KV 逐层换出；按离线 profiling 估计各阶段时间，每轮同时比较纯 GPU 方案。实现基于 SwiftLLM，CPU 注意力是 ISPC 写的分页 kernel。</li>
+<li><strong>赢与输的条件</strong>：赢在小显存 GPU（T4）和较长输出。论文承认输出短时略差；依赖大容量、高带宽的 CPU 内存，并假设权重全部驻留 GPU。推导：PD 分离的 decode 实例或显存充足时退回纯 GPU，收益接近 0。</li>
+<li><strong>关键数字（自报）</strong>：测试平台为 AWS g4dn.4xlarge（T4）、g5.4xlarge（A10G）和 8 × H100 SXM 服务器（2 卡实验限一个 NUMA 节点）。在线负载相对 vLLM（开 chunked prefill，论文未写版本）：2 × H100 + LLaMa-3.1-70B + Azure Code trace 在 2 s 时延点吞吐 +14.3%，A10G + LLaMa-3.1-8B + Azure Code 在 2 s 时延点 +6.40%，T4 + LLaMa-2-7B + OSC 在 1 s 时延点 +563%。合成负载相对作者的纯 GPU 版本 SwiftLLM：同样三种配置最多 +14% / +26% / +750%（摘要把 T4 一项写作 7.5×）。CPU 更强时（A10G 配 g5.16xlarge）最高 +79.3%。</li>
+<li><strong>开源对应</strong>：论文文本中未见仓库链接。四个基线里没有找到 CPU decode 注意力（关键词搜索）。</li>
+</ul>
+</details>
+
+<details><summary><strong>eLLM</strong>（DAC'26）</summary>
+<p>机制在<a href="memory-tiering-and-ssd.html#22-ellm">内存分层与 SSD 2.2</a>。</p>
+<ul>
+<li><strong>问题与动机数据</strong>：MTP-30B 上下文从 2K 调到 200K 时，激活预留占显存从 0.3% 升到 30.8%；decode 时激活利用率约 1%；KV 与激活隔离导致吞吐降约 20%。</li>
+<li><strong>机制</strong>：KV 与激活逻辑上分开管理、物理上共用一个池，靠 VMM 转移物理页所有权；第二级弹性是 prefill 时把部分 KV 卸到 CPU、decode 时逐层取回；用投机预映射、异步解映射和映射池化藏开销。</li>
+<li><strong>赢与输的条件</strong>：赢在长序列且激活占比高（论文举 Jamba 这类架构）。论文承认 CPU buffer 带来 prefill 偏好，TPOT 高于 vLLM。</li>
+<li><strong>关键数字（自报）</strong>：8 × A100 80GB、1 TB RAM、基于 vLLM v0.5.5；TTFT 相对 vLLM / vLLM-CP 最多快 295 / 140 倍，属于排队崩溃区；多卡吞吐 1.5 倍、goodput 2.5 倍；VMM 开销占执行时间 1–5%；摘要中的 2.32 倍是读图值，具体配置未核。</li>
+<li><strong>开源对应</strong>：论文未提开源，约 4000 行改动。两个基线框架都有 VMM，但没有运行时 KV↔激活互借（有限搜索）。</li>
+</ul>
+</details>
+
+<details><summary><strong>vAttention</strong>（ASPLOS'25）</summary>
+<p>与 PagedAttention 的取舍、粒度浪费算例在<a href="memory-tiering-and-ssd.html#21-vattention">内存分层与 SSD 2.1</a>。</p>
+<ul>
+<li><strong>问题</strong>：PagedAttention 要改写 kernel：vLLM 的 paged decode kernel 延迟最多是 FlashAttention-2 的 2.8 倍（Yi-6B），FA3 发布时不支持分页。</li>
+<li><strong>机制</strong>：用 CUDA VMM 为每层 K、V 预留连续虚拟 buffer，请求按 reqId 取偏移，每轮按长度映射物理页；原生 2 MB 页，改驱动后支持 64 KB 页。</li>
+<li><strong>赢与输的条件</strong>：64 KB 页需要改驱动；2 MB 页有碎片，OpenChat 动态 trace（7 QPS）上 Yi-6B / Llama-3-8B / Yi-34B 的 batch 最多 187 / 203 / 56，64 KB 页为 240 / 258 / 68。推导：前缀共享需要多重映射，粒度等于页（2 MB 页约 1,024 token），论文没有评测。</li>
+<li><strong>关键数字（自报）</strong>：Yi-6B 用 1 张 A100，Llama-3-8B 与 Yi-34B 用 2 张 NVLink 互联的 A100（TP-2）；公共框架 vLLM v0.2.7，FlashAttention-2 v2.5.9、FlashInfer v0.4.0。decode 吞吐相对 vLLM 最多 1.99 / 1.58 / 1.53 倍（Yi-6B / Llama-3-8B / Yi-34B）；arXiv-Summarization 长上下文离线吞吐相对 paged FA2 为 1.18 / 1.15 / 1.13 倍，相对 paged FlashInfer 为 1.19 / 1.23 / 1.14 倍；在 1–2 张 H100 上配 FA3，相对 paged FA2 为 1.26–1.5 倍；64 KB 页下分配带宽 7.6 GB/s/GPU。</li>
+<li><strong>开源对应</strong>：致谢提到社区在尝试 upstream 到 vLLM，仓库未核。vLLM 的 extensible KV cache 只是池级 VMM，块仍是分页的块，不是 per-request 连续。</li>
+</ul>
+</details>
+
+<details><summary><strong>SolidAttention</strong>（FAST'26）</summary>
+<p>交错布局在<a href="memory-tiering-and-ssd.html#6-布局决定-io-大小">内存分层与 SSD 第 6 节</a>。它服务的是单请求 decode 扩容，与跨请求前缀复用的区别见 <a href="tiered-offload.html#tiers-and-paths">KV 分层卸载第 1 节末</a>。</p>
+<ul>
+<li><strong>问题与动机数据</strong>：AI PC 内存 8–16 GB，8B 模型 128k 上下文的 KV 超过 16 GB（131,072 × 128 KiB = 16 GiB，原文的 GB 数值上是 GiB，推导）；batch = 1 时从 SSD 加载 1k token 约 40 ms。</li>
+<li><strong>核心观察</strong>：K、V 形状相同，可以按 token 交错存放；相邻迭代的块选择约 81% 相似；注意力对 KV 顺序无约束，预取错了原位覆写即可。</li>
+<li><strong>机制</strong>：32 token 一块、K/V 交错；投机预取；微任务 DAG 按关键路径调度、合并同步点；上下文预算 1k token（输入短于 4k 时为 25%）；每层 32 KB 写缓冲合并写入。</li>
+<li><strong>赢与输的条件</strong>：赢在 128k 长上下文。论文承认预算到 4k 时 I/O 藏不住，延迟陡增；慢盘的尾延迟高 45%；4 GB/s 背景 I/O 下吞吐降 58%。这是动态稀疏注意力，有损，只在 batch = 1 的单用户场景评测。</li>
+<li><strong>关键数字（自报）</strong>：RTX 4070 Laptop 8 GB + 990 PRO；相对 Offload+Sparse 为 2.8 / 3.1 / 2.4 倍，相对 FlexGen 58.9 倍（16k）；KV 内存降 61.9–62.0 倍；相对全内存慢不超过 11%；能耗 3.68 对 5.37 J/token，按每 token 能耗算是降 31.5%，论文写的“46% improvement”是 5.37 / 3.68 − 1 ≈ 45.9%。</li>
+<li><strong>开源对应</strong>：基于 llama.cpp + liburing，约 25k 行，仓库未提。四个基线里没有对应；最接近的是 vLLM HiSparse，只到 host DRAM，机制本页未细读。</li>
+</ul>
+</details>
+
+<details><summary><strong>Bidaw</strong>（FAST'26）</summary>
+<p>双队列、disk-HRRN 与按回复长度预测重用距离在<a href="memory-tiering-and-ssd.html#8-调度为-io-让路">内存分层与 SSD 第 8 节</a>，tensor 6 的字节账在第 9 节。</p>
+<ul>
+<li><strong>问题与动机数据</strong>：两级存储比理想的大内存慢 3.8 倍、吞吐降 2.0 倍；性能层 200 GB（GPU 显存的 2.5 倍）；80% 访问的加权重用距离超过 200 GB，现有淘汰策略命中约 20%；加载时间变异系数超过 90%。</li>
+<li><strong>机制</strong>：ready / preparing 双队列 + disk-HRRN；用回复长度预测重用距离，ghost cache 估各桶命中率；选择性缓存归一化激活（tensor 6，成本效率 51.0，KV 为 30.5）；inclusive cache；大块 256 token、小块 16 token 混合。</li>
+<li><strong>赢与输的条件</strong>：需要请求能按用户归因、有真实时间戳，且是 MHA 模型（论文写 GQA 下 KV 更小，缓存 tensor 6 不再划算）。论文承认 ShareGPT 没有时间戳，回复长度驱动的淘汰会失效。推导：秒回或批处理负载上预测失效。</li>
+<li><strong>关键数字（自报）</strong>：A800 80GB、200 GB DRAM、SATA RAID-5 1.5 GB/s；延迟最多降 3.58 倍、吞吐最多升 1.83 倍，对比对象是“不同模型上的现有方法”；排队时间 5.76 s → 2.45 s；调度开销 0.62 ms。</li>
+<li><strong>开源对应</strong>：只公开 trace。双队列 + HRRN 在基线调度器中未见（未系统搜索）。</li>
+</ul>
 </details>
 
 <details><summary><strong>MemServe</strong>（arXiv 2406.17565）</summary>
@@ -931,7 +1048,7 @@
 </ul>
 </details>
 
-<details><summary><strong>CacheBlend</strong>（EuroSys'25）</summary>
+<details id="card-cacheblend"><summary><strong>CacheBlend</strong>（EuroSys'25）</summary>
 <p><strong>问题</strong>：RAG 输入由多个文本 chunk 组成，只有第一个是前缀，前缀缓存只能复用它；直接复用全部 chunk 的 KV 会忽略 chunk 之间的交叉注意力，质量下降。</p>
 <p><strong>核心观察</strong>：约 10%–15% 的 token 的 KV 偏差远高于其他 token（HKVD），重算它们最能降低注意力偏差；这些 token 在相邻层之间高度重合。</p>
 <p><strong>机制</strong>：</p>
@@ -952,7 +1069,102 @@
 <li>TTFT 相对全量重算降低 2.2–3.3 倍；吞吐相对全量重算最多 5 倍、相对前缀缓存 3.3 倍。</li>
 <li>相对全量重算，质量下降不超过 0.01–0.03。</li>
 </ul>
-<p><strong>开源对应</strong>：LMCache <code>bcafb031</code> 有 <code>lmcache/v1/multiprocess/modules/blend/</code> 模块，设计文档定义为 non-prefix KV reuse，只对 K 重做 RoPE，计划构建失败时整个请求退回全量重算。用户文档 <code>docs/source/kv_cache_optimizations/cacheblend.rst:4-7</code> 写的是“在 chunk 边界选择性重算一小部分 token”，不能等同于论文基于 KV 偏差的 HKVD 逐层筛选。是否实现了 HKVD，未核。</p>
+<p><strong>开源对应</strong>：LMCache <code>bcafb031</code> 有 <code>lmcache/v1/multiprocess/modules/blend/</code> 模块，设计文档把它定义为 non-prefix KV reuse。服务端做三件事：</p>
+<ul>
+<li>用 256 token 窗口的多项式滚动 hash，在查询序列的任意偏移上匹配指纹（<code>lmcache/v1/multiprocess/modules/blend/matcher.py:141-202</code>）。这与论文按 chunk 查 hash 表不同。</li>
+<li>只对发生位移的部分重做 K 的 RoPE。</li>
+<li>逐 token scatter 写回；建不出计划时，整个请求退回全量重算。</li>
+</ul>
+<p>选择性重算不在服务端，而在引擎侧由运营组件注入的 <code>lmcache-cacheblend</code> vLLM 插件里，运营文档把它的镜像标为私有（<code>docs/source/mp/operator.rst:1143-1159</code>、<code>:1194-1196</code>；设计文档 <code>docs/design/v1/multiprocess/modules/blend.md:125</code>）。用户文档 <code>docs/source/kv_cache_optimizations/cacheblend.rst:4-7</code> 写的“在 chunk 边界选择性重算一小部分 token”，更接近 EPIC 的边界重算思路（推导）。选择逻辑在私有插件里，是否实现了论文的 HKVD 逐层筛选，无法用基线核实。机制和“多长的文档才能命中”见<a href="../03-kv-cache/non-prefix-reuse.html#7-lmcache-mp-的实际实现">非前缀复用 §7</a>。</p>
+</details>
+
+<details id="card-promptpeek"><summary><strong>PromptPeek</strong>（NDSS'25）</summary>
+<p>防御视角的完整讨论见 <a href="../03-kv-cache/security-and-isolation.html#2-读行为与读时延">KV 安全与租户隔离 §2</a>，这里只留横向对比需要的部分。</p>
+<p><strong>问题与动机数据</strong>：多租户服务共享 KV 以省 prefill。论文引用文献称每 token 的 KV 约 1 MB（R7P04 p.2）；按 13B MHA 复算，2 × 40 × 5120 × 2 B = 819,200 B = 800 KiB/token（推导）。</p>
+<p><strong>核心观察</strong>：LPM 调度让匹配更长的请求先被服务，哪怕只长 1 个 token，所以返回顺序泄露至少 1 bit 的命中信息（p.5）。</p>
+<p><strong>机制</strong>：攻击者用本地同 tokenizer 模型生成候选 token，借返回顺序判断哪个候选命中，每轮推进一个 token；再借驱逐行为判断目标是否已被清出缓存（p.5–7）。本库只讲信号来源与必要条件。</p>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：三个必要条件，即缓存持续存在、共享行为可观测、客户端可控且不受限（p.12–13）；单机本地模拟，未验证云上请求共置；只研究了 LPM（p.13）。</li>
+<li>推导：SGLang <code>8f44124e60</code> 默认 <code>schedule_policy="fcfs"</code>（<code>python/sglang/srt/arg_groups/fields/schedule.py:92-108</code>）；vLLM 没有 LPM；个别难猜的 token 会让整段复原中断。FCFS 下 TTFT 计时信道和命中计数接口仍在。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：单张 A100 80G、Llama2-13B、SGLang（版本未注明，另加配置）、最大运行批 16（p.9）。</li>
+<li>成功率（含部分复原）：输入复原 99%、模板复原 98%、整段 prompt 复原 95%（p.2、p.11–12）；Llama3-8B（GQA）三个场景都是 100%（p.12）。</li>
+<li>超过 90% 的 token 在 10 个候选内猜中，最难的一个用了 4,093 个请求（p.10–11）。</li>
+</ul>
+<p><strong>开源对应</strong>：论文正文没有仓库链接。与基线的关联：SGLang 原生接口的 <code>meta_info</code> 无条件返回 <code>cached_tokens</code>（<code>python/sglang/srt/managers/tokenizer_manager.py:2819-2828</code>（<code>8f44124e60</code>）），不需要计时就能拿到命中长度。</p>
+</details>
+
+<details id="card-shadow-kvcloak"><summary><strong>Shadow in the Cache / KV-Cloak</strong>（NDSS'26，本页依据 arXiv 版）</summary>
+<p>攻击分类与防御代价见 <a href="../03-kv-cache/security-and-isolation.html#3-读数据">KV 安全与租户隔离 §3、§7</a>。</p>
+<p><strong>问题</strong>：KV 以明文处理、传输、持久化（R7P05 p.1–2）。威胁模型是服务商持有 KV 和基座权重，但拿不到 GPU 寄存器里的瞬时激活（p.3–4）。</p>
+<p><strong>核心观察</strong>：KV 与 token 一一对应；首层的 K 几乎只是 token 经投影和旋转的结果；碰撞比对时，目标 token 的距离在统计上是离群点（p.4–6）。</p>
+<p><strong>机制</strong>：三类复原方法，即首层代数求逆、任意层碰撞比对、把截获的 KV 当上下文让模型复述（p.4–5）。防御 KV-Cloak 对每块做 K′ = S·P̂·(K + A)·M，M 融合进 W<sub>q</sub>、W<sub>k</sub>、W<sub>v</sub>、W<sub>o</sub>，并设计成能与 RoPE 交换次序（p.8–10）。</p>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：量化模型未覆盖；密钥依赖 TEE，需要轮换（p.13）。</li>
+<li>推导：融合进权重的 M 对所有租户相同，只防外人、不防共享密钥的租户；S 在块内混合 token，加上加性项 A，与非前缀复用的按 token 重做 RoPE、按 token scatter 写回以及“块内只挑一部分 token 重算”都冲突，必须先解混淆整块。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>代数求逆在 LLaMA-7B（MHA）和 LLaMA-3.2-1B 首层的 BERTScore 为 1.000，在 LLaMA-3.2-3B、3.1-8B 上分别为 0.055、0.071；碰撞比对在 GQA 首层最高 0.918；用基座权重攻击微调后的 Distilled 模型，Collision+ 首层 0.894（Table I，p.7）。</li>
+<li>KV-Cloak 后各攻击 BERTScore ≤ 0.093，MMLU 不变；融合实现 15.41 ms/GB，为 prefill 的 0.45%，分母来自串行 PyTorch、无定制 CUDA kernel；密钥 898 KiB（原文 898 KB，按复算为 KiB）（p.11–13、p.18）。</li>
+</ul>
+<p><strong>开源对应</strong>：仓库页本页未取到，是否有推理引擎集成未知。四个基线都没有 KV 混淆；最接近的是 LMCache L2 的 AES-GCM serde（<code>lmcache/v1/distributed/serde/aesgcm.py</code>（<code>bcafb031</code>）），只覆盖 L2，而且所有租户的密钥从同一主密钥派生。</p>
+</details>
+
+<details id="card-kvlink"><summary><strong>KVLink</strong>（NeurIPS'25）</summary>
+<p>机制与算例见 <a href="../03-kv-cache/non-prefix-reuse.html#4-训练耦合kvlink">非前缀复用 §4</a>。</p>
+<p><strong>问题与动机数据</strong>：RAG 中同一文档会被不同查询反复检索。1,000 token 的文本约 5 KB，对应的 Llama3-8B KV 约 131 MB（R7P01 p.4）；复算 1,000 × 131,072 B = 131,072,000 B，这里的 MB 是十进制，约合 125 MiB（推导）。</p>
+<p><strong>核心观察</strong>：独立编码再拼接会丢掉跨文档注意力，先前工作报告 QA 准确率最多相对下降 35%（p.2–3，转述）。</p>
+<p><strong>机制</strong>：存 RoPE 之前的 KV，拼接后统一施加全局旋转；每篇文档后追加 K 个 link token（K = 0、1、5），配合自定义掩码，联合微调模型（6,000 步、8×H100）；可叠加 KV 压缩（p.3–5）。</p>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：2WikiMQA 和 TriviaQA 的训练集在训练数据中，这两个数据集上领先最少（p.7）。</li>
+<li>推导：必须使用微调后的模型；8B 的 GSM8K 从 85.1 降到 75.7、IFEval-P 从 78.7 降到 76.2（Table 2，p.8）；没有测 batch 与吞吐。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>TTFT 最多降低 96%：10 篇文档、总长 1,000–5,000 token，KV 预存在 CPU 内存，对照每次全量编码（p.6–8）。</li>
+<li>精度：对比对象是 Table 1 中最强的复用基线 BlockAttention。按 Table 1 复算，KVLink<sub>5</sub> 在五个 QA 数据集上的百分点差平均为 1B +4.32、3B +4.00、8B +1.12，三者均值 3.15；摘要写“平均 4%”（p.1、p.6）。</li>
+<li>论文称 NQ 上领先最强基线 6.6%（p.2），但按 Table 1 三个规模逐行复算 NQ 的差值为 6.0、5.6、1.7，都不是 6.6；同句里 HotpotQA 的 7.3% 与 1B 行吻合。只核了 Table 1 与 p.2，附录未读。</li>
+</ul>
+<p><strong>开源对应</strong>：论文代码在 UCSB-NLP-Chang/KVLink（许可证未核）；四个基线中没有实现。</p>
+</details>
+
+<details id="card-droidspeak"><summary><strong>DroidSpeak</strong>（NSDI'26；arXiv 早期版标题不同）</summary>
+<p>机制与算例见 <a href="../03-kv-cache/non-prefix-reuse.html#6-跨模型droidspeak">非前缀复用 §6</a>。</p>
+<p><strong>问题与动机数据</strong>：多个微调变体共享同一段上下文。在 A100 上，40K token 的 KV 复用可以把 prefill 从 4 s 降到 0.08 s；但整段直接复用另一个模型的 KV，HotpotQA 上多数模型对会掉 50% 以上（R7P02 p.322）。</p>
+<p><strong>核心观察</strong>：约 11% 的层是关键层，且在不同输入下基本稳定（p.323）。</p>
+<p><strong>机制</strong>：离线 profile 出连续关键层组；在线传输 transition 层的 E cache，与重算流水并行（p.324–326）。实现约 3K 行 Python，基于 LMCache 0.1.4 和 vLLM，key 是“上下文文本 hash + LLM”（p.326）。</p>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文承认的：带宽越高，流水并行的优势越小（p.329）；只做两两模型对，有数据漂移问题，并非每个模型对都适用（p.330）。</li>
+<li>推导：E cache 是同层 KV 的 2–4 倍大（8B 为 8 KiB 对 4 KiB，70B 为 16 KiB 对 4 KiB）；每个模型对都要 profile；持有基座权重的人可以尝试从 KV 反推输入（见 Shadow 卡片）。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：</p>
+<ul>
+<li>设置：两台 A100 VM（各 8×80GB），200 Gbps HDR IB；8 个模型对，70B 用 AWQ 4-bit。</li>
+<li>prefill 加速 1.7–3.1×，平均 2.1×；吞吐 2–4×；同延迟下质量比扩展版 CacheBlend 高 5–33%，平均 16%（p.326–328）。</li>
+<li>论文内部出入：profiling 时长 p.324 写 3 小时，p.329 写从 3.6 小时降到 1 小时；“10K token 的 KV 1.2GB”复算为 1.22 GiB，实指 GiB。</li>
+</ul>
+<p><strong>开源对应</strong>：NSDI 版没有代码链接，arXiv 版写明链接为双盲匿名化（R7P03 p.2）。四个基线中没有实现。vLLM MooncakeStore 连接器的 <code>cache_prefix="auto"</code> 按模型隔离（<code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py:219-252</code>（<code>dadf740edf</code>）），与跨模型复用方向相反。</p>
+</details>
+
+<details id="card-cacheslide"><summary><strong>CacheSlide</strong>（FAST'26）</summary>
+<p>机制见 <a href="../03-kv-cache/non-prefix-reuse.html#5-改位置编码cacheslide">非前缀复用 §5</a>。</p>
+<p><strong>问题</strong>：agent 的 prompt 由固定段和更新段交错组成，相对顺序不变、绝对位置漂移，论文称之为 RPDC（R7P13 p.2–3）。</p>
+<p><strong>核心观察</strong>：位置平移 0–1000 token 时，RoPE 下的 CKSim 下降超过 90%，CoPE 只降 28%（p.6）。</p>
+<p><strong>机制</strong>：CCPE 基于 CoPE 固定复用块的位置区间（要 CoPE 适配器持续预训练，LoRA 实现）；加权修正注意力：首层全量算偏差，选约 26% 的 token，跨层融合并每 4 层按 CKSim 门控；SLIDE 把层内加载与写入解耦，写回 SSD 时做脏页感知（p.7–10）。</p>
+<p><strong>赢与输的条件</strong>：</p>
+<ul>
+<li>论文没有正面承认局限。</li>
+<li>推导：基线方法关闭了 CoPE，比较不对称；需要改模型；top-k 比例与门控阈值要按负载调。</li>
+</ul>
+<p><strong>关键数字（自报）</strong>：A100、vLLM 0.8.5，Mistral-7B、MPT-30B、Llama-3-70B（两卡）。摘要称延迟降低 3.11–4.3×、吞吐提升 3.5–5.8×，对应哪个基线未核清；Fig.10 给出 TTFT 相对 ContextCache 降低 2.4–3.3×、相对 CacheBlend 降低 1.21–2.11×；SSD 写放大降低 3.11–3.62×（p.11–14）。</p>
+<p><strong>开源对应</strong>：论文代码在 SJTU-Storage-Lab/CacheSlide（p.14）；四个基线中没有实现。</p>
 </details>
 
 <details><summary><strong>Mooncake</strong>（FAST'25）</summary>
@@ -1094,7 +1306,7 @@
 <li>结果是近似的，质量取决于重算比例，要连同质量一起报；</li>
 <li>即使存储很快，延迟下界也是那部分重算的时间。</li>
 </ul>
-<p>不能等同。LMCache <code>bcafb031</code> 确实有 non-prefix KV reuse 的 blend 模块，但用户文档写的是“在 chunk 边界选择性重算一小部分 token”，与论文基于 KV 偏差的 HKVD 逐层筛选不是一回事；新基线是否实现了 HKVD，未核。</p>
+<p>不能等同。LMCache <code>bcafb031</code> 的 blend 模块在服务端只做指纹匹配、重做 K 的 RoPE 和逐 token scatter，选择性重算由引擎侧的私有插件完成。用户文档的措辞是“在 chunk 边界选择性重算一小部分 token”，与论文基于 KV 偏差的 HKVD 逐层筛选不是一回事。选择逻辑在私有插件里，是否实现了 HKVD，无法用基线核实。</p>
 </details>
 
 <p><strong>问 9</strong>　3FS README 给出 KVCache 客户端节点的读吞吐峰值 40 GiB/s，节点网卡是 1×400 Gbit/s。这个峰值离网卡线速多远？引用时要注意什么？</p>
@@ -1111,8 +1323,8 @@
 
 <p><strong>问 10</strong>　Strata 论文提出 GPU 辅助 I/O 和 page-first 布局，SGLang HiCache 当前默认也是 kernel I/O 加 page-first。两者是什么关系？面试里应该怎样表述？</p>
 <details><summary>参考回答</summary>
-<p>SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>，并有 host page-first ↔ device layer-first 的两组传输 kernel，与 Strata §4.2 的机制一致。但论文只在致谢中提到 SGLang 社区，源码里也找不到 Strata 的调度部分（delay hit、bundle hit、loading-bound）。所以只能说“机制一致”，不能说“这就是 Strata 的实现”。</p>
-<p>还有一层边界：Strata 对比的是 LMCache v0.2.1、vLLM v0.8.5 页大小 32 的组合，“比 vLLM+LMCache 快最多 5 倍”不代表 LMCache 新基线的表现；而且它的端到端基准都没有用盘。</p>
+<p>SGLang <code>8f44124e60</code> 默认 <code>hicache_io_backend="kernel"</code>、<code>hicache_mem_layout="page_first"</code>，并有 host page-first ↔ device layer-first 的两组传输 kernel，与 Strata §4.2 的机制一致；可选的 <code>write_through_selective</code> 阈值 2 也与论文一致，但 SGLang 默认写策略是 <code>write_through</code>、预取默认 <code>timeout</code>，论文默认是 selective 与 best-effort。论文正文写明实现与 SGLang 相关：arXiv 早期版写“builds upon SGLang”，OSDI'26 版写“integrated into SGLang”并称已在多家公司生产部署，但没有给仓库地址；源码里也找不到 Strata 的调度部分（delay hit、bundle hit、loading-bound）。所以面试里应逐项说明哪些机制一致、哪些没找到，不能把某段具体的上游代码说成“这就是 Strata 的实现”。</p>
+<p>还有一层边界：Strata 对比的是 LMCache v0.2.1、vLLM v0.8.5 页大小 32 的组合，以及作者自实现的 SGLang-HiCache 与 TRT-LLM-HiCache 基线；“5 倍”在 arXiv 早期版是 TTFT 口径，在 OSDI 版是同 TTFT 下的吞吐口径，出现在 Llama-70B + LooGLE 的最优点，都不代表 LMCache 新基线的表现。盘的方面，arXiv 早期版的端到端基准没有用盘，OSDI 版补了 H20 + NVMe + DeepSeek-V3 的盘上实验。</p>
 </details>
 
 </section>
@@ -1138,7 +1350,9 @@
 <tr><td>llm-d KV-Cache Indexer（<a href="https://llm-d.ai/docs/dev/architecture/kv-management/kv-indexer">dev 文档</a>）、llm-d-router kvevents README（<a href="https://raw.githubusercontent.com/llm-d/llm-d-router/main/pkg/kvevents/README.md">链接</a>）</td><td>dev / main</td><td>四部件、推测条目、打分、索引后端、混合注意力打分在开发</td><td>dev 文档对多副本的说法与 v1.0 冲突，以 v1.0 为准</td></tr>
 <tr><td>llm-d v1.0 精确前缀路由（<a href="https://llm-d.ai/docs/well-lit-paths/foundations/precise-prefix-cache-routing">链接</a>）</td><td>v1.0</td><td>单副本、replay 限制、SGLang 无 replay、“命中不发事件”</td><td>“命中不发事件”只在 vLLM 默认 <code>incremental</code> 模式下成立</td></tr>
 <tr><td>llm-d 博客（<a href="https://llm-d.ai/blog/kvcache-wins-you-can-see">链接</a>）</td><td>2025-09-24</td><td>集群对比与单实例对照的 TTFT</td><td>自报；其“天然支持 active-active”的说法已被 v1.0 文档取代</td></tr>
-<tr><td>CachedAttention（<a href="https://www.usenix.org/system/files/atc24-gao-bin-cost.pdf">ATC'24</a>）、Pensieve（<a href="https://arxiv.org/pdf/2312.05516">arXiv 2312.05516</a>，EuroSys'25）、RAGCache（<a href="https://arxiv.org/pdf/2404.12457">arXiv 2404.12457</a>）、IMPRESS（<a href="https://www.usenix.org/system/files/fast25-chen-weijian-impress.pdf">FAST'25</a>）、Strata（<a href="https://arxiv.org/pdf/2508.18572">arXiv 2508.18572</a>）、MemServe（<a href="https://arxiv.org/pdf/2406.17565">arXiv 2406.17565</a>）、CacheGen（<a href="https://arxiv.org/pdf/2310.07240">SIGCOMM'24</a>）、CacheBlend（<a href="https://arxiv.org/abs/2405.16444">EuroSys'25</a>）、Mooncake（<a href="https://www.usenix.org/system/files/fast25-qin.pdf">FAST'25</a>）、LMCache 技术报告（<a href="https://arxiv.org/pdf/2510.09665">arXiv 2510.09665</a>）</td><td>见各卡片</td><td>第 5 节各简卡</td><td>数字均为自报，绑定各自的模型、硬件和基线版本；只用正文写出的数字，图中曲线值未读</td></tr>
+<tr><td>CachedAttention（<a href="https://www.usenix.org/system/files/atc24-gao-bin-cost.pdf">ATC'24</a>）、Pensieve（<a href="https://arxiv.org/pdf/2312.05516">arXiv 2312.05516</a>，EuroSys'25）、RAGCache（<a href="https://arxiv.org/pdf/2404.12457">arXiv 2404.12457</a>）、IMPRESS（<a href="https://www.usenix.org/system/files/fast25-chen-weijian-impress.pdf">FAST'25</a>）、Strata（OSDI'26；早期版本 <a href="https://arxiv.org/pdf/2508.18572">arXiv 2508.18572</a>）、MemServe（<a href="https://arxiv.org/pdf/2406.17565">arXiv 2406.17565</a>）、CacheGen（<a href="https://arxiv.org/pdf/2310.07240">SIGCOMM'24</a>）、CacheBlend（<a href="https://arxiv.org/abs/2405.16444">EuroSys'25</a>）、Mooncake（<a href="https://www.usenix.org/system/files/fast25-qin.pdf">FAST'25</a>）、LMCache 技术报告（<a href="https://arxiv.org/pdf/2510.09665">arXiv 2510.09665</a>）</td><td>见各卡片</td><td>第 5 节各简卡</td><td>数字均为自报，绑定各自的模型、硬件和基线版本；只用正文写出的数字，图中曲线值未读</td></tr>
+<tr><td>FlatCake（arXiv 2610.38355，预印本）、DirectKV（OSDI'26）、NEO（arXiv 预印本；MLSys'25 正式版未取得）、eLLM（DAC'26）、vAttention（ASPLOS'25）、SolidAttention（FAST'26）、Bidaw（FAST'26）</td><td>见各卡片；NEO 只读了 arXiv“under review”版</td><td>第 5 节新增的七张简卡与 5.1 对应行；机制细节见<a href="memory-tiering-and-ssd.html">内存分层与 SSD</a></td><td>数字均为自报，绑定各自的模型、硬件和基线版本；FlatCake 以本页取得的 PDF 版本为准；NEO 合成负载的提升相对其纯 GPU 版本，在线负载才相对 vLLM；只用正文写出的数字，图中曲线值未读</td></tr>
+<tr><td>PromptPeek（<a href="https://www.ndss-symposium.org/wp-content/uploads/2025-1772-paper.pdf">NDSS'25</a>）、Shadow in the Cache / KV-Cloak（<a href="https://arxiv.org/pdf/2508.09442">arXiv 2508.09442</a>，NDSS'26）、KVLink（<a href="https://arxiv.org/pdf/2502.16002">arXiv 2502.16002</a>，NeurIPS'25）、DroidSpeak（<a href="https://www.usenix.org/system/files/nsdi26-liu-yuhan.pdf">NSDI'26</a>；arXiv 早期版 <a href="https://arxiv.org/pdf/2411.02820">2411.02820</a>）、CacheSlide（<a href="https://www.usenix.org/system/files/fast26-liu-yang.pdf">FAST'26</a>）</td><td>见各卡片</td><td>第 5 节五张简卡；另见 <a href="../03-kv-cache/security-and-isolation.html">KV 安全与租户隔离</a>、<a href="../03-kv-cache/non-prefix-reuse.html">非前缀复用</a></td><td>数字均为作者自报，绑定各自的模型、硬件和基线版本。PromptPeek 为单机本地模拟，SGLang 版本未注明；Shadow 依据 arXiv 版，开销分母来自串行 PyTorch；KVLink 的精度提升是相对表内最强基线 BlockAttention 的百分点差，NQ 的 6.6% 与 Table 1 不符；DroidSpeak 的 NSDI 版与 arXiv 版标题不同，第 2 页之后的差异未核；CacheSlide 摘要倍数对应的基线未核清。Auditing Prompt Caching（ICML'25）原文未取到，只在安全页作一句佐证，不做卡片</td></tr>
 </tbody>
 </table></div>
 
@@ -1192,8 +1406,9 @@
   </ul></li>
 <li>论文的版本口径：
   <ul>
-  <li>论文里的 vLLM 页大小（MemServe 16、Strata 16/32）是当时版本的配置，新基线默认 64；Strata 说 32 是 vLLM 在 CUDA 上支持的最大值，新基线上未核；</li>
-  <li>LMCache 报告描述 v0.3.6；Strata 对比 LMCache v0.2.1；Pensieve 基线为 vLLM v0.2.0；MemServe 为 vLLM 0.4.0；Mooncake 为 vLLM v0.5.1。</li>
+  <li>论文里的 vLLM 页大小（MemServe 16、Strata 16/32）是当时版本的配置，新基线默认 64；“32 是 vLLM 在 CUDA 上支持的最大值”是 Strata arXiv 早期版的说法，OSDI 版是否保留未逐段对照，新基线上也未核；</li>
+  <li>LMCache 报告描述 v0.3.6；Strata（OSDI'26）对比 LMCache v0.2.1，另有作者自实现的 SGLang-HiCache 与 TRT-LLM-HiCache 基线；Pensieve 基线为 vLLM v0.2.0；MemServe 为 vLLM 0.4.0；Mooncake 为 vLLM v0.5.1；vAttention 的公共框架为 vLLM v0.2.7；FlatCake 对比 Mooncake v0.3.13 与 SGLang v0.5.19；eLLM 基于 vLLM v0.5.5。</li>
+  <li>Strata 两个版本的标题指标不同：arXiv 早期版是 TTFT，OSDI 版是同 TTFT 下的吞吐。</li>
   </ul></li>
 <li>论文内部的不一致：
   <ul>
@@ -1225,7 +1440,7 @@
   <li>CachedAttention、Pensieve、RAGCache、IMPRESS、MemServe 的代码地址未核实；</li>
   <li>LMCache blend 是否实现 HKVD，只读了文档、没追到选择重算 token 的代码；</li>
   <li>CacheGen 算子只在 <code>lmcache/</code> 包内检索，没查 <code>rust/</code> 等其他目录；</li>
-  <li>SGLang HiCache kernel I/O 与 Strata 作者实现的关系无法从源码判断；</li>
+  <li>SGLang HiCache kernel I/O 与 Strata 作者实现的关系：论文正文写明实现基于并集成进 SGLang（arXiv 版 builds upon、OSDI 版 integrated into），但没有给仓库；具体哪段上游代码对应论文实现，无法从源码判断，调度部分在 <code>sglang/srt</code> 下未找到；</li>
   <li>位置解耦截断、前端淘汰、PGDSF、重要性加载在四个基线中只做了有限搜索。</li>
   </ul></li>
 <li><strong>图中数据</strong>：Strata Fig.1、Mooncake Fig.1、CachedAttention 命中分解图等只在图里的数值，本页没有使用。</li>

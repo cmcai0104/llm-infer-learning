@@ -40,6 +40,8 @@
 <a href="../../model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
 <a href="../../hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
 <a href="../../compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="../../security-and-isolation.html">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="../../non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
 <a href="../vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
 <a href="prefix-cache.html" aria-current="page">SGLang：KV 原理、分页与前缀复用</a>
 <a href="tiered-cache.html">HiCache 分层缓存（已迁入）</a>
@@ -54,6 +56,7 @@
 <a href="../../../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
 <a href="../../../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
 <a href="../../../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../../../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
 <a href="../../../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
 <a href="../../../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
 <a href="../../../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
@@ -425,7 +428,7 @@ R4：A B C D E F G H     （与 R1 完全相同）
 <ol>
 <li>EAGLE 模式先转 bigram 视图；key 为空直接返回空结果。</li>
 <li><code>key = key.page_aligned(page_size)</code>，即 <math xmlns="http://www.w3.org/1998/Math/MathML"><mo>⌊</mo><mrow><mo>|</mo><mtext>key</mtext><mo>|</mo></mrow><mo>/</mo><mi>P</mi><mo>⌋</mo><mo>×</mo><mi>P</mi></math>；对齐后为空也直接返回。</li>
-<li>循环取 <code>child_key = key.child_key_at(offset, page_size)</code>，在 <code>node.children</code> 这个字典里查。<code>child_key</code> 是从 <code>offset</code> 起 <code>page_size</code> 个 token 的元组，并且被 <code>extra_key</code>（LoRA 名）和 <code>cache_salt</code> 套了命名空间（<code>mem_cache/radix_cache.py:227-248</code>）。</li>
+<li>循环取 <code>child_key = key.child_key_at(offset, page_size)</code>，在 <code>node.children</code> 这个字典里查。<code>child_key</code> 是从 <code>offset</code> 起 <code>page_size</code> 个 token 的元组，并且被 <code>extra_key</code>（调用方传入的字符串；LoRA 请求会在它后面直接拼上 <code>lora_id</code>）和 <code>cache_salt</code> 套了命名空间（<code>mem_cache/radix_cache.py:227-248</code>；拼接见 <code>managers/schedule_batch.py:564-570</code>）。</li>
 <li><strong>死节点剪枝</strong>：<code>child.evicted and not child.backuped</code> 就停——device 空且 host 也没有备份的节点往下走没有意义。</li>
 <li><code>prefix_len = child.key.match_at(key, offset, page_size)</code>。若 <code>prefix_len &lt; len(child.key)</code>，<strong>就在这里触发拆分</strong>（调用点 <code>mem_cache/unified_cache/unified_tree_core.py:1067</code>，传入的第一个实参是<strong>被拆节点自己的 <code>child.key</code></strong>，不是查询 key），取新父节点后 <code>break</code>。</li>
 <li>否则整节点命中，把该节点的 FULL device 值追加进 <code>value</code> 列表，下移，<code>offset += prefix_len</code>。</li>
@@ -883,13 +886,14 @@ child_key = t[offset]                              # 例：A
 # page_size = 4
 child_key = (t[o], t[o+1], t[o+2], t[o+3])         # 例：(A, B, C, D)
 
-# 有 extra_key（LoRA 名），无 cache_salt
-child_key = (extra_key, plain)                     # 例：("lora-zh", (A, B, C, D))
+# 有 extra_key，无 cache_salt。extra_key 是调用方传入的字符串；LoRA 请求在它后面直接拼接 lora_id（无分隔符）
+# 只带 lora_id、没传 extra_key 时，extra_key 按空串拼接，结果就是 lora_id，同样走本分支
+child_key = (extra_key, plain)                     # 例：("&lt;extra_key&gt;&lt;lora_id&gt;", (A, B, C, D))
 
 # 有 cache_salt（租户隔离）
-child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-7"), (A, B, C, D))
+child_key = ((extra_key, cache_salt), plain)       # 例：(("&lt;extra_key&gt;&lt;lora_id&gt;", "tenant-7"), (A, B, C, D))
 </code></pre>
-<p>注意三点：它<strong>不含 TP rank、不含层范围、不含 dtype</strong>——因为 L1 只在本进程内共享，这些坐标是常量；“相同文本块在不同前文后 KV 不同”这个问题由<strong>沿根路径逐节点匹配</strong>解决，而不是由 key 自身携带前文；<code>extra_key</code> 与 <code>cache_salt</code> 进入 key 的命名空间，所以不同 LoRA、不同租户天然不会互串。</p>
+<p>注意三点：它<strong>不含 TP rank、不含层范围、不含 dtype</strong>——因为 L1 只在本进程内共享，这些坐标是常量；“相同文本块在不同前文后 KV 不同”这个问题由<strong>沿根路径逐节点匹配</strong>解决，而不是由 key 自身携带前文；<code>extra_key</code> 与 <code>cache_salt</code> 进入 key 的命名空间，所以正常情况下不同 LoRA、不同租户不会互串。例外来自拼接方式：<code>extra_key</code> 与 <code>lora_id</code> 是无分隔符的字符串拼接（<code>managers/schedule_batch.py:564-570</code>）。如果客户端把 <code>extra_key</code> 设成某个 adapter 的 <code>lora_id</code>，不带 LoRA 的请求就会落进该 adapter 的命名空间（由源码可以推出，未运行验证；<code>extra_key</code> 从接口到 <code>Req</code> 的透传未逐行跟）。多模态请求还会把 salt 改写为“用户 salt + 媒体身份”的摘要（<code>managers/schedule_batch.py:1012-1027</code>）。修法见 <a href="../../security-and-isolation.html#43-extra-key-拼接">KV 安全与租户隔离 §4.3</a>。</p>
 <p><strong>L3（外部存储）的 key</strong> 才需要描述“这份字节是什么”。默认的 rank-suffix 方案用写入者的拓扑给对象命名（后缀形如 <code>_{tp_rank}_{tp_size}</code>），换一个 TP 规模就全部失配。<code>--hicache-storage-key-scheme unified</code> 把它换成一个<strong>与拓扑无关的数据坐标</strong>（<code>mem_cache/hicache_key_scheme.py:15-37</code>）：</p>
 <pre><code class="language-text">{page_hash}_{digest}_L{start}-{end}[_H{head_group}]
 
@@ -1188,7 +1192,7 @@ child_key = ((extra_key, cache_salt), plain)       # 例：(("lora-zh", "tenant-
 <li>
 <p><strong>构造“文本块相同但前文不同”的反例，解释为什么不能仅按块文本 hash。</strong></p>
 <p>取块 <var>X</var> = “请用一句话总结。”，请求 A = [系统提示 S<sub>1</sub>] + <var>X</var>，请求 B = [系统提示 S<sub>2</sub>] + <var>X</var>，其中 S<sub>1</sub> ≠ S<sub>2</sub>。<var>X</var> 中每个 token 的 K/V 由该位置的 hidden state 经 W<sub>K</sub>/W<sub>V</sub> 得到，而 hidden state 在因果注意力下读过全部前文；RoPE 又让 K 依赖<strong>绝对位置</strong>，S<sub>1</sub> 与 S<sub>2</sub> 长度不同时连位置都对不上。所以两份 <var>X</var> 的 KV 在数值上不同。只按块文本 hash 会把它们当成同一个对象，取回后与无复用路径的输出不一致，而且这种错误<strong>不会报错</strong>——它表现为输出质量下降。</p>
-<p>SGLang 的两层 key 都不会犯这个错（§7.1）：L1 的 <code>child_key_at</code> 只是 token 元组，但匹配必须<strong>沿根路径逐节点</strong>进行，前文天然被路径编码；L3 用链式页哈希 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>h</mi><mi>i</mi></msub><mo>=</mo><mi>H</mi><mo stretchy="false">(</mo><mtext>namespace</mtext><mo>,</mo><msub><mi>h</mi><mrow><mi>i</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>,</mo><mtext>当前 token 块</mtext><mo stretchy="false">)</mo></math>，每一页的 key 都含前一页的哈希。<code>extra_key</code>（LoRA 名）与 <code>cache_salt</code>（租户）进入 L1 key 的命名空间，不同适配器与租户同样不会互串。</p>
+<p>SGLang 的两层 key 都不会犯这个错（§7.1）：L1 的 <code>child_key_at</code> 只是 token 元组，但匹配必须<strong>沿根路径逐节点</strong>进行，前文天然被路径编码；L3 用链式页哈希 <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>h</mi><mi>i</mi></msub><mo>=</mo><mi>H</mi><mo stretchy="false">(</mo><mtext>namespace</mtext><mo>,</mo><msub><mi>h</mi><mrow><mi>i</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>,</mo><mtext>当前 token 块</mtext><mo stretchy="false">)</mo></math>，每一页的 key 都含前一页的哈希。<code>extra_key</code>（调用方字符串，LoRA 请求在后面拼接 <code>lora_id</code>）与 <code>cache_salt</code>（租户）进入 L1 key 的命名空间，不同适配器与租户正常情况下不会互串；无分隔符拼接带来的例外见 §7.1。</p>
 <p>反向边界：CacheBlend 这类方法<strong>故意</strong>拼接独立计算的文档 KV，再对少量 token 做选择性重算把误差压下去——那是另一种取舍，不是对上述约束的反驳（§11）。</p>
 </li>
 <li>

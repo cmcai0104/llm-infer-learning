@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面 · LLM Infer Infra</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script defer src="../assets/search-index.js"></script>
+<script defer src="../assets/site.js"></script></head>
+<body data-root="..">
+<a class="skip" href="#content">跳到正文</a>
+<header class="topbar"><button id="nav-toggle" aria-controls="sidebar" aria-expanded="false">目录</button>
+<a class="brand" href="../index.html">LLM Infer Infra <span>学习资料库</span></a>
+<button id="search-open">搜索内容 <kbd>/</kbd></button></header>
+<aside id="sidebar"><nav aria-label="学习主题">
+<a href="../index.html">总目录</a>
+<details><summary>01 基础与设计图</summary>
+<a href="../01-foundations/index.html">01 基础与全景：先理解计算、资源和请求</a>
+<a href="../01-foundations/overview.html">全景导读：先把一次请求的整条链路想明白</a>
+<a href="../01-foundations/concepts.html">公共概念：推理、KV Cache、内存和性能指标</a>
+<a href="../01-foundations/attention-and-inference.html">推理基础：从 Transformer 到服务成本</a>
+<a href="../01-foundations/compute-and-memory.html">计算与显存：调度、GPU 优化与分布式基础</a>
+<a href="../01-foundations/design-atlas.html">设计图册：从请求执行到共享 KV 存储</a>
+<a href="../01-foundations/interactive.html">互动演示：容量、盈亏、命中折叠与超时</a>
+</details>
+<details><summary>02 推理运行时</summary>
+<a href="../02-runtime/index.html">02 推理运行时：把请求变成每一轮 GPU 工作</a>
+<a href="../02-runtime/inference-animations.html">推理过程动态图解：张量变化、连续批处理与 PagedAttention</a>
+<a href="../02-runtime/advanced-animations.html">推理机制动态图解（进阶）：并行、投机解码、PD、FlashAttention、调度</a>
+<a href="../02-runtime/implementations/vllm/overview.html">vLLM：请求怎样变成高效的 GPU 执行</a>
+<a href="../02-runtime/implementations/vllm/architecture.html">vLLM：知识地图与设计图</a>
+<a href="../02-runtime/implementations/vllm/request-walkthrough.html">vLLM：跟踪一条请求的源码与资源</a>
+<a href="../02-runtime/implementations/sglang/overview.html">SGLang：请求调度、前缀复用与分层缓存</a>
+<a href="../02-runtime/implementations/sglang/knowledge-map.html">SGLang：学习大纲与知识地图</a>
+<a href="../02-runtime/implementations/sglang/runtime.html">SGLang：架构、运行图与源码路线</a>
+</details>
+<details open><summary>03 KV Cache 管理</summary>
+<a href="index.html">03 KV Cache 管理：让正确的状态在正确的时间可用</a>
+<a href="semantics-and-costs.html">KV Cache 原理：复用条件与容量推导</a>
+<a href="capacity-and-reuse.html">KV Cache 基础：容量与性能模型</a>
+<a href="block-manager.html">块管理器深入：BlockPool、前缀 hash 与淘汰顺序</a>
+<a href="model-variants.html">复杂模型与 KV 存储：MLA、滑窗、混合状态、MoE 与量化</a>
+<a href="hybrid-and-new-model-kv.html">混合模型与新模型的 KV：多池、状态与前缀树</a>
+<a href="compression-and-selection.html">KV 压缩、量化与选择性保留：字节账、精度与复用条件</a>
+<a href="security-and-isolation.html" aria-current="page">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</a>
+<a href="non-prefix-reuse.html">非前缀复用：位置误差、上下文误差与各家修法</a>
+<a href="implementations/vllm/integration.html">vLLM：外部 KV 接入（LMCache 与 Mooncake）</a>
+<a href="implementations/sglang/prefix-cache.html">SGLang：KV 原理、分页与前缀复用</a>
+<a href="implementations/sglang/tiered-cache.html">HiCache 分层缓存（已迁入）</a>
+<a href="implementations/lmcache/overview.html">LMCache：把 KV 的保存、查找、加载和回收管起来</a>
+<a href="implementations/lmcache/state-diagrams.html">LMCache：知识地图、架构与时序图</a>
+<a href="implementations/lmcache/internals.html">LMCache：架构与源码主线</a>
+<a href="implementations/hicache/overview.html">HiCache：把 GPU 放不下的前缀留在 host 和外部存储里</a>
+<a href="implementations/hicache/internals.html">HiCache：内部机制与源码主线</a>
+</details>
+<details><summary>04 分布式存储</summary>
+<a href="../04-storage/index.html">04 分布式存储：把可复用状态放进共享资源池</a>
+<a href="../04-storage/kv-cache-storage.html">KV Cache 存储详解：数据模型、协议、容量、性能与故障</a>
+<a href="../04-storage/tiered-offload.html">KV 分层卸载：一份 KV 从算出、下沉到被再次提升</a>
+<a href="../04-storage/systems-landscape.html">业界方案横向对比：同一套问题看十个系统和十篇论文</a>
+<a href="../04-storage/memory-tiering-and-ssd.html">内存分层与 SSD：KV 从哪一层取回，盘上的时间花在哪</a>
+<a href="../04-storage/implementations/mooncake/overview.html">Mooncake：KV 对象怎样共享、怎样安全地高速搬运</a>
+<a href="../04-storage/implementations/mooncake/architecture.html">Mooncake：知识地图与设计图</a>
+<a href="../04-storage/implementations/mooncake/internals.html">Mooncake：Store 内核与源码路线</a>
+<a href="../04-storage/implementations/mooncake/integrations.html">Mooncake：与 LMCache 和推理引擎集成</a>
+<a href="../04-storage/implementations/lmcache/backend-contracts.html">LMCache：存储后端契约与 Mooncake 接入</a>
+<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake：从一次保存到下一次恢复</a>
+<a href="../04-storage/implementations/hicache/backend-contracts.html">HiCache：存储后端契约、key 方案与内置后端</a>
+<a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake：从一次保存到下一次恢复</a>
+</details>
+<details><summary>05 数据传输</summary>
+<a href="../05-transfer/index.html">05 数据传输：搬得动、搬得快，还要搬得安全</a>
+<a href="../05-transfer/transport-and-lifetime.html">远端 KV 的搬运与就绪：什么时候值得搬，什么时候才能用</a>
+<a href="../05-transfer/pd-handoff.html">PD 分离中的 KV 交接：从握手到释放，以及它怎样失败</a>
+<a href="../05-transfer/implementations/mooncake/transfer-engine.html">Mooncake Transfer Engine：字节移动的实现案例</a>
+</details>
+<details><summary>06 Serving 与性能</summary>
+<a href="../06-serving/index.html">06 Serving 与性能：让整条链路满足服务目标</a>
+<a href="../06-serving/component-selection.html">组件选型：在同一技术问题下比较实现</a>
+<a href="../06-serving/framework-comparison.html">框架对比：vLLM 与 SGLang、LMCache 与 Mooncake</a>
+<a href="../06-serving/optimization-playbook.html">推理优化方法：从定位瓶颈到选择手段</a>
+<a href="../06-serving/cache-aware-scheduling.html">缓存感知调度：一条请求怎样被路由、排队、准入和分块执行</a>
+<a href="../06-serving/large-scale-cluster.html">万卡集群的推理 Infra：挑战与常见做法</a>
+<a href="../06-serving/gpu-kernel-basics.html">GPU 与 kernel 基础：带宽、异步拷贝与性能分析</a>
+<a href="../06-serving/implementations/vllm/performance-and-parallelism.html">vLLM：性能、分布式与服务工程</a>
+<a href="../06-serving/implementations/lmcache/observability.html">LMCache：优化、可观测与生产设计</a>
+<a href="../06-serving/implementations/hicache/observability.html">HiCache：可观测与诊断——指标、请求字段、trace 与日志</a>
+</details>
+<details><summary>07 实验与验证</summary>
+<a href="../07-practice/index.html">07 实验与验证：用证据回答系统问题</a>
+<a href="../07-practice/measurement-and-drills.html">实测与故障演练：测什么、怎么测、怎样记录</a>
+<a href="../07-practice/perf-troubleshooting.html">性能测量与排障：口径、仪器与拆解</a>
+<a href="../07-practice/implementations/vllm/walkthrough.html">vLLM：运行步骤、源码作业与参考答案</a>
+<a href="../07-practice/implementations/vllm/experiments.html">vLLM：实验与项目</a>
+<a href="../07-practice/implementations/sglang/labs.html">SGLang：从单机基线到共享缓存与 PD</a>
+<a href="../07-practice/implementations/lmcache/labs.html">LMCache：实验、基准与验收</a>
+<a href="../07-practice/implementations/mooncake/labs.html">Mooncake：实验与性能诊断</a>
+<a href="../07-practice/implementations/hicache/labs.html">HiCache：实验方案、判据与纸面推演</a>
+</details>
+<details><summary>08 专家能力与面试</summary>
+<a href="../08-career/index.html">08 岗位、计划与面试：按能力组织成果</a>
+<a href="../08-career/expert-interview-guide.html">P7–P8 专家面试总纲：重点 KV Cache 存储</a>
+<a href="../08-career/expert-qa.html">P7–P8 KV Cache 存储深挖问答</a>
+<a href="../08-career/kv-storage-sprint.html">KV 存储面试冲刺</a>
+<a href="../08-career/interview-and-design.html">基础面试与算例：能解释、能算账、能处理失败</a>
+<a href="../08-career/roles.html">岗位方向：什么必须熟练，什么可以后学</a>
+<a href="../08-career/study-plan.html">统一 28 天计划：基础只学一次，后面按岗位分流</a>
+<a href="../08-career/references.html">资料索引与版本基线</a>
+<a href="../08-career/coverage-and-review.html">资料结构与覆盖范围审阅</a>
+</details>
+<details><summary>专项题库与计划（按项目）</summary>
+<a href="../08-career/implementations/lmcache/questions.html">LMCache 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/lmcache/system-design.html">LMCache 专项：系统设计题与源码阅读</a>
+<a href="../08-career/implementations/lmcache/study-plan.html">LMCache 专项：28 天计划</a>
+<a href="../08-career/implementations/lmcache/index.html">LMCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/mooncake/questions.html">Mooncake 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/mooncake/system-design.html">Mooncake 专项：系统设计与毕业项目</a>
+<a href="../08-career/implementations/mooncake/study-plan.html">Mooncake 专项：28 天计划</a>
+<a href="../08-career/implementations/mooncake/index.html">Mooncake 专项：学习手册目录</a>
+<a href="../08-career/implementations/hicache/questions.html">HiCache 专项：面试题与参考回答</a>
+<a href="../08-career/implementations/hicache/system-design.html">HiCache 专项：系统设计</a>
+<a href="../08-career/implementations/hicache/study-plan.html">HiCache 专项：28 天计划</a>
+<a href="../08-career/implementations/hicache/index.html">HiCache 专项：学习指南目录</a>
+<a href="../08-career/implementations/vllm/questions.html">vLLM 专项：60 道面试题与参考回答</a>
+<a href="../08-career/implementations/vllm/study-plan.html">vLLM 专项：28 天计划</a>
+<a href="../08-career/implementations/vllm/references.html">vLLM 专项：官方资料与版本说明</a>
+<a href="../08-career/implementations/sglang/questions.html">SGLang 专项：36 道面试题与系统设计</a>
+<a href="../08-career/implementations/sglang/study-plan.html">SGLang 专项：28 天计划</a>
+<a href="../08-career/implementations/sglang/assessment.html">SGLang 专项：参考资料与最终验收</a>
+</details>
+
+
+<a href="../tools/index.html">维护说明：怎样直接修改 HTML</a>
+</nav></aside>
+<main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
+<article><h1 id="page-title">KV 安全与租户隔离：侧信道、内容泄露、撞 key 与存储面</h1>
+
+<p><strong>本页定位</strong>：<a href="semantics-and-costs.html#4-能不能复用比文本相同更严格">KV 原理 §4</a> 列出了复用必须满足的五项检查，其中一项是“租户和授权隔离”。本页专门展开这一项，回答三个问题：共享缓存会从哪些渠道泄露信息；四个基线分别把隔离信息放在哪一层、又在哪一层丢失；各种防御要付出多少命中率、存储和时延。四个基线是 vLLM <code>dadf740edf</code>、SGLang <code>8f44124e60</code>、LMCache <code>bcafb03140</code>（只讲 MP 架构）和 Mooncake <code>7a34af83f8</code>。块 hash 链怎样构成，见<a href="block-manager.html#51-hash-的输入">块管理器 §5.1</a>；各系统 key 的横向对照，见<a href="../04-storage/systems-landscape.html#identity">业界方案 §3.1</a>；非前缀复用的机制，见<a href="non-prefix-reuse.html">非前缀复用</a>。本页从防御角度写，只讲威胁成立的条件、框架缺口和修法，不写攻击的操作步骤。</p>
+
+<p>本页把几类说法分开标注。能从固定基线源码直接读出的是实现事实，括号里的 S 编号对应页末证据表中的一行。由几段源码组合推出的结论，写作“由源码可以推出（未运行验证）”。论文数字都是作者自报，括号里给出论文编号和页码，论文名与会议列在页末“论文来源”表中。所有算例都是在注明的假设下推算的，不是实测。</p>
+
+<h2 id="1-共享缓存为什么会泄露">1. 共享缓存为什么会泄露</h2>
+
+<p>前缀缓存省钱的方式是“别人算过的，我直接用”：一份 system prompt 被一万个请求共用时，只有第一个请求付 prefill 的代价。但这份收益本身是可以观测的。命中的请求首 token 更快；如果调度器按匹配长度排序，命中的请求还会更早被服务；有些接口甚至直接把命中长度写进响应。只要攻击者和受害者共用一个缓存命名空间，“我这条请求命中了多少”就间接回答了“别人发过什么”。</p>
+
+<p>按攻击者能拿到什么，威胁可以分成四类：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>威胁</th><th>攻击者的位置与能力</th><th>读到或改到什么</th><th>本页</th></tr></thead>
+<tbody>
+<tr><td>读行为与读时延（侧信道）</td><td>普通租户，只能调用客户端 API</td><td>别人的 prompt 是否存在；逐 token 复原其内容</td><td>§2</td></tr>
+<tr><td>读数据（内容泄露）</td><td>能接触 KV 字节的一方：存储运维、服务商、能读远端池的人</td><td>由 KV 反推原始输入</td><td>§3</td></tr>
+<tr><td>撞 key（错误复用与跨命名空间命中）</td><td>能影响 key 构成的一方，例如能填写请求字段的客户端</td><td>读到不该读的 KV，或探测别的命名空间</td><td>§4</td></tr>
+<tr><td>存储与传输面</td><td>能访问外部池、事件总线或 RDMA 网络的一方</td><td>对象名、事件里的 token 与 salt、远端内存</td><td>§6</td></tr>
+</tbody></table></div>
+
+<p>前缀缓存在侧信道里格外危险，是因为它允许攻击者逐段验证。可以用一个数字说明（推导）。假设词表约 128K ≈ 2<sup>17</sup> 个 token，攻击者要猜一段 20 token 的秘密。如果只能整体验证“猜对没有”，搜索空间是 (2<sup>17</sup>)<sup>20</sup> = 2<sup>340</sup>，根本无法枚举。前缀缓存却按前缀逐段命中：猜对了前 k 个 token，就能单独验证第 k+1 个。于是最坏情况变成逐 token 枚举，共 20 × 2<sup>17</sup> = 2,621,440 次，约 262 万次。攻击者如果再用一个同 tokenizer 的本地模型给候选排序，次数还会大幅下降：PromptPeek 报告超过 90% 的 token 在前 10 个候选内猜中，最难的一个 token 用了 4,093 个请求（R7P04 p.10–11）。前缀“可以逐段验证”的性质，把指数规模的搜索变成了线性规模。</p>
+
+<p>五项复用检查本身不在这里重复。本页接下来讲隔离信息在系统里怎样流动、在哪里丢失，以及堵住缺口要付出什么。</p>
+
+<h2 id="2-读行为与读时延">2. 读行为与读时延：顺序、TTFT 与命中计数</h2>
+
+<h3 id="21-顺序信道">2.1 顺序信道：LPM 调度把命中变成返回先后</h3>
+<p>SGLang 可以按最长前缀匹配（LPM，longest prefix match）排队：等待队列里，与缓存匹配越长的请求越先被服务，哪怕只长 1 个 token。PromptPeek（NDSS'25）利用的正是这一点。攻击者的候选请求与受害者 prompt 的前缀比匹配长短，命中的候选会更早返回，读返回顺序就能得到至少 1 bit 的“命中/未命中”信息（R7P04 p.5）。候选 token 由攻击者本地的同 tokenizer 模型生成，每轮推进一个 token（p.5–7）。</p>
+<p>论文写明了三个必要条件（p.12–13）：缓存在请求之间持续存在；共享行为可被观测，至少 1 bit；客户端能控制请求参数，并能不受限制地发请求。实验在单机本地模拟，没有验证云上多实例部署时，攻击请求能否和受害者落到同一实例（p.13）。作者自报的设置是 Llama2-13B、单张 A100 80G、SGLang（版本未注明，另加配置）、最大运行批 16（p.9）。三个场景的平均成功率（含部分复原）为：输入复原 99%，模板复原 98%，整段 prompt 复原 95%（p.2、p.11–12）。换成 GQA 的 Llama3-8B 后，三个场景都是 100%（p.12 Table III）。论文给出的有利条件是：GPU 负载低（用户数在 200 以下时提取长度稳定）、显存不少于 70 GB、目标 prompt 有模板（p.9–10）。</p>
+<p>放到基线上看：SGLang <code>8f44124e60</code> 的 <code>schedule_policy</code> 默认是 <code>"fcfs"</code>（S01），所以只有运维显式打开 <code>lpm</code>，顺序信道才存在。论文认为 FCFS 和随机调度“不支持共享”，因此没有测试。这个判断不成立：FCFS 下前缀缓存照样生效，只是不按命中长度调整顺序（推导）。顺序信道消失后，下面两条信道依然存在。</p>
+
+<h3 id="22-计时信道">2.2 计时信道：TTFT</h3>
+<p>命中省掉了被命中部分的 prefill，首 token 时间（TTFT）随之变短。估一下量级（推导）：假设 prefill 速度为 10,000 token/s，命中 2,000 token 就少约 0.2 s；再假设网络抖动在几十毫秒，这个差值大一个数量级，少量样本就可能区分命中与未命中。另一项工作 Auditing Prompt Caching（ICML'25）用 TTFT 的统计检验，从外部审计商用 API 的缓存共享层级，可以作为“共享层级可以从外部探测”的佐证；本页没有取得该论文原文，这一句未核原文。</p>
+
+<h3 id="23-计数信道">2.3 计数信道：响应里直接写着命中长度</h3>
+<p>比计时更直接的是命中计数。SGLang 原生 <code>/generate</code> 接口在 <code>meta_info</code> 里无条件写入 <code>cached_tokens</code>（S02）。OpenAI 兼容接口要开 <code>--enable-cache-report</code> 才返回，默认关闭（S03）。vLLM 对应的 <code>enable_prompt_tokens_details</code>、<code>enable_per_request_metrics</code> 默认都是 <code>False</code>（S04）。由源码可以推出（未运行验证）：把 SGLang 原生接口直接暴露给不可信客户端时，攻击者不需要做任何计时统计，每个请求都能拿到精确的命中长度。</p>
+<p>修法按信道分：</p>
+<ul>
+<li>顺序信道：多租户共享时不用 LPM，或采用论文提出的“匹配超过 M 个 token 才提升优先级”或随机化（论文主张，未实现，代价见 §7）。</li>
+<li>计数信道：把原生接口放在网关后，由网关删掉 <code>meta_info.cached_tokens</code>；对不可信客户端，OpenAI 接口的报告开关保持关闭。</li>
+<li>计时信道：要么不共享，要么做命中时延拉平（§7）。</li>
+</ul>
+<p>这三条信道都只在攻击者与受害者共用命名空间时成立，所以最根本的修法仍是按信任边界切分命名空间（§4、§5）。</p>
+
+<h2 id="3-读数据">3. 读数据：拿到 KV 能复原输入吗</h2>
+<p>侧信道读的是行为。如果攻击者能直接拿到 KV 字节，比如存储运维、能读远端池的人，或者机密计算场景下不可信的服务商，风险更直接。Shadow in the Cache（NDSS'26，本页依据其 arXiv 版）研究的就是这种情形。它的威胁模型是：服务商持有 KV 和基座模型权重，但拿不到 GPU 寄存器里的瞬时激活（R7P05 p.3–4）。论文把“KV 被放在 TEE 边界之外”定性为架构上的取舍，不算漏洞（p.2）。</p>
+
+<h3 id="31-为什么首层最危险">3.1 为什么首层最危险</h3>
+<p>先回到 K 是怎样算出来的。第 l 层第 i 个 token 的 K 是：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msubsup><mi>k</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup><mo>=</mo><mi>R</mi><mo>(</mo><msub><mi>p</mi><mi>i</mi></msub><mo>)</mo><mspace width="0.2em"/><msub><mi>W</mi><mi>k</mi></msub><mspace width="0.2em"/><msubsup><mi>h</mi><mi>i</mi><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup></math></div>
+<p>其中 R(p) 是 RoPE 在位置 p 上的旋转，W<sub>k</sub> 是 K 投影矩阵，h 是这一层的输入。第 0 层的输入 h 只是这个 token 的 embedding，与前文无关；到了更深的层，h 已经通过注意力混进了前文。所以首层的 K 几乎就是“token 经过一次线性投影、再做一次旋转”。论文据此给出三类复原方法（p.4–5）：</p>
+<ul>
+<li><strong>代数求逆</strong>（Inversion）：把旋转和投影逆回去，得到 embedding，再查表得到 token。只在首层、投影矩阵可逆或秩较高时有效。</li>
+<li><strong>碰撞比对</strong>（Collision）：对每个候选 token 在本地跑一次前向，与截获的 KV 比较距离，偏离最明显的那个就是答案。任意一层都可以做（p.7）。</li>
+<li><strong>注入复述</strong>（Injection）：把截获的 KV 当作上下文，让模型自己复述出来。</li>
+</ul>
+<p>下表是作者自报的结果（Table I，p.7）。指标为 BERTScore，1.000 表示完全复原：</p>
+<div class="table-scroll"><table>
+<thead><tr><th>方法</th><th>模型与层</th><th>BERTScore</th></tr></thead>
+<tbody>
+<tr><td>代数求逆</td><td>LLaMA-7B（MHA）首层；LLaMA-3.2-1B 首层</td><td>1.000；1.000</td></tr>
+<tr><td>代数求逆</td><td>LLaMA-3.2-3B；LLaMA-3.1-8B</td><td>0.055；0.071（基本失效）</td></tr>
+<tr><td>碰撞比对</td><td>GQA 模型首层的最高值（Qwen2.5-Math-7B）</td><td>0.918</td></tr>
+<tr><td>碰撞比对加先验（Collision+）</td><td>同一模型</td><td>接近 1.000</td></tr>
+<tr><td>Collision+</td><td>用基座权重攻击微调后的 Distilled 模型，首层</td><td>0.894</td></tr>
+<tr><td>跨架构攻击</td><td>—</td><td>0.058–0.087（随机水平）</td></tr>
+<tr><td>注入复述</td><td>平均</td><td>0.58</td></tr>
+</tbody></table></div>
+<p>读这张表要注意两点。第一，GQA 挡住了代数求逆，却挡不住碰撞比对，所以“GQA 模型的 KV 泄露了也没关系”这个说法不成立。第二，微调不改变“持有基座权重就能尝试反推”这一点，这在跨模型复用时很重要（§8）。</p>
+
+<h3 id="32-kv-cloak">3.2 KV-Cloak：可逆混淆，并融合进权重</h3>
+<p>论文提出的防御 KV-Cloak 对每块 KV 做如下变换（p.8–10）：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>K</mi><mo>′</mo></msup><mo>=</mo><mi>S</mi><mo>·</mo><mover><mi>P</mi><mo>^</mo></mover><mo>·</mo><mo>(</mo><mi>K</mi><mo>+</mo><mi>A</mi><mo>)</mo><mo>·</mo><mi>M</mi></math></div>
+<p>S、M 是秘密的可逆矩阵；P̂ 是每块一次性的置换；A 是加性掩码，里面带“信标”，用来在不存储 P̂ 的情况下恢复置换。M 不在运行时单独乘，而是通过算子融合并入 W<sub>q</sub>、W<sub>k</sub>、W<sub>v</sub>、W<sub>o</sub>；M 的一部分被设计成 2×2 旋转缩放块组成的块对角矩阵，所以能与 RoPE 交换次序（p.9–10）。作者自报：加 KV-Cloak 后，各种攻击的 BERTScore 都不超过 0.093，MMLU 不变（p.11–13）。论文承认的边界是：量化模型未覆盖；密钥依赖 TEE 保管，并且需要轮换（p.13）。</p>
+<p>两条推导（未运行验证）决定了它在服务系统里能起什么作用：</p>
+<ul>
+<li>M 融合进权重，对所有租户相同。所以 KV-Cloak 和 LMCache 的 L2 加密一样（§6.3），防的是持有存储的外人，不防共享同一模型实例的租户之间。</li>
+<li>S（b × b）在块内把不同 token 的行混在一起。非前缀复用要按 token 重做 RoPE、按 token scatter（见<a href="non-prefix-reuse.html#7-lmcache-mp-的实际实现">非前缀复用 §7</a>），必须先解混淆。</li>
+</ul>
+<p>密钥要存多少，可以按论文公式代入 Llama-3.1-8B 算一遍（推导）。参数为 n<sub>kv</sub> = 8，l = 32 层，块大小 b = 16，d = 128，fp32：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mn>2</mn><mo>·</mo><msub><mi>n</mi><mtext>kv</mtext></msub><mo>·</mo><mi>l</mi><mo>·</mo><mo>(</mo><msup><mi>b</mi><mn>2</mn></msup><mo>+</mo><mn>1.5</mn><mi>d</mi><mo>+</mo><mn>1</mn><mo>)</mo><mo>×</mo><mn>4</mn><mtext>&#160;B</mtext><mo>=</mo><mn>2</mn><mo>×</mo><mn>8</mn><mo>×</mo><mn>32</mn><mo>×</mo><mn>449</mn><mo>×</mo><mn>4</mn><mtext>&#160;B</mtext><mo>=</mo><mn>919,552</mn><mtext>&#160;B</mtext><mo>=</mo><mn>898</mn><mtext>&#160;KiB</mtext></math></div>
+<p>结果与论文写的“898 KB”一致，说明论文这里的 KB 实际指 KiB。</p>
+
+<h2 id="4-撞-key">4. 撞 key：哪些因素必须进 key</h2>
+<p>前两节都有一个前提：攻击者和受害者共用命名空间。命名空间由 key 决定。只要 key 里少了一个会改变 KV 字节的因素，就会同时出两种问题：不该命中的命中了，这是正确性问题；跨命名空间的命中可以被观测，这是安全问题。</p>
+
+<h3 id="41-哪些因素必须进-key">4.1 哪些因素必须进 key</h3>
+<ul>
+<li>前面的全部 token：通过链式 hash，或沿树路径逐节点匹配来体现。</li>
+<li>模型与权重版本。</li>
+<li>LoRA 等 adapter。vLLM 连同路径一起算，防止同名 adapter 被改指向另一份文件后被误复用。</li>
+<li>多模态输入的身份，以及 prompt embeddings。</li>
+<li>用于隔离的 salt。</li>
+<li>格式：dtype、量化、布局，见<a href="compression-and-selection.html">KV 压缩与选择</a>。</li>
+</ul>
+<p>vLLM 只把 salt 混进首块 hash：<code>generate_block_hash_extra_keys</code> 在 <code>start_token_idx == 0</code> 时追加 <code>("cache_salt", salt)</code>，再由 hash 链传给后面所有块（S06）。算一个例子（推导）：块大小 16、prompt 长 10,000 token，共 625 个完整块。salt 只出现在第 0 块的输入里，但 625 个 hash 全部不同，因为每块的 hash 都包含上一块的 hash。API 侧，<code>validate_cache_salt</code> 要求非空、不超过 128 字符、不得含 <code>@</code>、<code>/</code>、<code>\</code> 和 NUL，注释写明这是为下游缓存后端考虑的。字段定义上写的 <code>max_length=1024</code> 与校验器不一致，实际生效的上限是 128（S05）。字段说明建议使用 256 bit 随机值，编码为 43 字符的 base64。</p>
+
+<h3 id="42-外部连接器自己算-key">4.2 缺口一：外部连接器自己算 key</h3>
+<p>salt 进了引擎的块 hash，不等于进了外部池的 key。vLLM 的原生 OffloadingConnector 和 MooncakeStore 连接器直接复用请求的块 hash（S09、S10），隔离一路保留。HF3FS 连接器不同：它用 MD5 对“上一块 hash + 本块 token 列表”自己算 key，文件里没有 salt、LoRA、多模态身份，也没有模型名（S11）。由源码可以推出（未运行验证，也没有核对别处是否有拦截）：在这个后端上，vLLM 侧的租户隔离和 LoRA 隔离全部失效；多模态请求的 placeholder token 相同，不同图片会得到相同的 key，从而读到错误的 KV。</p>
+<p>修法是让外部连接器统一复用引擎算好的块 hash，不要自己重算；做不到时，把 salt、LoRA、多模态身份、模型标识全部加进连接器的 key。在修好之前，这个后端只适合单租户、无 LoRA、纯文本的部署。注意不要把它和 SGLang 的 HF3FS 存储后端混淆：后者的页 hash 链以 <code>extra_key</code> 和 <code>cache_salt</code> 派生出的命名空间种子开头（S17）。</p>
+
+<h3 id="43-extra-key-拼接">4.3 缺口二：SGLang 的 <code>extra_key</code> 与 <code>lora_id</code> 无分隔拼接</h3>
+<p>SGLang 有两个请求级的隔离字段，<code>extra_key</code> 和 <code>cache_salt</code>，都是公开的 API 字段（S14）。请求带 LoRA 时，<code>Req</code> 里执行 <code>extra_key = (extra_key or "") + lora_id</code>：调用方传入的字符串和 adapter 的 <code>lora_id</code> 直接拼成一个字符串，中间没有分隔符（S14）。radix 树的子节点 key 再用它作命名空间：有 salt 时是 <code>((extra_key, cache_salt), plain)</code>，没有时是 <code>(extra_key, plain)</code>（S16）。</p>
+<p>由源码可以推出（未运行验证）：一个不带 LoRA 的请求，如果客户端填的 <code>extra_key</code> 恰好等于某个 adapter 的 <code>lora_id</code>，拼接结果就和该 adapter 的请求完全相同，于是进入那个 adapter 的命名空间。后果有两层：基座模型的请求读到用 LoRA 算出的 KV，是错误复用；命中与否又形成一条跨命名空间的探测信道。<code>extra_key</code> 从 OpenAI 协议传到 <code>Req</code> 的路径未逐行追踪，能否从外部直接触发，取决于这条路径。</p>
+<p>修法有两层，任意一层都能堵住这个缺口：</p>
+<ul>
+<li>由网关注入或清空 <code>extra_key</code>，不信任客户端传入的隔离字段。</li>
+<li>把拼接改成结构化 key，例如元组 <code>(extra_key, lora_id)</code>；或加分隔符并做长度编码。SGLang 自己的 L3 命名空间种子就是对 <code>extra_key</code> 和 <code>cache_salt</code> 做带长度编码的 SHA-256（S17）。</li>
+</ul>
+<p>同时要注意，<code>lora_id</code> 不是保密值（S14）。所以不能指望客户端猜不到它，也不能把它当作隔离凭据；靠它保密来防这种碰撞是无效的。</p>
+<p>多模态请求另有一处设计：SGLang 把 salt 改写为 <code>"sglang-mm-v1:" + structured_digest((user_salt, 媒体 identities))</code>，注释写明“有意放弃不同媒体之间的文本前缀共享”（S15）。这是用命中率换正确性的明确取舍。</p>
+
+<h3 id="44-hash-的选择">4.4 hash 的选择：防意外碰撞与防构造碰撞是两件事</h3>
+<p>vLLM 默认 <code>prefix_caching_hash_algo="sha256"</code>（S07）。选 <code>xxhash</code> 类算法时，每个进程随机生成种子。这能防止有人离线预算碰撞，代价是跨进程、跨实例的 hash 对不上，外部池共享会失败；设置 <code>PYTHONHASHSEED</code> 会覆盖这一行为（S08）。使用密码学 hash 时，初始值 <code>NONE_HASH</code> 的种子固定为 <code>"vllm-none-hash"</code>，代码注释说明这不削弱抗碰撞性（S08）。由此可以推出：不加 salt 时块 hash 可以离线算出来，能列出外部池 key 的人就能确认“某段 prompt 是否在缓存里”。所以 salt 不只是防跨租户命中，也让外部池里的 key 无法预测。</p>
+<p>先估意外碰撞（推导）。b 位 hash、n 个不同的 key 时，至少一对碰撞的概率约为：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mi>p</mi><mo>≈</mo><mfrac><msup><mi>n</mi><mn>2</mn></msup><msup><mn>2</mn><mrow><mi>b</mi><mo>+</mo><mn>1</mn></mrow></msup></mfrac></math></div>
+<p>n = 10<sup>9</sup> 时，64 位 hash 得 10<sup>18</sup> ÷ 2<sup>65</sup> ≈ 10<sup>18</sup> ÷ 3.69×10<sup>19</sup> ≈ 2.7%；256 位 hash 的碰撞概率可以忽略。这还只是随机碰撞。非密码学 hash 的结构简单，有人刻意构造碰撞时，难度远低于这个估计。</p>
+<p>基线里有两个相关事实。SGLang 的 radix 树 key 就是 token 本身，按 token 精确比较，不存在 hash 碰撞问题（S16）。LMCache MP blend 的本地匹配器用模 2<sup>64</sup> 的 64 位多项式 hash，本地路径只比 hash、不复核 token（S25）。64 位非密码学 hash 不能当安全边界。需要隔离和防投毒时，应走逐 token 校验并区分命名空间的 coordinator 路径（S25），或者改用密码学 hash 再加 token 复核。各家“只信 digest 还是复核 token”的对照，见<a href="../04-storage/systems-landscape.html#identity">业界方案 §3.1</a>。</p>
+
+<h2 id="5-四个框架的隔离手段">5. 四个框架的隔离手段：在哪层生效，在哪层丢失</h2>
+<p>下表按“隔离信息从哪里来、进入哪里、到哪一层还在”整理。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>框架 / 路径</th><th>隔离信息</th><th>进入哪里</th><th>结果</th><th>证据</th></tr></thead>
+<tbody>
+<tr><td>vLLM GPU 前缀缓存</td><td><code>cache_salt</code>、LoRA <code>("lora", name, path)</code>、多模态 <code>("mm", identifier, offset)</code>、prompt embeds</td><td>块 hash 链；salt 只在首块</td><td>保留</td><td>S05–S07</td></tr>
+<tr><td>vLLM OffloadingConnector</td><td>同上</td><td><code>make_offload_key(req.block_hashes[...])</code></td><td>保留</td><td>S09</td></tr>
+<tr><td>vLLM MooncakeStore 连接器</td><td>同上，另有可选的 <code>cache_prefix</code></td><td>查询入口 <code>lookup(num_tokens, block_hashes)</code> 接收请求的块 hash；<code>cache_prefix</code> 默认 <code>""</code>，设为 <code>"auto"</code> 时混入 build、模型配置、hf_commit、cache 配置的 hash</td><td>保留；按模型隔离需显式设 <code>"auto"</code>；连接器的 <code>tenant_id</code> 来源与默认值未核</td><td>S10</td></tr>
+<tr><td>vLLM → LMCache MP（LMCache 包内的外部连接器）</td><td>salt、LoRA 标签、多模态伪 token</td><td>LMCache 的对象身份（见下面 LMCache 行）</td><td>保留</td><td>S20</td></tr>
+<tr><td>vLLM HF3FS 连接器</td><td>无</td><td>MD5(上一块 hash, token 列表)</td><td><strong>丢失</strong></td><td>S11</td></tr>
+<tr><td>vLLM KV 事件</td><td>salt、token</td><td><code>BlockStored</code> 明文广播</td><td>开启后泄露（默认关闭）</td><td>S12</td></tr>
+<tr><td>vLLM Nixl（PD）</td><td>—</td><td>连接器代码不引用 <code>cache_salt</code>；搬运的是同一请求的 KV</td><td>不适用；D 侧是否拿到同一个 salt，未核</td><td>S13</td></tr>
+<tr><td>SGLang radix 树</td><td><code>extra_key</code>（拼接 <code>lora_id</code>）、<code>cache_salt</code>；多模态改写 salt</td><td>子节点 key 的命名空间；按 token 精确比较</td><td>保留，拼接歧义除外</td><td>S14–S16</td></tr>
+<tr><td>SGLang L3（HiCache）</td><td>同上</td><td>页 hash 链首的命名空间种子（带长度编码的 SHA-256）</td><td>保留</td><td>S17</td></tr>
+<tr><td>SGLang → Mooncake</td><td><code>tenant_id</code></td><td>后端配置或环境变量 <code>MOONCAKE_TENANT_ID</code>；key 前缀含模型名</td><td>进程级，不按请求区分</td><td>S18</td></tr>
+<tr><td>SGLang → LMCache</td><td><code>extra_key</code> 非空时 salt = <code>sha256(salt\0extra_key)</code>；为空时用原 salt</td><td>LMCache 的 salt 字段</td><td>保留。不带 <code>extra_key</code> 的纯文本请求送去的仍是原租户 salt；有 <code>extra_key</code>（如 LoRA 请求），或多模态请求的 salt 已被改写时，送去的不再是原租户 salt</td><td>S15、S19</td></tr>
+<tr><td>LMCache MP 对象身份</td><td>salt；<code>lmcache.tag.lora</code> = BLAKE2b-128(name\0path)，并丢弃客户端自填的同名标签；多模态 placeholder 换成由 <code>mm_hash</code> 派生的 31 bit 伪 token</td><td><code>IPCCacheServerKey</code> → <code>ObjectKeyIdentity(chunk_hash, kv_rank, model_name, object_group_id, cache_salt, tags)</code></td><td>保留；key 里没有 dtype 和量化格式；salt 由引擎声明，LMCache 不做租户鉴权</td><td>S20</td></tr>
+<tr><td>LMCache 配额</td><td>salt</td><td><code>QuotaManager</code> 有两种语义：MP server 本地驱逐用 <code>get_limit_bytes</code>，是白名单，未注册 salt 的上限为 0；coordinator 驱逐用 <code>effective_limit_bytes</code>，未注册 salt 取默认上限，启动时为 None（豁免），外部控制器经 <code>PUT /quota/config</code> 把默认值设为 0 后才变成白名单</td><td>按租户统计字节</td><td>S21</td></tr>
+<tr><td>LMCache 本地 blend 匹配器</td><td>无</td><td>全局一张表</td><td><strong>不区分 salt，也不区分模型</strong></td><td>S25</td></tr>
+<tr><td>Mooncake Store</td><td>tenant 字符串</td><td>元数据命名空间加配额</td><td>客户端自报；只校验格式，写入路径在配了配额策略时才查注册；单租户模式全部归 default</td><td>S26</td></tr>
+</tbody></table></div>
+<p>这张表可以归纳成四点：</p>
+<ul>
+<li>最稳的是 salt 进入 hash；最容易丢隔离的，是外部连接器自己算 key。</li>
+<li>LMCache MP 的身份字段最全，还有配额和 L2 加密（§6.3）。但 salt 由引擎声明，LMCache 不做租户鉴权；本地 blend 匹配器是一处例外，它不区分命名空间。</li>
+<li>Mooncake 的 tenant，以及 SGLang 接 Mooncake 时的 tenant，都是进程级、元数据级的，不按请求区分，也不是鉴权。</li>
+<li>SGLang 接 LMCache 时，有 <code>extra_key</code> 的请求（如 LoRA 请求）送到 LMCache 的 salt 是 <code>sha256(salt\0extra_key)</code>。多模态请求的 salt 在 <code>Req</code> 里已被改写（S15），由源码可以推出它送到 LMCache 时也不再是原租户 salt；这一点的调用先后未逐行核对。如果 LMCache 启用了按租户配额并采用白名单语义（例如 MP server 本地驱逐所用的 <code>get_limit_bytes</code>），这些 salt 都属于未注册租户，配额为 0，下一轮驱逐就会被清掉（推导，未实测）。</li>
+</ul>
+
+<h2 id="6-存储与传输面">6. 存储与传输面</h2>
+
+<h3 id="61-mooncake-tenant">6.1 Mooncake：tenant 是命名空间加配额，不是鉴权</h3>
+<p>Mooncake master 在单租户模式下，把所有请求都归到 default（S26）。多租户模式下，tenant 直接取自 RPC 里客户端填的字符串，校验分两条路径（S26）：</p>
+<ul>
+<li>构造请求对象身份时用的通用解析 <code>ResolveRequestTenantId</code>，只断言字符串格式有效（<code>IsValid</code>），然后原样返回，不查注册表。</li>
+<li>只有写入路径 <code>ResolveTenantIdForWrite</code> 会调用 <code>IsTenantRegistered</code>。而没有配置配额策略（<code>tenant_quota_policy_</code> 为空）时，<code>IsTenantRegistered</code> 恒为真。</li>
+</ul>
+<p>由源码可以推出（各调用点未逐一核对）：非写入的请求从不检查注册；写入也只在配了配额策略时才检查。即使检查，内容也只是“这个字符串是否已登记”，并不验证调用方是谁。在 <code>mooncake-store/src</code> 中检索 auth，只找到 S3 和 OSS 的凭据，没有找到 RPC 鉴权（S26，范围限于该目录）。数据面上，内存区域（MR）在 <code>remote_accessible</code> 时以 <code>IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ</code> 注册（S27）。由源码可以推出（未运行验证）：网络上谁拿到了 rkey 和地址，谁就能读写这块内存，tenant 隔离只存在于元数据层。Transfer Engine 交换元数据时是否鉴权，本页未核。接入说明要求，严格隔离需要 master 打开多租户开关并配置配额，见 <a href="../04-storage/implementations/hicache/mooncake-walkthrough.html">HiCache + Mooncake</a>。但即使这样做了，tenant 也只是命名空间和配额，真正的边界要靠网络隔离和服务认证。</p>
+
+<h3 id="62-事件总线">6.2 事件总线：salt 与 token 明文广播</h3>
+<p>vLLM 的 <code>BlockStored</code> 事件带有 <code>token_ids</code> 和不带标签的 <code>extra_keys</code>，后者包含 cache_salt 字符串。事件功能默认关闭（<code>enable_kv_cache_events=False</code>），开启后的默认端点是 <code>tcp://*:5557</code>，即监听所有网卡（S12）。由源码可以推出（未运行验证）：一旦开启事件，salt 就不再是秘密，事件订阅者还能直接看到 token。修法是：端点只绑定内网地址，对订阅方做认证，或者在转发前去掉 salt 和 token。</p>
+
+<h3 id="63-lmcache-mp">6.3 LMCache MP：可选 API key、对象名与 L2 加密</h3>
+<p>LMCache MP 的请求传输层和 HTTP 支持可选的 API key；没有配置 key 时，不交换任何凭据。<code>--host</code> 默认是 <code>localhost</code>（S23）。L2 对象名的形式是 <code>…@{salt}</code>（S24）。设计文档承认，salt 和由内容派生的 chunk_hash 都留在对象名里，观察者不用解密就能看出租户之间的内容重叠（S22）。</p>
+<p>L2 静态加密用 serde <code>aesgcm</code>，默认 AES-128，可选 AES-256。密钥由 HKDF-SHA256(master_key, info = 前缀 ‖ salt) 派生；关联数据（AAD）绑定完整的对象身份；每个 chunk 帧的格式是 <code>[1B 版本][12B IV][密文 ‖ 16B tag]</code>，固定开销 29 B。目前只实现了 <code>key_provider</code> 为 <code>"hkdf"</code> 的方式，<code>"keyring"</code> 会被拒绝（S22）。由此可以推出：帧如果被挪到别的 key 下，解密会失败，表现为未命中。加密只覆盖 L2，L1 和 L0 仍是明文。设计文档把它定性为“fleet vs outside”，即防外人、不防租户之间，因为所有租户的密钥都从同一个主密钥派生；按租户隔离的 keyring 被推迟了（S22）。</p>
+<p>配额通过 <code>eviction_policy: "IsolatedLRU"</code> 启用。设计文档写明的代价是：同一序列被 N 个用户缓存，L1 和 L2 就要存 N 份（S21）。</p>
+<p>加密的 CPU 开销可以粗算（推导）。LMCache 设计文档写道，AES-128 在服务器 AES-NI 硬件上约为 4–8 GB/s/核（S22，文档自述，未测），即每核每 GB 需要 1000/8 = 125 ms 到 1000/4 = 250 ms。假设 L2 写入速率为 2 GB/s，约占 2 × (0.125–0.25) = 0.25–0.5 个核。再按 256 token 的 chunk、TP = 1、Llama-3.1-8B BF16（每 token 131,072 B，见 §7）粗算，单个对象约 256 × 131,072 B = 33,554,432 B（32 MiB），29 B 的帧开销占 8.6×10<sup>−7</sup>；单个对象是否包含全部层，本页没有核对。加密放在 L1↔L2 之间，不在 L0↔L1 的热路径上。</p>
+
+<h2 id="7-防御的代价">7. 防御的代价</h2>
+<p>算例统一代入 Llama-3.1-8B：32 层、8 个 KV 头、<code>head_dim</code> 128、BF16。每 token 的 KV 为 2 × 32 × 8 × 128 × 2 B = 131,072 B = 128 KiB。</p>
+
+<h3 id="71-代价总表">7.1 代价总表</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>方案</th><th>命中率</th><th>TTFT</th><th>存储与复杂度</th><th>能挡住什么</th></tr></thead>
+<tbody>
+<tr><td>关闭共享</td><td>跨请求复用为 0</td><td>每次全量 prefill</td><td>最简单</td><td>侧信道和撞 key；挡不住内容泄露，因为 KV 仍然存在</td></tr>
+<tr><td>按租户加盐</td><td>只在租户内命中</td><td>每个租户冷启动一次</td><td>共享前缀存 N 份</td><td>跨租户的侧信道和错误复用；同租户内照样存在</td></tr>
+<tr><td>只在可信组内共享（按组织加盐）</td><td>组内命中</td><td>同上</td><td>同上</td><td>组外攻击者</td></tr>
+<tr><td>命中时延拉平</td><td>不变，GPU 照样省</td><td>用户拿不到 TTFT 收益</td><td>要估算未命中时间，还要压住抖动</td><td>计时信道；挡不住命中计数接口、驱逐信道</td></tr>
+<tr><td>LPM 的 M-token 门槛或随机化</td><td>基本不变（论文主张，未实现，R7P04 p.13）</td><td>小</td><td>要改调度器</td><td>顺序信道；每轮候选数从 k 增加到约 k<sup>M</sup></td></tr>
+<tr><td>KV 混淆（KV-Cloak）或 L2 加密</td><td>不变</td><td>见 7.2</td><td>要管理密钥；量化格式未覆盖</td><td>内容泄露；不挡侧信道</td></tr>
+</tbody></table></div>
+
+<h3 id="72-算式">7.2 算式</h3>
+<p><strong>加盐后的存储</strong>（推导）。假设共享 system prompt 长 S = 2,000 token，租户数 N = 100：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>M</mi><mtext>salt</mtext></msub><mo>=</mo><mi>N</mi><mo>×</mo><mi>S</mi><mo>×</mo><msub><mi>m</mi><mtext>tok</mtext></msub><mo>=</mo><mn>100</mn><mo>×</mo><mn>2,000</mn><mo>×</mo><mn>131,072</mn><mtext>&#160;B</mtext><mo>=</mo><mn>25,000</mn><mtext>&#160;MiB</mtext><mo>≈</mo><mn>24.4</mn><mtext>&#160;GiB</mtext></math></div>
+<p>一份是 262,144,000 B = 250 MiB，存 100 份约 24.4 GiB；此外还多出 99 次 2,000 token 的 prefill。</p>
+<p><strong>加盐后的命中率</strong>（推导）。假设 TTL 窗口内一共有 R 个请求带同一个共享前缀，缓存不被驱逐，每个命名空间只有首个请求未命中：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>H</mi><mtext>global</mtext></msub><mo>=</mo><mn>1</mn><mo>−</mo><mfrac><mn>1</mn><mi>R</mi></mfrac><mo>,</mo><mspace width="1em"/><msub><mi>H</mi><mtext>salt</mtext></msub><mo>=</mo><mn>1</mn><mo>−</mo><mfrac><mi>N</mi><mi>R</mi></mfrac></math></div>
+<p>R = 10,000、N = 100 时，两者分别是 99.99% 和 99%。租户多而分散、N 接近 R 时，加盐约等于不共享。</p>
+<p><strong>命中时延拉平</strong>（推导，X 为假设值，只用于示意）：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msub><mi>T</mi><mtext>pad</mtext></msub><mo>≈</mo><mfrac><msub><mi>P</mi><mtext>hit</mtext></msub><msub><mi>X</mi><mtext>prefill</mtext></msub></mfrac><mo>=</mo><mfrac><mrow><mn>5,000</mn><mtext>&#160;token</mtext></mrow><mrow><mn>10,000</mn><mtext>&#160;token/s</mtext></mrow></mfrac><mo>=</mo><mn>0.5</mn><mtext>&#160;s</mtext></math></div>
+<p>每次命中要人为补约 0.5 s，而且补的量必须随命中长度精确变化，否则残差本身又成了信号。</p>
+<p><strong>KV-Cloak</strong>（作者自报，R7P05 p.13、p.17–18 Table XII）。融合实现为 15.41 ms/GB，相当于 prefill 的 0.45%：15.41 ÷ 3438.5 = 0.448%。不融合时 b = 16 为 52.73 ms/GB，即 +1.53%。按 FLOP 计，b = 16，d = 128，D = 4096（p.10、p.17）：</p>
+<div class="math block"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mfrac><mrow><msup><mi>b</mi><mn>3</mn></msup><mo>+</mo><mn>2</mn><msup><mi>b</mi><mn>2</mn></msup><mi>d</mi><mo>+</mo><mn>2</mn><mi>b</mi><msup><mi>d</mi><mn>2</mn></msup></mrow><mrow><mi>b</mi><mi>D</mi><mi>d</mi></mrow></mfrac><mo>=</mo><mfrac><mn>593,920</mn><mn>8,388,608</mn></mfrac><mo>≈</mo><mn>7.08</mn><mo>%</mo><mo>,</mo><mspace width="1em"/><mfrac><mrow><msup><mi>b</mi><mn>3</mn></msup><mo>+</mo><mn>2</mn><msup><mi>b</mi><mn>2</mn></msup><mi>d</mi></mrow><mrow><mi>b</mi><mi>D</mi><mi>d</mi></mrow></mfrac><mo>=</mo><mfrac><mn>69,632</mn><mn>8,388,608</mn></mfrac><mo>≈</mo><mn>0.83</mn><mo>%</mo></math></div>
+<p>前者是不融合，后者是融合。这两个百分比有三点要注意：</p>
+<ul>
+<li>作为分母的 prefill 来自串行 PyTorch 实现，没有定制 CUDA kernel（p.13）。换成优化过的引擎，prefill 会快得多，相对开销可能被放大（推导）。</li>
+<li>FLOP 分母 b·D·d 只算了单个头的一次投影（推导）。</li>
+<li>论文写的“GB”没有说明是 10<sup>9</sup> 还是 2<sup>30</sup>。</li>
+</ul>
+<p><strong>AES 的口径</strong>。Shadow 测出 AES 为 3020.9 ms/GB（R7P05 p.13），但那同样是串行 PyTorch 实现，不能直接和 §6.3 中 LMCache 设计文档自述的 AES-128 约 4–8 GB/s/核（每核每 GB 125–250 ms）相比。</p>
+
+<h2 id="8-复用越强共享面越大">8. 复用越强，共享面越大</h2>
+<p>前缀复用的命中条件很苛刻：前文和位置都必须一致。<a href="non-prefix-reuse.html">非前缀复用</a>和跨模型复用放宽了这些条件，可共享的东西变多，可观测、可干扰的东西也随之变多。下面六条，除标明的源码事实外都是推导，未运行验证：</p>
+<ol>
+<li><strong>探测目标从逐 token 变成整篇文档。</strong>LMCache MP 的 blend 匹配器能在查询序列的任意偏移上测试 256 token 的窗口（S25）。同一命名空间内，攻击者不必从开头逐 token 猜，可以直接问：有人发过这段机密段落吗？这是文档级的成员推断。</li>
+<li><strong>本地匹配器不区分命名空间，别的租户可以把你的指纹挤出表。</strong>源码事实（S25）有三条：匹配器只有一张全局表，登记和查询都不带 salt；sparse 腿用请求方自己的 key（含其 salt）去预取匹配到的 chunk；预取不到的 chunk 被归为 stale，同一 hash 累计达到 <code>_STALE_STRIKE_THRESHOLD = 2</code> 次（且不在待登记集合里）时，调用 <code>remove_chunks</code> 把它从全局表删掉。此外，表按 hash 低 20 位直接寻址，后登记的 chunk 落在同一槽位时会覆盖前者的槽位记录（S25）。由此推出：租户乙的请求匹配到租户甲登记的指纹，却在乙自己的 salt 下取不到对象，两次之后甲的指纹就被删除，甲以后再也匹配不到；跨租户的“内容存在”计时差也可能存在，量级未核。coordinator 路径用 <code>BlendNamespace(model_name, cache_salt, world_size, tags)</code> 区分命名空间（S25），多租户部署 blend 时应走这条路径。</li>
+<li><strong>碰撞的后果从读错变成注入。</strong>同一命名空间内，本地路径只校验 64 位 poly hash。一旦碰撞，无论偶然还是构造，受害者都会在某个位置加载另一段内容的 KV；再加上“只重算空洞”，就相当于注入了一段看不见的上下文（未实做）。修法同 §4.4：做 token 复核，或走 coordinator 路径。</li>
+<li><strong>跨模型复用扩大了“谁能读这份 KV”的范围。</strong>Shadow 的结果显示，用基座权重攻击微调模型的 KV，Collision+ 首层仍有 0.894（R7P05 Table I）。所以在同基座的微调变体之间共享 KV（如 DroidSpeak，R7P02）时，任何持有基座权重的人都能尝试反推。另外，按模型隔离命名空间（例如 MooncakeStore 的 <code>cache_prefix="auto"</code>，S10）与跨模型复用方向相反，两者必须显式取舍。</li>
+<li><strong>文档 KV 预先计算、长期存库，会延长 KV 在存储中的停留时间。</strong>KVLink 式的做法（R7P01）使静态存储暴露成为主要威胁，而 LMCache 的 aesgcm 只覆盖 L2（§6.3）。</li>
+<li><strong>混淆与按 token 改写冲突。</strong>KV-Cloak 的 S 在块内混合 token（§3.2），非前缀复用要按 token 重做 RoPE，必须先解混淆。此外，选择性重算的比例如果随内容变化，TTFT 也会随内容变化，侧信道面随之扩大（未核，信号弱）。</li>
+</ol>
+
+<h2 id="9-自测与排查清单">9. 自测与排查清单：怎样确认隔离真的到达每一层</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>检查项</th><th>怎么确认</th><th>不满足时的表现与修法</th></tr></thead>
+<tbody>
+<tr><td>salt 从哪里来</td><td>salt 由网关按租户注入，并覆盖客户端传入的值；SGLang 的 <code>extra_key</code> 也由网关决定</td><td>客户端能自己填，就能自己选命名空间（§4.3）</td></tr>
+<tr><td>外部连接器是否复用引擎块 hash</td><td>逐个连接器确认 key 来自块 hash，或包含全部额外 key</td><td>vLLM HF3FS 连接器不满足（§4.2）；换后端，或限定单租户、纯文本</td></tr>
+<tr><td>跨 salt 不命中</td><td>测试环境里用两个不同 salt 发同一 prompt，第二个请求的命中数应为 0；对每一层（GPU、host、L2、远端池）分别看命中指标</td><td>哪一层命中不为 0，哪一层的 key 就丢了 salt</td></tr>
+<tr><td>命中计数是否外露</td><td>SGLang 原生接口经网关删除 <code>cached_tokens</code>；OpenAI 接口的报告开关保持默认关闭</td><td>攻击者不用计时就能拿到精确命中长度（§2.3）</td></tr>
+<tr><td>调度策略</td><td>多租户共享时不用 <code>lpm</code></td><td>顺序信道（§2.1）</td></tr>
+<tr><td>事件总线</td><td><code>enable_kv_cache_events</code> 是否开启；端点是否仍为 <code>tcp://*:5557</code></td><td>salt 与 token 明文外发（§6.2）；改为内网绑定并做认证</td></tr>
+<tr><td>Mooncake</td><td>master 是否开多租户、是否配置配额策略；RDMA 网络是否与不可信方隔离</td><td>tenant 只校验格式，写入时也只在有配额策略时查注册；MR 开放远端读写（§6.1）</td></tr>
+<tr><td>LMCache</td><td>是否配置 API key；是否启用按租户配额，生效的是哪种语义（MP server 本地驱逐为白名单，coordinator 默认豁免）；租户 salt 是否注册；blend 是否走 coordinator；L2 是否加密</td><td>白名单语义下未注册 salt 的配额为 0；本地匹配器不分命名空间；L1/L0 仍是明文；对象名泄露内容重叠</td></tr>
+<tr><td>hash 选择</td><td>跨实例共享时用密码学 hash；不依赖 64 位非密码学 hash 做隔离</td><td>见 §4.4</td></tr>
+</tbody></table></div>
+
+<h2 id="练习">练习</h2>
+<ol>
+<li>
+<p><strong>（代入计算）</strong>一个 4,000 token 的 system prompt 被 N = 50 个租户共用，模型为 Llama-3.1-8B BF16（128 KiB/token）。TTL 窗口内共有 R = 2,000 个请求带这段前缀。求：一份 KV 多大；按租户加盐后总共存多少；多出多少 token 的 prefill；全局共享与按租户加盐的命中率各是多少。如果再假设 prefill 速度为 8,000 token/s，做命中时延拉平时每次命中要补多少？</p>
+<details><summary>参考答案</summary>
+<p>一份：4,000 × 131,072 B = 524,288,000 B = 500 MiB。50 份：25,000 MiB ≈ 24.4 GiB。多出 49 × 4,000 = 196,000 token 的 prefill。命中率：全局 1 − 1/2,000 = 99.95%，加盐 1 − 50/2,000 = 97.5%。拉平：4,000 ÷ 8,000 = 0.5 s。这些结论依赖三个假设：缓存不被驱逐、每个命名空间只有首个请求未命中、prefill 速度恒定。</p>
+</details>
+</li>
+<li>
+<p><strong>（定位缺口）</strong>某部署用 vLLM：网关按租户注入 <code>cache_salt</code>，同时加载多个 LoRA，外部 KV 用 HF3FS 连接器，KV 事件按默认端点开启。隔离在哪些地方丢失？各怎么修？</p>
+<details><summary>参考答案</summary>
+<p>两处。第一，HF3FS 连接器的 key 只是对“上一块 hash + token”的 MD5，没有 salt、LoRA、多模态身份，跨租户、跨 adapter 都可能命中（§4.2）。修法是让连接器复用引擎的块 hash，或把额外 key 全部写进连接器 key；修好之前，不在多租户或 LoRA 场景使用。第二，事件开启后，<code>BlockStored</code> 把 token 和 salt 明文发到 <code>tcp://*:5557</code>，也就是所有网卡（§6.2），salt 不再是秘密。修法是端点只绑内网、订阅方做认证，或转发前去掉 salt 和 token。GPU 前缀缓存本身的隔离是完整的，因为 salt 进了块 hash 链。</p>
+</details>
+</li>
+<li>
+<p><strong>（判断对错）</strong>(a) GQA 模型的 KV 泄露了也复原不了输入。(b) Mooncake 开了多租户模式后，tenant 就是安全边界。(c) LMCache 开了 L2 aesgcm，租户之间就看不到彼此的内容。(d) SGLang 默认调度下存在 PromptPeek 利用的顺序信道。(e) 把 vLLM 的 hash 换成 xxhash，能加强跨实例共享时的隔离。</p>
+<details><summary>参考答案</summary>
+<p>五条都错。(a) GQA 挡住了代数求逆，挡不住碰撞比对：GQA 首层最高 0.918，Collision+ 接近 1.000（§3.1）。(b) tenant 由客户端自报，master 只校验格式有效；写入路径在配置了配额策略时才检查是否注册，非写入的请求不查注册；数据面 MR 开放远端读写（§6.1）。(c) 所有租户的密钥由同一主密钥派生，防的是外人；L1/L0 仍是明文；对象名里留着 salt 和 chunk_hash，不解密也能看出内容重叠（§6.3）。(d) 默认是 <code>fcfs</code>，顺序信道要显式开 <code>lpm</code>；但计时信道和原生接口的 <code>cached_tokens</code> 仍在（§2）。(e) xxhash 每进程随机种子，跨实例 hash 对不上，共享会失败；它是 64 位非密码学 hash，也不能当安全边界（§4.4）。</p>
+</details>
+</li>
+<li>
+<p><strong>（代入计算）</strong>假设一个 80 层、8 个 KV 头、<code>head_dim</code> 128 的模型使用 KV-Cloak，块大小 b = 16，密钥按 fp32 存。按 §3.2 的公式求密钥存储量。融合后的 FLOP 开销比例会随层数变化吗？</p>
+<details><summary>参考答案</summary>
+<p>2 × 8 × 80 × (256 + 192 + 1) = 2 × 8 × 80 × 449 = 574,720 个元素；× 4 B = 2,298,880 B = 2,245 KiB ≈ 2.19 MiB。按 §7.2 的式子，FLOP 比例 (b³ + 2b²d)/(b·D·d) 中没有层数，所以不随层数变化；但它依赖 D，而且分母只算了单个头的一次投影。换模型时要重新代入，也要重新评估作为分母的 prefill 实现。</p>
+</details>
+</li>
+</ol>
+
+<h2 id="源码证据与验证边界">源码证据与验证边界</h2>
+<p>定位格式为“仓库 短 SHA · 相对仓库根路径:起-止”。性质分四类：</p>
+<ul>
+<li>实现事实：固定基线源码可直接读出。</li>
+<li>文档描述：仓库内设计文档或用户文档写明，本页未核对实现。</li>
+<li>推导：由源码组合，或由前提与算术得出，未运行验证。</li>
+<li>未核：没有取得完整证据。</li>
+</ul>
+<p>全部结论都来自静态阅读，不是实测。</p>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>结论</th><th>位置</th><th>性质</th></tr></thead>
+<tbody>
+<tr><td>S01</td><td><code>schedule_policy</code> 默认 <code>"fcfs"</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/schedule.py:92-108</code></td><td>实现事实</td></tr>
+<tr><td>S02</td><td>原生接口的 <code>meta_info</code> 无条件写 <code>cached_tokens</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/tokenizer_manager.py:2819-2828</code></td><td>实现事实；“攻击者可直接拿到命中长度”为推导</td></tr>
+<tr><td>S03</td><td><code>enable_cache_report</code> 默认 <code>False</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/arg_groups/fields/serving.py:196-199</code></td><td>实现事实</td></tr>
+<tr><td>S04</td><td><code>enable_prompt_tokens_details</code>、<code>enable_per_request_metrics</code> 默认 <code>False</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/entrypoints/common/cli_args.py:156-159</code></td><td>实现事实</td></tr>
+<tr><td>S05</td><td><code>cache_salt</code> 字段说明（建议 256 bit 随机值）；校验（非空、≤128 字符、禁止 <code>@ / \</code> NUL）；Field 的 1024 与校验器的 128 不一致，实际上限 128</td><td>vLLM <code>dadf740edf</code> · <code>vllm/entrypoints/openai/chat_completion/protocol.py:511-523</code>、<code>vllm/entrypoints/openai/chat_completion/protocol.py:572-578</code>；<code>vllm/entrypoints/openai/completion/protocol.py:447-450</code>；<code>vllm/entrypoints/generate/base/protocol.py:43-63</code></td><td>实现事实</td></tr>
+<tr><td>S06</td><td><code>Request.cache_salt</code>；salt 只在 <code>start_token_idx == 0</code> 时追加；LoRA 含 path；多模态带 offset；prompt embeds 按块 SHA-256；<code>hash_block_tokens</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/request.py:76</code>、<code>vllm/v1/request.py:192</code>；<code>vllm/v1/core/kv_cache_utils.py:540-577</code>、<code>vllm/v1/core/kv_cache_utils.py:580-597</code>、<code>vllm/v1/core/kv_cache_utils.py:600-624</code>、<code>vllm/v1/core/kv_cache_utils.py:627-665</code>（salt 在 <code>:649-653</code>）、<code>vllm/v1/core/kv_cache_utils.py:697-727</code></td><td>实现事实；625 块的例子为推导</td></tr>
+<tr><td>S07</td><td><code>enable_prefix_caching=True</code>、<code>prefix_caching_hash_algo="sha256"</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/config/cache.py:268-276</code></td><td>实现事实</td></tr>
+<tr><td>S08</td><td>密码学 hash 的 <code>NONE_HASH</code> 固定种子及注释；xxhash 类每进程随机种子；<code>PYTHONHASHSEED</code> 覆盖</td><td>vLLM <code>dadf740edf</code> · <code>vllm/v1/core/kv_cache_utils.py:88-128</code>、<code>vllm/v1/core/kv_cache_utils.py:144-156</code></td><td>实现事实；“不加 salt 时 key 可离线算出”为推导</td></tr>
+<tr><td>S09</td><td>OffloadingConnector 的 key 来自请求块 hash</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py:415</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py:488</code></td><td>实现事实</td></tr>
+<tr><td>S10</td><td>MooncakeStore 连接器查询入口 <code>lookup(num_tokens, block_hashes)</code> 接收块 hash；<code>cache_prefix</code> 默认 <code>""</code>，<code>"auto"</code> 混入构建与模型配置</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py:219-262</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/mooncake_store/worker.py:2507-2546</code>；<code>docs/features/mooncake_store_connector_usage.md:366-375</code></td><td>实现事实；调用方传入的是请求块 hash 未逐行跟；<code>tenant_id</code> 来源与默认值未核</td></tr>
+<tr><td>S11</td><td>HF3FS 连接器自己用 MD5 对上一块 hash 与 token 算 key，文件内无 salt、LoRA、多模态引用</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_transfer/kv_connector/v1/hf3fs/hf3fs_connector.py:265-277</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/hf3fs/hf3fs_connector.py:621-649</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/hf3fs/hf3fs_connector.py:705-712</code>、<code>vllm/distributed/kv_transfer/kv_connector/v1/hf3fs/hf3fs_connector.py:946-1009</code></td><td>实现事实；跨租户命中、不同图片撞 key 为推导，未运行验证，未核别处拦截</td></tr>
+<tr><td>S12</td><td><code>BlockStored</code> 带 <code>token_ids</code> 与含 salt 的 <code>extra_keys</code>；事件默认关闭，端点 <code>tcp://*:5557</code></td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/kv_events.py:56-77</code>；<code>vllm/v1/core/kv_cache_utils.py:668-694</code>；<code>vllm/config/kv_events.py:14-25</code></td><td>实现事实</td></tr>
+<tr><td>S13</td><td>在 <code>vllm/distributed</code> 中检索 <code>cache_salt</code>，只命中 LMCache MP 连接器与 kv_events，Nixl 不引用</td><td>vLLM <code>dadf740edf</code> · <code>vllm/distributed/</code>（检索）</td><td>实现事实，范围限于该目录检索；D 侧 salt 未核</td></tr>
+<tr><td>S14</td><td><code>extra_key</code>、<code>cache_salt</code> 为公开 API 字段；LoRA 请求执行 <code>extra_key = (extra_key or "") + lora_id</code>；空串 salt 视为 None；<code>lora_id</code> 由注册信息确定性生成，不是名字，也不是保密值</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/entrypoints/openai/protocol.py:472-475</code>；<code>python/sglang/srt/managers/schedule_batch.py:564-572</code>；<code>python/sglang/srt/lora/lora_registry.py:119-139</code></td><td>实现事实；进入他人命名空间为推导；<code>extra_key</code> 透传路径未逐行跟</td></tr>
+<tr><td>S15</td><td>多模态请求把 salt 改写为 <code>"sglang-mm-v1:" + structured_digest(...)</code>，注释说明有意放弃跨媒体文本共享</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/managers/schedule_batch.py:1012-1027</code></td><td>实现事实</td></tr>
+<tr><td>S16</td><td>radix 子节点 key 的三种形态；树内按 token 精确比较</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/radix_cache.py:227-248</code></td><td>实现事实</td></tr>
+<tr><td>S17</td><td>L3 页 hash 链首种子 = <code>sha256("sglang-cache-namespace-v1" ‖ 带长度编码的 extra_key 与 cache_salt)</code></td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/utils.py:104-131</code></td><td>实现事实</td></tr>
+<tr><td>S18</td><td>HiCache 接 Mooncake：key 前缀含模型名；<code>tenant_id</code> 取自后端配置或 <code>MOONCAKE_TENANT_ID</code>，为进程级</td><td>SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:99-103</code>、<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:199-206</code>、<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:564-572</code>、<code>python/sglang/srt/mem_cache/storage/mooncake_store/mooncake_store.py:682-683</code></td><td>实现事实</td></tr>
+<tr><td>S19</td><td>SGLang 接 LMCache：<code>build_cache_salt</code> 在 <code>extra_key</code> 非空时返回 <code>sha256(salt\0extra_key)</code>，为空时返回原 <code>cache_salt</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/integration/sglang/unified_lmcache_mp_connector.py:411-417</code>；SGLang <code>8f44124e60</code> · <code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py:211</code>、<code>python/sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py:974-976</code></td><td><code>build_cache_salt</code> 为实现事实；多模态改写发生在 LMCache 调用之前、白名单配额下配额为 0，为推导，未实测</td></tr>
+<tr><td>S20</td><td>vLLM→LMCache 身份链：salt、LoRA BLAKE2b 标签（丢弃客户端同名标签）、多模态伪 token、<code>IPCCacheServerKey</code>、<code>ObjectKeyIdentity</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/integration/vllm/lmcache_mp_metadata.py:97-153</code>；<code>lmcache/integration/vllm/utils.py:159-211</code>、<code>lmcache/integration/vllm/utils.py:214-307</code>；<code>lmcache/v1/common/custom_types.py:47-93</code>；<code>lmcache/v1/distributed/api.py:209-230</code>、<code>lmcache/v1/distributed/api.py:820-883</code></td><td>实现事实</td></tr>
+<tr><td>S21</td><td><code>QuotaManager</code> 按 salt 计字节；<code>get_limit_bytes</code> 白名单语义（MP server 本地驱逐），<code>effective_limit_bytes</code> 默认豁免、可经 <code>PUT /quota/config</code> 设默认 0（coordinator 驱逐）；IsolatedLRU 的启用方式与 N 份存储的代价</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/quota_manager.py:10-21</code>、<code>lmcache/v1/distributed/quota_manager.py:86-95</code>；<code>docs/design/v1/distributed/l2_adapters/l2_per_user_quota.md:92-96</code>、<code>docs/design/v1/distributed/l2_adapters/l2_per_user_quota.md:213-215</code>、<code>docs/design/v1/distributed/l2_adapters/l2_per_user_quota.md:278-281</code></td><td>代码为实现事实；启用方式与代价为文档描述；IsolatedLRU 具体调用哪一接口未核</td></tr>
+<tr><td>S22</td><td>aesgcm：默认 AES-128，HKDF-SHA256 按 salt 派生，AAD 绑定对象身份，帧开销 29 B，只支持 <code>"hkdf"</code>；只覆盖 L2，“fleet vs outside”；对象名泄露 salt 与 chunk_hash；AES-128 约 4–8 GB/s/核</td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/serde/aesgcm.py:32-47</code>、<code>lmcache/v1/distributed/serde/aesgcm.py:66-92</code>、<code>lmcache/v1/distributed/serde/aesgcm.py:105-128</code>、<code>lmcache/v1/distributed/serde/aesgcm.py:183-227</code>；<code>lmcache/v1/distributed/serde/key_provider.py:31-66</code>；<code>docs/design/v1/distributed/serde/aesgcm.md:8-19</code>、<code>docs/design/v1/distributed/serde/aesgcm.md:32-33</code>、<code>docs/design/v1/distributed/serde/aesgcm.md:98-114</code>、<code>docs/design/v1/distributed/serde/aesgcm.md:125-133</code></td><td>代码为实现事实；范围、定性、对象名泄露与吞吐数字为文档描述（吞吐未测）；“挪帧后解密失败表现为未命中”为推导</td></tr>
+<tr><td>S23</td><td>可选 API key；未配置时不交换凭据；<code>--host</code> 默认 <code>localhost</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/transport/auth.py:17-85</code>；<code>lmcache/v1/multiprocess/config.py:76-77</code>、<code>lmcache/v1/multiprocess/config.py:409-411</code></td><td>实现事实</td></tr>
+<tr><td>S24</td><td>L2 对象名形如 <code>…@{salt}</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/distributed/key_codec.py:72-90</code></td><td>实现事实</td></tr>
+<tr><td>S25</td><td>本地 blend 匹配器全局一张表，不区分 salt 与模型；按 hash 低 20 位直接寻址，同槽后写覆盖；任意偏移滚动探测，只比模 2<sup>64</sup> 的 poly hash、不复核 token；sparse 腿用请求方 key 预取；预取不到记 stale，同一 hash 达 2 次即从全局表删除；coordinator 路径带 <code>BlendNamespace(model_name, cache_salt, world_size, tags)</code></td><td>LMCache <code>bcafb03140</code> · <code>lmcache/v1/multiprocess/modules/blend/module.py:153-155</code>、<code>lmcache/v1/multiprocess/modules/blend/module.py:229</code>；<code>lmcache/v1/multiprocess/modules/blend/matcher.py:22-48</code>、<code>lmcache/v1/multiprocess/modules/blend/matcher.py:114-127</code>、<code>lmcache/v1/multiprocess/modules/blend/matcher.py:141-202</code>；<code>lmcache/v1/multiprocess/modules/blend/lookup.py:205-214</code>、<code>lmcache/v1/multiprocess/modules/blend/lookup.py:233-314</code>、<code>lmcache/v1/multiprocess/modules/blend/lookup.py:786-795</code>；<code>lmcache/v1/common/token_hasher.py:334-394</code>、<code>lmcache/v1/common/token_hasher.py:442-475</code></td><td>实现事实；跨租户挤出指纹的场景、计时差、碰撞注入为推导，未实做</td></tr>
+<tr><td>S26</td><td>单租户归 default；多租户下 <code>ResolveRequestTenantId</code> 只断言 <code>IsValid</code> 并原样返回；<code>ResolveTenantIdForWrite</code> 调 <code>IsTenantRegistered</code>，后者在 <code>tenant_quota_policy_ == nullptr</code> 时恒真；<code>mooncake-store/src</code> 中只有 S3/OSS 凭据</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-store/src/rpc_service.cpp:23-44</code>；<code>mooncake-store/src/master_service.cpp:1575-1604</code>；<code>mooncake-store/tests/master_service_tenant_quota_test.cpp:407-409</code></td><td>实现事实；“非写入请求不查注册”的调用点未逐一核对；“无 RPC 鉴权”限于该目录检索</td></tr>
+<tr><td>S27</td><td>MR 在 <code>remote_accessible</code> 时开放远端读写</td><td>Mooncake <code>7a34af83f8</code> · <code>mooncake-transfer-engine/src/transport/rdma_transport/rdma_transport.cpp:487-489</code></td><td>实现事实；“拿到 rkey 即可读写”为推导；TE 元数据交换的鉴权未核</td></tr>
+<tr><td>S28</td><td>§1 的枚举次数、§2.2 的 TTFT 差、§4.4 的碰撞概率、§6.3 的 AES 核数与帧开销、§7 的全部算式</td><td>由上表与注明的假设算出</td><td>推导</td></tr>
+<tr><td>S29</td><td>§8 的六条交叉影响</td><td>由 S10、S22、S25 与论文结论组合</td><td>推导</td></tr>
+</tbody></table></div>
+
+<h2 id="论文来源">论文来源</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>编号</th><th>论文</th><th>会议 / 版本</th><th>本页用到的内容</th><th>适用边界</th></tr></thead>
+<tbody>
+<tr><td>R7P04</td><td>PromptPeek（I Know What You Asked：共享 KV 的 prompt 泄露）</td><td>NDSS'25</td><td>LPM 顺序信道（p.5）、候选生成与逐 token 推进（p.5–7）、三个必要条件与局限（p.12–13）、设置与成功率（p.2、p.9–12）、缓解建议（p.13）</td><td>作者自报；单机本地模拟；Llama2-13B、A100 80G、SGLang 版本未注明；成功率含部分复原</td></tr>
+<tr><td>R7P05</td><td>Shadow in the Cache（含 KV-Cloak）</td><td>NDSS'26，本页依据 arXiv 2508.09442</td><td>威胁模型（p.2–4）、三类复原（p.4–5）、Table I（p.7）、KV-Cloak 机制（p.8–10）、效果与边界（p.11–13）、开销与密钥量（p.13、p.17–18）</td><td>作者自报；开销分母来自串行 PyTorch；“GB”未说明进制；“KB”按推导为 KiB；量化模型未覆盖</td></tr>
+<tr><td>R7P06</td><td>Auditing Prompt Caching in Language Model APIs</td><td>ICML'25</td><td>§2.2 一句佐证</td><td>未核原文，不引任何数字</td></tr>
+<tr><td>R7P01</td><td>KVLink</td><td>NeurIPS'25</td><td>§8 第 5 条“文档 KV 长期存库”</td><td>机制见非前缀复用页</td></tr>
+<tr><td>R7P02</td><td>DroidSpeak</td><td>NSDI'26</td><td>§8 第 4 条“跨模型复用”</td><td>机制见非前缀复用页</td></tr>
+</tbody></table></div>
+</article>
+<footer><a href="../index.html">返回总目录</a>
+<p>公式与示例不等于实测；实现行为请核对版本与适用条件。</p></footer></main>
+<aside class="toc"><strong>本页目录</strong><a class="level-2" href="#1-共享缓存为什么会泄露">1. 共享缓存为什么会泄露</a><a class="level-2" href="#2-读行为与读时延">2. 读行为与读时延：顺序、TTFT 与命中计数</a><a class="level-3" href="#21-顺序信道">2.1 顺序信道：LPM 调度把命中变成返回先后</a><a class="level-3" href="#22-计时信道">2.2 计时信道：TTFT</a><a class="level-3" href="#23-计数信道">2.3 计数信道：响应里直接写着命中长度</a><a class="level-2" href="#3-读数据">3. 读数据：拿到 KV 能复原输入吗</a><a class="level-3" href="#31-为什么首层最危险">3.1 为什么首层最危险</a><a class="level-3" href="#32-kv-cloak">3.2 KV-Cloak：可逆混淆，并融合进权重</a><a class="level-2" href="#4-撞-key">4. 撞 key：哪些因素必须进 key</a><a class="level-3" href="#41-哪些因素必须进-key">4.1 哪些因素必须进 key</a><a class="level-3" href="#42-外部连接器自己算-key">4.2 缺口一：外部连接器自己算 key</a><a class="level-3" href="#43-extra-key-拼接">4.3 缺口二：SGLang 的 extra_key 与 lora_id 无分隔拼接</a><a class="level-3" href="#44-hash-的选择">4.4 hash 的选择：防意外碰撞与防构造碰撞是两件事</a><a class="level-2" href="#5-四个框架的隔离手段">5. 四个框架的隔离手段：在哪层生效，在哪层丢失</a><a class="level-2" href="#6-存储与传输面">6. 存储与传输面</a><a class="level-3" href="#61-mooncake-tenant">6.1 Mooncake：tenant 是命名空间加配额，不是鉴权</a><a class="level-3" href="#62-事件总线">6.2 事件总线：salt 与 token 明文广播</a><a class="level-3" href="#63-lmcache-mp">6.3 LMCache MP：可选 API key、对象名与 L2 加密</a><a class="level-2" href="#7-防御的代价">7. 防御的代价</a><a class="level-3" href="#71-代价总表">7.1 代价总表</a><a class="level-3" href="#72-算式">7.2 算式</a><a class="level-2" href="#8-复用越强共享面越大">8. 复用越强，共享面越大</a><a class="level-2" href="#9-自测与排查清单">9. 自测与排查清单：怎样确认隔离真的到达每一层</a><a class="level-2" href="#练习">练习</a><a class="level-2" href="#源码证据与验证边界">源码证据与验证边界</a><a class="level-2" href="#论文来源">论文来源</a></aside>
+<dialog id="search-dialog"><div class="search-heading"><label for="search-input">搜索全部学习资料</label>
+<button id="search-close" aria-label="关闭搜索">关闭</button></div>
+<input id="search-input" type="search" placeholder="例如：租约、P7、取消、Mooncake" autocomplete="off">
+<p id="search-status" role="status">输入主题、术语或问题</p><ol id="search-results"></ol></dialog>
+</body></html>

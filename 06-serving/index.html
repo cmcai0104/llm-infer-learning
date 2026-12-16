@@ -133,6 +133,7 @@
 <main id="content"><div class="breadcrumbs">06 Serving 与性能 · 专注 KV Cache 存储</div>
 <article><h1 id="06--serving-与性能让整条链路满足服务目标">06 Serving 与性能：让整条链路满足服务目标</h1>
 <p><a href="../index.html">总目录</a> · <a href="../05-transfer/index.html">前置：数据传输</a> · <a href="../07-practice/index.html">下一主题：实验</a></p>
+<p>两台实例都能接收同一条 8,192 token 的请求。热节点缓存了其中前 6,144 token，但要排队 800 ms；冷节点没有缓存，排队 10 ms 后全量重算 300 ms。如果按命中率选热节点，还要加上取回缓存的 67.5 ms 和未命中后缀的 75 ms，首 token 约在 942.5 ms 出现；选冷节点只要约 310 ms，命中率更高的那台反而慢了约 3 倍。判断服务好不好，先要定下 TTFT、ITL 这类服务目标（SLO），以及 goodput（每秒完成且满足延迟约束的请求数）的统计口径，再沿请求时间线找出真正耗时的那一段。两列代入过程见<a href="../03-kv-cache/capacity-and-reuse.html#10-调度与排队">调度与排队 §10</a>。</p>
 <p>单个 kernel 更快、网络更快或缓存命中率更高，都不自动等于服务更好。本主题把调度、缓存、存储、传输和部署放回同一条请求时间线，以正确性、延迟、吞吐和成本评价组合。</p>
 <p>配套设计：<a href="../01-foundations/design-atlas.html">PD 与共享缓存关系图</a>、<a href="../08-career/expert-interview-guide.html">专家系统设计题</a>、<a href="../04-storage/kv-cache-storage.html">存储容量和网络算例</a>。</p>
 <h2 id="1-先定义目标和负载">1. 先定义目标和负载</h2>

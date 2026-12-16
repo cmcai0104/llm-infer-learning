@@ -133,6 +133,7 @@
 <main id="content"><div class="breadcrumbs">07 实验与验证 · 专注 KV Cache 存储</div>
 <article><h1 id="07--实验与验证用证据回答系统问题">07 实验与验证：用证据回答系统问题</h1>
 <p><a href="../index.html">总目录</a> · <a href="../06-serving/index.html">前置：Serving 与性能</a> · <a href="../08-career/index.html">下一主题：岗位与面试</a></p>
+<p>02 主题算过一次远端 4K 命中：网络段和 H2D 段按流水重叠后，搬运时间从约 35 ms 缩到约 24.5 ms，加载在 49.5 ms 完成，赶在 50 ms 的轮次边界之前，首 token 从约 100 ms 提前到约 75 ms。不过完成时刻离边界只差约 0.5 ms；分块少一点、尾段长一点，完成时刻就会越过 50 ms，首 token 又回到约 100 ms。同一套公式里，半毫秒的偏差就会得出两个结论。推导能指出该测哪一点，哪个结论成立则要看目标硬件上的 trace。本库把结论分成推导、模拟、实测三个证据等级，见<a href="#1-按问题安排实验">第 1 节</a>；原始推导在 <a href="../02-runtime/index.html#31-远端-4k-命中按轮次算一遍">02 主题 3.1 节</a>。</p>
 <p>先决定要验证的问题、观察量和失败条件，再选实现及硬件。每个实验应能支持或推翻一个明确假设，而不只是证明服务启动成功。</p>
 <p>专家岗位的交付要求见<a href="../08-career/expert-interview-guide.html">能力总纲</a>，联合链路的关键验证点见<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache + Mooncake</a>。每个结果注明推导、模拟或实测。需要在真实 GPU/RDMA 环境中测量和做故障演练时，按<a href="measurement-and-drills.html">实测与故障演练</a>的步骤和模板记录。</p>
 <h2 id="1-按问题安排实验">1. 按问题安排实验</h2>
@@ -174,7 +175,7 @@
 <td>加载能否替代 Prefill</td>
 <td>单 GPU</td>
 <td>推导 → 实测</td>
-<td>先写预测：8K 前缀加载约 67 ms，重算约 410 ms；再报告冷/热 TTFT、引擎侧外部命中 token 数，以及输出的逐 token 对照（<a href="implementations/lmcache/labs.html#b1-mp-模式冷写与热读linuxgpu">LMCache B1</a>）</td>
+<td>先写预测：按<a href="../06-serving/component-selection.html#6-本地复用共享存储pd-分离">组件选型 §6</a> 的教学假设（每 token 128 KiB、H2D 50 GB/s、固定开销 3 ms、Prefill 每 token 50 μs），8K 前缀从本机 L1 读回约 24.5 ms，重算约 410 ms；实际跑 B1 时，按返回的 prompt token 数和所用模型的每 token 字节重新代入。再报告冷/热 TTFT、引擎侧外部命中 token 数，以及输出的逐 token 对照（<a href="implementations/lmcache/labs.html#b1-mp-模式冷写与热读linuxgpu">LMCache B1</a>）</td>
 </tr>
 <tr>
 <td>E</td>

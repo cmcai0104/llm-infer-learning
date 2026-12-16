@@ -133,6 +133,7 @@
 <main id="content"><div class="breadcrumbs">03 KV Cache 管理 · 专注 KV Cache 存储</div>
 <article><h1 id="03--kv-cache-管理让正确的状态在正确的时间可用">03 KV Cache 管理：让正确的状态在正确的时间可用</h1>
 <p><a href="../index.html">总目录</a> · <a href="../02-runtime/index.html">前置：运行时</a> · <a href="../04-storage/index.html">下一主题：分布式存储</a></p>
+<p>一段 2,048 token 的系统提示，KV 占 256 MiB。按每 token 50 μs 的重算速度，每命中一次就省下约 102 ms 的 Prefill；如果被一万个请求复用，合计省下约 1,024 s 的 GPU 计算。这笔账的前提是：token 前缀逐个相同，模型和 KV 布局也一致。哪怕只在提示开头多放一个每次都变的时间戳，链式前缀 hash 也会从第一块起对不上，命中数为零。条件满足以后，还要比较搬运成本：按<a href="#4-缓存策略的取舍">第 4 节</a>的带宽假设，从远端取回这 256 MiB 约需 19 ms，比重算划算；网络拥塞时，结论可能反过来。前缀一处改动导致后续块全部失配，可以用 <a href="../07-practice/implementations/vllm/walkthrough.html#实验-b链式前缀-hash">vLLM 实验 B</a> 的 CPU 脚本亲手验证。</p>
 <p>本主题回答“什么能复用、怎样管理、何时有收益”。先建立缓存语义和生命周期，再看框架怎样用块、树、分层控制器或独立服务实现。</p>
 <p>重点深读：<a href="../04-storage/kv-cache-storage.html">KV 存储详细教材</a>、<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">LMCache 与 Mooncake 联合链路</a>。数据映射和完成协议见<a href="../01-foundations/design-atlas.html">设计图册 D5–D6、D8–D9</a>。</p>
 <h2 id="1-四个问题决定一次复用是否成立">1. 四个问题决定一次复用是否成立</h2>

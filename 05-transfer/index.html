@@ -133,6 +133,7 @@
 <main id="content"><div class="breadcrumbs">05 数据传输 · 专注 KV Cache 存储</div>
 <article><h1 id="05--数据传输搬得动搬得快还要搬得安全">05 数据传输：搬得动、搬得快，还要搬得安全</h1>
 <p><a href="../index.html">总目录</a> · <a href="../04-storage/index.html">前置：存储</a> · <a href="../06-serving/index.html">下一主题：Serving 与性能</a></p>
+<p>从远端恢复一个 8K 前缀，要把 1 GiB 的 KV 经 400 Gbit/s 网卡搬回来，理论下界约为 21.47 ms。按<a href="#4-先算下界再解释差距">第 4 节</a>的教学假设分段记账，传输层在约 50.5 ms 时报告“完成”，但这时字节只到了主机内存。之后还要经过主机侧发布、H2D 拷贝和等待下一轮批次，直到约 115.5 ms 才轮到 GPU 读取这份 KV，中间相差约 65 ms。如果上层在这段时间里等不及而超时放弃，底层的 DMA 仍可能在往目标 buffer 写。所以本主题既要算清搬得多快，也要分清每一步凭哪个信号才算真正完成，以及什么时候才能安全释放内存。</p>
 <p>传输层处理地址、长度、设备、连接和完成状态。它把字节送到目标，但不能独自证明这些字节属于正确模型、完整对象，或者已能被目标 GPU 安全消费。</p>
 <p>配套图示：<a href="../01-foundations/design-atlas.html">部署的数据/控制路径、对象完成协议、联合运行链</a>。跨层所有权与 RDMA 前提见<a href="../04-storage/implementations/lmcache/mooncake-walkthrough.html">联合实现</a>。</p>
 <h2 id="1-先画真实路径">1. 先画真实路径</h2>

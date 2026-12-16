@@ -132,6 +132,7 @@
 </nav></aside>
 <main id="content"><div class="breadcrumbs">学习资料库 · 专注 KV Cache 存储</div>
 <article><h1 id="llm-infra-学习资料库">LLM Infer Infra 学习资料库</h1>
+<p>设想一个请求命中了远端缓存里的 1 GiB KV。按网络有效带宽 20 GiB/s 读回来约要 50 ms，再加上目录查询 2 ms、主机到 GPU 的拷贝（H2D）40 ms、布局转换与同步 8 ms，各段串行合计约 100 ms。如果这份 KV 只能替它省下 60 ms 的 Prefill，命中反而让请求慢了约 40 ms。这四段时间分别落在存储目录、网络、主机与 GPU 之间的拷贝和运行时同步上，只看其中任何一个框架或组件，都判断不了这次命中值不值。算例见<a href="01-foundations/concepts.html#6-多级缓存为什么可能更慢">公共概念 §6</a>，也可以在<a href="01-foundations/interactive.html#加载还是重算">互动演示</a>里换成自己的参数算一遍。</p>
 <p>这套资料围绕一个问题展开：<strong>怎样让大模型在有限的 GPU、内存和网络资源上，正确、稳定、低成本地服务更多请求？</strong></p>
 <p>资料按 <strong>LLM Infer Infra 的技术问题</strong>组织：先理解共同原理和系统取舍，再比较具体实现，最后通过实验验证。vLLM、SGLang、LMCache、Mooncake 是深入源码的案例，放在各主题内部，不作为全库的学习分区。重点方向是 KV Cache 管理、分布式存储与数据传输。</p>
 <h2 id="先从这里开始">先从这里开始</h2>

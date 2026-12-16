@@ -133,6 +133,7 @@
 <main id="content"><div class="breadcrumbs">02 推理运行时 · 专注 KV Cache 存储</div>
 <article><h1 id="02--推理运行时把请求变成每一轮-gpu-工作">02 推理运行时：把请求变成每一轮 GPU 工作</h1>
 <p><a href="../index.html">总目录</a> · <a href="../01-foundations/index.html">前置：基础</a> · <a href="../03-kv-cache/index.html">下一主题：KV 管理</a></p>
+<p>四个请求共用每轮 8 个 token 的预算，4 轮就能全部做完。如果把 KV 池限制为 6 块、每块 4 个 token，第 2 轮 A 需要一个新块，但池里已经没有空闲块。调度器只能抢占运行队列末尾的 C，C 在第 1 轮算好的 6 个 token 随之作废。结果总轮数变成 6，Prefill 一共算了 18 个 token，比不限容量时多 50%；第 2 轮到达的 D 也要等到第 4 轮才开始 Prefill。这期间 token 预算没有变，变化来自 KV 池里还剩几块。推演过程见 <a href="../07-practice/implementations/vllm/walkthrough.html#实验-c2加上-kv-容量与抢占">vLLM 实验 C2</a>，可以照着自己推一遍。</p>
 <p>运行时负责在有限资源上推进多个请求。模型知道怎样做一次前向计算，运行时还要决定谁先算、这一轮算多少、状态放哪里，以及取消或抢占时怎样收尾。</p>
 <p>配套设计文档：<a href="../01-foundations/design-atlas.html">图册 D3 请求运行与 D4 状态收尾</a>。先看冷/热路径，再对照具体实现。</p>
 <div class="note"><p><strong>先看动态演示</strong>：<a href="inference-animations.html">推理过程动态图解</a>用三个可逐步播放的演示讲清张量怎样变化、每轮怎样组 batch、PagedAttention 怎样存取 KV。</p></div>
